@@ -887,10 +887,22 @@ class RestoreFromCopyTests(StateDirTestCase):
         copy = self.leave_mutated()
         with (
             unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
-            self.assertRaises(NotRestored),
+            self.assertRaises(NotRestored) as raised,
         ):
             restore_from_copy(self.state_dir, self.path)
-        self.assertTrue(copy.is_dir())
+        self.assertEqual((copy.is_dir(), "--restore" in str(raised.exception)), (True, True))
+
+    def test_says_the_file_is_back_when_only_the_copy_could_not_go(self):
+        """The file was restored, so the message must not send the user after a mutation."""
+        self.leave_mutated()
+        with (
+            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
+            self.assertRaises(NotRestored) as raised,
+        ):
+            restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(
+            (self.source(), "was put back" in str(raised.exception)), (SOURCE, True)
+        )
 
 
 class DiscardCopyTests(StateDirTestCase):
@@ -912,9 +924,10 @@ class DiscardCopyTests(StateDirTestCase):
         self.leave_mutated()
         with (
             unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
-            self.assertRaises(NotRestored),
+            self.assertRaises(NotRestored) as raised,
         ):
             discard_copy(self.state_dir, self.path)
+        self.assertIn("--restore", str(raised.exception))
 
 
 class ReinstateHandlersTests(unittest.TestCase):
@@ -1095,6 +1108,18 @@ class MutateTests(StateDirTestCase):
             )
         self.assertEqual(self.source(), SOURCE + "# edited\n")
 
+    def test_refuses_a_file_deleted_during_the_baseline(self):
+        """A file gone before the write is a refusal with a message, not a traceback."""
+        script = (
+            "import os, sys\n"
+            f"os.remove({str(self.path)!r})\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r})\n"
+        )
+        with self.assertRaises(Refusal):
+            mutate(
+                self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
+            )
+
     def test_reports_an_unimportable_mutation_as_invalid(self):
         """Told apart from MISSED, which would send someone hunting for a missing test."""
         code, printed = self.run_mutate(reacting(self.path, UNIMPORTABLE_OUTPUT, 1))
@@ -1160,15 +1185,23 @@ class SignalTests(ToolProcessTestCase):
             (stopped(grandchild), self.source(), self.state_entries()), (True, SOURCE, [])
         )
 
-    def test_stops_the_suite_when_terminated_during_the_baseline(self):
-        """SIGTERM is not KeyboardInterrupt, so only a handler can stop the baseline's suite."""
+    def assert_stops_the_baseline_on(self, number: signal.Signals) -> None:
+        """Signal the tool during the baseline; the suite's grandchild must not outlive it."""
         tool = self.start_tool(sleeping(self.pid_file))
         grandchild = self.wait_for_grandchild(tool)
-        tool.send_signal(signal.SIGTERM)
+        tool.send_signal(number)
         tool.wait(timeout=WAIT_SECONDS)
         self.assertTrue(
             stopped(grandchild), f"the suite's child {grandchild} outlived the tool"
         )
+
+    def test_stops_the_suite_when_terminated_during_the_baseline(self):
+        """SIGTERM is not KeyboardInterrupt, so only a handler can stop the baseline's suite."""
+        self.assert_stops_the_baseline_on(signal.SIGTERM)
+
+    def test_stops_the_suite_on_a_hangup_during_the_baseline(self):
+        """A closing terminal sends SIGHUP, which only a handler can turn into a clean stop."""
+        self.assert_stops_the_baseline_on(signal.SIGHUP)
 
     def test_leaves_an_ignored_signal_ignored(self):
         """`nohup` asks for a run that outlives the terminal, and a handler would end it."""
@@ -1243,6 +1276,14 @@ class SignalTests(ToolProcessTestCase):
             (-signal.SIGTERM, True, True),
         )
 
+    def test_dies_by_the_signal_when_the_message_cannot_be_written(self):
+        """Whatever reporting the failed restore raises, the handler must still re-raise."""
+        driven = self.drive(
+            "mutate.put_back = unittest.mock.Mock(side_effect=OSError('disk full'))",
+            "mutate.write_stderr = unittest.mock.Mock(side_effect=RuntimeError('reentrant call'))",
+        )
+        self.assertEqual(driven.returncode, -signal.SIGTERM)
+
 
 class MainTests(ToolProcessTestCase):
     """Integration tests for ``main()``: the invocation the testing rule tells you to run."""
@@ -1315,19 +1356,55 @@ class MainTests(ToolProcessTestCase):
             (EXIT_NOT_RESTORED, True, True, True),
         )
 
+    def test_says_the_file_is_back_when_only_the_copy_remains(self):
+        """Exit 3 with `--discard`, not `--restore`: the file itself was put back."""
+        err = io.StringIO()
+        with (
+            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            code = main(
+                [
+                    "--file",
+                    str(self.path),
+                    "--anchor",
+                    TARGET,
+                    "--with",
+                    TARGET_REPLACEMENT,
+                    "--",
+                ]
+                + list(PASSES)
+            )
+        self.assertEqual(
+            (code, "--discard" in err.getvalue(), self.source()),
+            (EXIT_NOT_RESTORED, True, SOURCE),
+        )
+
     def test_refuses_an_anchor_without_a_replacement(self):
         """Without `--with` there is nothing to put in the anchor's place."""
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = main(["--file", str(self.path), "--anchor", TARGET, "--", *PASSES])
-        self.assertEqual((code, "--with is missing" in err.getvalue()), (EXIT_REFUSED, True))
+        self.assertEqual(
+            (code, "--with is missing" in err.getvalue(), self.state_entries(), self.source()),
+            (EXIT_REFUSED, True, [], SOURCE),
+        )
 
     def test_refuses_a_replacement_without_an_anchor(self):
         """Without `--anchor` there is nothing to replace."""
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = main(["--file", str(self.path), "--with", TARGET_REPLACEMENT, "--", *PASSES])
-        self.assertEqual((code, "--anchor is missing" in err.getvalue()), (EXIT_REFUSED, True))
+        self.assertEqual(
+            (
+                code,
+                "--anchor is missing" in err.getvalue(),
+                self.state_entries(),
+                self.source(),
+            ),
+            (EXIT_REFUSED, True, [], SOURCE),
+        )
 
     def test_restore_puts_the_file_back_after_a_kill(self):
         """SIGKILL cannot be caught, so `--restore` is the way back, and it reopens the file."""
