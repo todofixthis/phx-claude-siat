@@ -435,3 +435,10 @@ First confirm the run had no `phx:mutation-testing` skill (ask it in a separate 
 - Task 2: `skills/mutation-testing/mutate.py`, `    if not words:` -> `    if False:`, CAUGHT, `test_refuses_a_missing_command`
 - Task 2: `skills/mutation-testing/mutate.py`, `== json.dumps(list(command)):` -> `!= json.dumps(list(command)):`, CAUGHT (18 failing), `test_refuses_the_command_already_running` directly, plus `test_allows_the_command_outside_a_run` and `test_allows_a_different_command_inside_a_run` among them
 - Task 2: `skills/mutation-testing/mutate.py`, `    except UnicodeDecodeError as error:` -> `    except ZeroDivisionError as error:`, CAUGHT, `test_refuses_a_file_that_is_not_utf8`
+- Task 3: `skills/mutation-testing/mutate.py`, `    except OSError as error:` -> `    except ZeroDivisionError as error:`, CAUGHT, `test_refuses_a_command_that_cannot_start`
+- Task 3: `skills/mutation-testing/mutate.py`, `    if code == -1:` -> `    if False:`, CAUGHT, `test_refuses_a_command_that_will_not_finish`
+- Task 3: `skills/mutation-testing/mutate.py`, `    if not ran:` -> `    if False:`, CAUGHT, `test_refuses_output_that_is_not_unittest`
+- Task 3: `skills/mutation-testing/mutate.py`, `    if code != 0:` -> `    if False:`, CAUGHT, `test_refuses_a_suite_that_already_fails` directly, plus `test_leaves_the_source_alone_when_the_baseline_fails`
+- Task 3: `skills/mutation-testing/mutate.py`, `    if int(ran.group(1)) == 0:` -> `    if False:`, CAUGHT, `test_refuses_a_run_of_no_tests`
+- Task 3: `skills/mutation-testing/mutate.py`, `    check_baseline(command)` -> `    pass`, CAUGHT (5 failing), `test_leaves_the_source_alone_when_the_baseline_fails` directly, plus `test_runs_the_command_twice_for_a_verdict` among them
+- Task 3: `skills/mutation-testing/mutate.py`, `    if path.read_bytes() != original:` -> `    if False:`, CAUGHT, `test_refuses_a_file_that_changed_during_the_baseline`
