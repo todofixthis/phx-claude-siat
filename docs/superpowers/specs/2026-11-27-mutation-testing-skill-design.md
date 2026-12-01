@@ -126,7 +126,7 @@ Everything not listed here moves unchanged.
   of the run in progress, and a nested run refuses a command identical to it. A
   different command still runs, which the tool's own tests rely on. This is Claude's
   call, not Phoenix's.
-- **The tool refuses to run on a Python older than 3.10.** `mutate()` writes the mutated
+- **The tool refuses to run on a Python older than 3.12.** That is the floor the skill's `pyproject.toml` declares and the version CI tests; Phoenix's policy is to support the three latest Python versions. `mutate()` writes the mutated
   file before it defines the restore handler, and that handler's `FrameType | None`
   annotation raises `TypeError` on Python 3.9. The source would stay mutated, which is
   the first anti-goal. The reviewer reasoned this from the code, because the container
@@ -209,7 +209,7 @@ Everything not listed here moves unchanged.
 - Add a `## Revisit watch` entry to ADR 017 once the coupling test exists. Its trigger
   names another skill shipping tooling. Say what the new test couples and whether the
   per-skill tests now share a shape worth generalising.
-- Add the skill to the README table, with a note on its prerequisites: `python3` 3.10 or
+- Add the skill to the README table, with a note on its prerequisites: `python3` 3.12 or
   newer, `git`, a POSIX system, and a `unittest` suite. CI tests the tool on Python 3.12
   only, as it does `scan.py`.
 - Leave `CHANGELOG.md` alone. The release generates it (ADR 002).
