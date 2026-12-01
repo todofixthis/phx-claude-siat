@@ -10,9 +10,10 @@ directory you launch the tool from, so launch it from the directory the suite ex
 
 Exits 0 when the mutation is CAUGHT (some test failed, so the check is guarded), 1 when
 it is not (MISSED: every test passed without it; INVALID: the mutated source would not
-import; UNKNOWN: the run proved nothing either way), and 2 when the tool refuses the
-request or is misused. That mapping lets a sequence of mutations be scripted and checked
-by exit code rather than read by eye.
+import; UNKNOWN: the run proved nothing either way), 2 when the tool refuses the request
+or is misused, and 3 when it could not put the file back: the file may still hold the
+mutation, the copy is kept, and the message says how to restore it. That mapping lets a
+sequence of mutations be scripted and checked by exit code rather than read by eye.
 
 Doing this by hand is four shell lines that must not be got wrong: a mutated file left
 behind is the input to whatever runs next, and that is usually a commit. So before it
@@ -26,9 +27,11 @@ may still hold the mutation. Put it back with the tool, not by hand:
 
     python3 mutate.py --file path/to/module.py --restore
 
-That restores the original where the file still holds the mutation or is missing, and
-refuses where the file changed after the mutation. `--discard` deletes the copy and
-leaves the file as it is.
+That restores the original where the file still holds the mutation, is missing, or holds
+the first part of the mutated or the original bytes, which is what a kill part-way
+through a write leaves. It refuses where the file changed after the mutation, and exits
+3 where the copy itself is damaged or unreadable. `--discard` deletes the copy and leaves
+the file as it is.
 
 Imports nothing beyond the standard library, so it runs with no install step. The test
 command must be a `python -m unittest` run: the verdicts read its output alone.
@@ -56,6 +59,8 @@ from types import FrameType
 EXIT_CAUGHT = 0
 EXIT_NOT_CAUGHT = 1
 EXIT_REFUSED = 2
+# Never a verdict: the file may still hold the mutation, and the copy is kept.
+EXIT_NOT_RESTORED = 3
 
 # The floor the skill's `pyproject.toml` declares and CI tests.
 MINIMUM_PYTHON = (3, 12)
@@ -133,6 +138,10 @@ RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 
 class Refusal(Exception):
     """A request the tool will not act on; `str()` of it is the message for the user."""
+
+
+class NotRestored(Exception):
+    """The file may still hold the mutation and the copy is kept; `str()` says what to do."""
 
 
 def find_occurrences(haystack: str, needle: str) -> list[int]:
@@ -237,36 +246,70 @@ def refuse_existing_copy(state_dir: Path, path: Path) -> None:
         raise Refusal(copy_exists_message(path, copy))
 
 
+def cannot_save_message(state_dir: Path, error: OSError) -> str:
+    """Say that the copy could not be saved, so nothing was mutated."""
+    return f"cannot save the original under {state_dir} ({error}); nothing was mutated"
+
+
+def write_durably(path: Path, data: bytes) -> None:
+    """Write `data` to `path` and flush it to the disk before returning."""
+    with path.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def sync_directory(directory: Path) -> None:
+    """Flush a directory's entries to the disk, so a rename into it survives a crash."""
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def save_copy(
     state_dir: Path, path: Path, original: bytes, mutated: bytes, mtime_ns: int
 ) -> Path:
     """Save what a restore needs under `state_dir`, returning the copy directory.
 
     Written into a sibling directory and renamed into place, so a kill leaves the copy
-    whole or absent, never a copy without its original. The rename also refuses where a
-    copy appeared since `refuse_existing_copy` looked, rather than replace it.
+    whole or absent, never a copy without its original. Every file and both directories
+    are flushed to the disk, and the original's hash is saved beside it, so a copy a
+    crash damaged is detected rather than written over the file. The rename also
+    refuses where a copy appeared since `refuse_existing_copy` looked, rather than
+    replace it.
     """
     copy = copy_dir(state_dir, path)
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=state_dir))
     except OSError as error:
-        raise Refusal(
-            f"cannot save the original under {state_dir} ({error}); nothing was mutated"
-        ) from error
+        raise Refusal(cannot_save_message(state_dir, error)) from error
     try:
-        (staging / COPY_ORIGINAL).write_bytes(original)
-        (staging / COPY_MUTATED).write_bytes(mutated)
-        meta = {"mtime_ns": mtime_ns, "path": str(path.resolve())}
-        (staging / COPY_META).write_text(json.dumps(meta), encoding="utf-8")
+        write_durably(staging / COPY_ORIGINAL, original)
+        write_durably(staging / COPY_MUTATED, mutated)
+        meta = {
+            "mtime_ns": mtime_ns,
+            "original_sha256": hashlib.sha256(original).hexdigest(),
+            "path": str(path.resolve()),
+        }
+        write_durably(staging / COPY_META, json.dumps(meta).encode("utf-8"))
+        sync_directory(staging)
         staging.rename(copy)
     except OSError as error:
         shutil.rmtree(staging, ignore_errors=True)
         if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
             raise Refusal(copy_exists_message(path, copy)) from error
-        raise Refusal(
-            f"cannot save the original under {state_dir} ({error}); nothing was mutated"
-        ) from error
+        raise Refusal(cannot_save_message(state_dir, error)) from error
+    try:
+        sync_directory(state_dir)
+    except OSError as error:
+        # Best effort: the file is untouched, and a copy left behind is named by the
+        # next run's refusal, which `--restore` clears.
+        with contextlib.suppress(OSError):
+            delete_copy(copy)
+        raise Refusal(cannot_save_message(state_dir, error)) from error
     return copy
 
 
@@ -299,6 +342,41 @@ def put_back(path: Path, original: bytes, mtime_ns: int) -> None:
     set_mtime(path, mtime_ns)
 
 
+def not_restored_message(path: Path, copy: Path, error: OSError) -> str:
+    """Say that `path` could not be put back, where its original is, and how to retry."""
+    return (
+        f"could not put {path} back ({error}), so it may still hold the mutation; the "
+        f"original is kept at {copy}. Once the cause is fixed, run this tool with "
+        f"`--file {path} --restore`"
+    )
+
+
+def read_copy(copy: Path) -> tuple[bytes, bytes, int]:
+    """Return a copy's original bytes, mutated bytes and modification time.
+
+    The original is checked against the hash saved beside it, so a copy a crash damaged
+    is never written over the file.
+    """
+    try:
+        original = (copy / COPY_ORIGINAL).read_bytes()
+        mutated = (copy / COPY_MUTATED).read_bytes()
+        meta = json.loads((copy / COPY_META).read_text(encoding="utf-8"))
+        mtime_ns = int(meta["mtime_ns"])
+        expected = meta["original_sha256"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise NotRestored(
+            f"the copy at {copy} cannot be read ({error}); the file, which may still hold "
+            "the mutation, was left as it is, and the copy is kept"
+        ) from error
+    if hashlib.sha256(original).hexdigest() != expected:
+        raise NotRestored(
+            f"the original saved at {copy} does not match the hash saved with it, so it "
+            "was not written over the file; the file, which may still hold the mutation, "
+            "was left as it is, and the copy is kept"
+        )
+    return original, mutated, mtime_ns
+
+
 def restore_from_copy(state_dir: Path, path: Path) -> str:
     """Put `path` back from its copy after a run that did not finish; return what was done.
 
@@ -311,23 +389,27 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
         raise Refusal(f"{path} has no saved original under {state_dir}; nothing to restore")
-    original = (copy / COPY_ORIGINAL).read_bytes()
-    mutated = (copy / COPY_MUTATED).read_bytes()
-    meta = json.loads((copy / COPY_META).read_text(encoding="utf-8"))
+    original, mutated, mtime_ns = read_copy(copy)
     try:
-        current = path.read_bytes()
-    except FileNotFoundError:
-        current = None
-    if current == original:
-        set_mtime(path, meta["mtime_ns"])
-        delete_copy(copy)
-        return f"{path} already held the original; set its modification time back and deleted the copy"
-    # `startswith` takes in the whole mutation as well as its prefixes; the original
-    # itself was handled above, so only its proper prefixes reach here.
-    if current is None or mutated.startswith(current) or original.startswith(current):
-        put_back(path, original, meta["mtime_ns"])
-        delete_copy(copy)
-        return f"restored {path} from {copy} and deleted the copy"
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current == original:
+            set_mtime(path, mtime_ns)
+            delete_copy(copy)
+            return (
+                f"{path} already held the original; set its modification time back and "
+                "deleted the copy"
+            )
+        # `startswith` takes in the whole mutation as well as its prefixes; the original
+        # itself was handled above, so only its proper prefixes reach here.
+        if current is None or mutated.startswith(current) or original.startswith(current):
+            put_back(path, original, mtime_ns)
+            delete_copy(copy)
+            return f"restored {path} from {copy} and deleted the copy"
+    except OSError as error:
+        raise NotRestored(not_restored_message(path, copy, error)) from error
     raise Refusal(
         f"{path} changed after the mutation, so restoring would overwrite that change; the "
         f"original is kept at {copy}. Once the file is as you want it, "
@@ -340,7 +422,13 @@ def discard_copy(state_dir: Path, path: Path) -> str:
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
         raise Refusal(f"{path} has no saved original under {state_dir}; nothing to discard")
-    delete_copy(copy)
+    try:
+        delete_copy(copy)
+    except OSError as error:
+        raise NotRestored(
+            f"could not delete the copy at {copy} ({error}); it is kept, and {path}, which "
+            "may still hold the mutation, was left as it is"
+        ) from error
     return f"deleted the copy at {copy}; {path} is as it was"
 
 
@@ -440,8 +528,15 @@ def run_tests(
         stop_group(process)
 
 
-def check_baseline(command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+def check_baseline(
+    command: tuple[str, ...],
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    *,
+    started: Callable[[subprocess.Popen], None] | None = None,
+) -> None:
     """Run the command once on the unmutated source, refusing where it does not pass.
+
+    `started` receives the child, as `run_tests` gives it, so a signal handler can stop it.
 
     A suite that already fails reports CAUGHT for a check no test covers, and one that
     runs nothing reports MISSED for a check that is covered, so neither can be judged
@@ -449,7 +544,7 @@ def check_baseline(command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SE
     """
     must_pass = "the test command must pass on the unmutated source first"
     try:
-        code, output = run_tests(command, timeout)
+        code, output = run_tests(command, timeout, started=started)
     except OSError as error:
         raise Refusal(
             f"the test command could not be started ({error}); {must_pass}"
@@ -532,10 +627,19 @@ def install_handlers(
             previous[number] = signal.signal(number, handler)
 
 
+def handler_or_default(handler: SignalHandler) -> SignalHandler:
+    """Return `handler`, or SIG_DFL in place of None.
+
+    `signal.getsignal` reports a handler installed from outside Python as None, and
+    `signal.signal` will not reinstall None.
+    """
+    return signal.SIG_DFL if handler is None else handler
+
+
 def reinstate_handlers(previous: dict[int, SignalHandler]) -> None:
     """Put back the handlers `install_handlers` replaced."""
     for number, handler in previous.items():
-        signal.signal(number, handler)
+        signal.signal(number, handler_or_default(handler))
 
 
 def restore_and_delete_copy(path: Path, original: bytes, mtime_ns: int, copy: Path) -> None:
@@ -555,44 +659,61 @@ def mutate(
 
     An existing copy is refused before the file is read: after a kill the file holds the
     mutation, so the anchor lookup or the baseline would otherwise refuse for the wrong
-    reason and never say how to recover.
+    reason and never say how to recover. Raises `NotRestored` where putting the file
+    back fails.
     """
     refuse_existing_copy(state_dir, path)
     original, mutated, mtime_ns = plan_mutation(path, anchor, replacement)
-    check_baseline(command)
-    if path.read_bytes() != original:
-        raise Refusal(f"{path} changed while the baseline ran; nothing was mutated")
-    copy = save_copy(state_dir, path, original, mutated, mtime_ns)
-    print(f"original saved to {copy}", file=sys.stderr)
 
     suite: list[subprocess.Popen] = []
+    # The copy, once saved; until then a signal has nothing to put back.
+    saved: list[Path] = []
     previous: dict[int, SignalHandler] = {}
 
     def restore_and_resume(number: int, _frame: FrameType | None) -> None:
         """Stop the suite, put the file back, then let the signal do what it would have."""
         for process in suite:
             stop_group(process)
-        restore_and_delete_copy(path, original, mtime_ns, copy)
+        if saved:
+            try:
+                restore_and_delete_copy(path, original, mtime_ns, saved[0])
+            except OSError as error:
+                # The process must still die by the signal, so the message is best effort.
+                with contextlib.suppress(OSError):
+                    print(
+                        f"Error: {not_restored_message(path, saved[0], error)}", file=sys.stderr
+                    )
         reinstate_handlers(previous)
         # Set even where installing this handler had not yet been recorded, so re-raising
         # cannot call this handler again.
-        signal.signal(number, previous.get(number, signal.SIG_DFL))
+        signal.signal(number, handler_or_default(previous.get(number)))
         signal.raise_signal(number)
 
-    # Installed before the write, so the file can be put back from the moment it changes.
+    # Installed before the baseline, so a signal during either run stops the suite, and
+    # long before the write, so the file can be put back from the moment it changes.
     install_handlers(restore_and_resume, previous)
     try:
-        path.write_bytes(mutated)
-        code, output = run_tests(command, started=suite.append)
-    finally:
-        # The file first, the handlers after. Restoring the handlers first opens a window
-        # where the source is still mutated and a SIGTERM would take the default action;
-        # this way a signal arriving mid-restore is caught by `restore_and_resume`, which
-        # writes the same bytes again and tolerates the copy being gone.
+        check_baseline(command, started=suite.append)
+        if path.read_bytes() != original:
+            raise Refusal(f"{path} changed while the baseline ran; nothing was mutated")
+        copy = save_copy(state_dir, path, original, mutated, mtime_ns)
+        saved.append(copy)
         try:
-            restore_and_delete_copy(path, original, mtime_ns, copy)
+            print(f"original saved to {copy}", file=sys.stderr)
+            path.write_bytes(mutated)
+            code, output = run_tests(command, started=suite.append)
         finally:
-            reinstate_handlers(previous)
+            # The file first, the handlers after. Restoring the handlers first opens a
+            # window where the source is still mutated and a SIGTERM would take the
+            # default action; this way a signal arriving mid-restore is caught by
+            # `restore_and_resume`, which writes the same bytes again and tolerates the
+            # copy being gone. Before the write, this puts back what is already there.
+            try:
+                restore_and_delete_copy(path, original, mtime_ns, copy)
+            except OSError as error:
+                raise NotRestored(not_restored_message(path, copy, error)) from error
+    finally:
+        reinstate_handlers(previous)
     return report(code, output)
 
 
@@ -638,10 +759,13 @@ def main(argv: list[str]) -> int:
             recover = restore_from_copy if args.restore else discard_copy
             print(recover(state_dir, args.file))
             return 0
-        if args.anchor is None or args.replacement is None:
+        if args.anchor is None:
             raise Refusal(
-                "--anchor and --with are required, unless --restore or --discard is given"
+                "--anchor is missing; give the exact text to replace, or --restore or "
+                "--discard to recover a file"
             )
+        if args.replacement is None:
+            raise Refusal("--with is missing; give the text to put in the anchor's place")
         return mutate(
             args.file,
             args.anchor,
@@ -652,6 +776,9 @@ def main(argv: list[str]) -> int:
     except Refusal as refusal:
         print(f"Error: {refusal}", file=sys.stderr)
         return EXIT_REFUSED
+    except NotRestored as failure:
+        print(f"Error: {failure}", file=sys.stderr)
+        return EXIT_NOT_RESTORED
 
 
 if __name__ == "__main__":
