@@ -20,6 +20,7 @@ See [notes on specific skills](#notes-on-specific-skills) below._
 | `creative-commits`*              | Creating Git commits with distinctive emoji-adorned messages    |
 | `dependency-supply-chain-check`* | Checking a dependency update for a hijacked release             |
 | `domain-breakdown`               | Writing or updating a project's architecture or domain map      |
+| `mutation-testing`*              | Checking that a test fails without the check you added          |
 | `nz-english`*                    | Scanning for and correcting US English spellings                |
 | `receiving-code-review`*         | Responding to review feedback on a pull request                 |
 | `reflection`                     | Reviewing a session for friction and improving ecosystem files  |
@@ -65,6 +66,18 @@ speak. The tool needs **`python3` (3.10 or newer) and
 
 The tool reads provenance but doesn't verify its signature. Run `npm audit signatures` in
 the project for npm, or the `pypi-attestations` tool for PyPI.
+
+#### mutation-testing
+
+`mutation-testing` ships a tool that runs one mutation, so the skill needs **`python3`
+(3.12 or newer)** on your `PATH`. It also needs a POSIX system, and a test suite that runs
+with `python -m unittest`. You install nothing else. The tool uses only the standard
+library and builds no virtualenv.
+
+The tool edits the file you name in place, runs your tests, and writes the original bytes
+back before it exits. Before the edit, it saves a copy of the file outside your project.
+If something kills the tool before it can put the file back, the skill tells the agent to
+restore the file from that copy with the tool.
 
 #### nz-english
 
