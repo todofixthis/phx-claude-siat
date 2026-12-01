@@ -54,7 +54,8 @@ jobs:
               # commands, and a hooks-only change would otherwise skip them.
               case "$path" in
                   hooks/*|pyproject.toml|uv.lock|scripts/pyproject.toml|\
-                  skills/creative-commits/*|skills/nz-english/*|skills/writing-adrs/*)
+                  skills/creative-commits/*|skills/mutation-testing/*|skills/nz-english/*|\
+                  skills/writing-adrs/*)
                       python=true ;;
               esac
               # The scripts/ suite runs here and imports what the lock pins, so the root
@@ -137,7 +138,7 @@ jobs:
   # plain substring of this file, so composing them from a bare name would leave
   # `skills/nz-english` absent and fail the manifest check with a message about missing
   # gating. A change to any one skill runs every leg, which is cheap and keeps the filter
-  # simple. One uv workspace (ADR 031) now resolves all three against a shared root
+  # simple. One uv workspace (ADR 031) now resolves every skill against a shared root
   # uv.lock, so sync runs once at the repo root and each leg scopes its own checks with
   # `--directory` rather than a per-leg `uv sync`, which would prune the venv down to
   # that leg's own dependency closure and undo the shared install.
@@ -151,6 +152,7 @@ jobs:
       matrix:
         skill:
           - skills/creative-commits
+          - skills/mutation-testing
           - skills/nz-english
           - skills/writing-adrs
     steps:

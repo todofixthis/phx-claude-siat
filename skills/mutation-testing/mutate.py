@@ -1,23 +1,22 @@
 """Disable one check in place, run the suite, and report whether a test caught it.
 
-Run from the repo root (ADR 035):
+Run it as:
 
-    uv run python -m scripts.dev.mutate --file skills/writing-adrs/adr.py \
-        --anchor 'if not target.exists():' --with 'if False:' \
-        -- uv run --directory skills/writing-adrs python -m unittest discover -s tests -t .
+    python3 mutate.py --file path/to/module.py --anchor 'if not target.exists():' \
+        --with 'if False:' -- python3 -m unittest discover -s tests -t .
+
+The file to mutate comes from `--file`; the test command after `--` runs in the working
+directory you launch the tool from, so launch it from the directory the suite expects.
 
 Exits 0 when the mutation is CAUGHT (some test failed, so the check is guarded) and 1
 when it is MISSED (every test passed without it, so nothing tests it). That mapping lets
 a sequence of mutations be scripted and checked by exit code rather than read by eye.
 
-`.agents/rules/testing.md` requires this after adding a check. Doing it by hand is four
-shell lines that must not be got wrong: the source is restored in a `finally` and on the
-signals a shell sends, because a mutated file left behind is the input to whatever runs
-next, and that is usually a commit. A hard kill — SIGKILL, a segfault — cannot be caught
-from inside the process; recovery is `git restore <file>`, and since the mutation is one
-anchor replaced once, `git diff` shows exactly what to undo.
+Doing this by hand is four shell lines that must not be got wrong: the source is
+restored in a `finally` and on the signals a shell sends, because a mutated file left
+behind is the input to whatever runs next, and that is usually a commit.
 
-Imports nothing beyond the standard library; the suite it launches runs under uv (ADR 035).
+Imports nothing beyond the standard library, so it runs with no install step.
 """
 
 import argparse
@@ -34,7 +33,7 @@ from types import FrameType
 # or an exit condition. Generous enough that a slow real suite still reports honestly.
 DEFAULT_TIMEOUT_SECONDS = 300.0
 
-# Enough for any suite here, and far below what it takes to trouble the machine.
+# Generous for a unit-test suite, and far below what it takes to trouble the machine.
 MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 
 # Set in the child's environment; its presence means a mutation run is already in
