@@ -433,5 +433,5 @@ First confirm the run had no `phx:mutation-testing` skill (ask it in a separate 
 - Task 2: `skills/mutation-testing/mutate.py`, `if found < MINIMUM_PYTHON:` -> `if False:`, CAUGHT, `test_refuses_a_python_below_the_floor`
 - Task 2: `skills/mutation-testing/mutate.py`, `if not RE_RAN.search(output):` -> `if False:`, CAUGHT, `test_will_not_call_a_pass_missed_without_proof_unittest_ran` and `test_will_not_call_a_pytest_usage_error_caught`
 - Task 2: `skills/mutation-testing/mutate.py`, `    if not words:` -> `    if False:`, CAUGHT, `test_refuses_a_missing_command`
-- Task 2: `skills/mutation-testing/mutate.py`, `== json.dumps(list(command)):` -> `!= json.dumps(list(command)):`, CAUGHT (18 failing), `test_allows_the_command_outside_a_run` and `test_allows_a_different_command_inside_a_run` among them
+- Task 2: `skills/mutation-testing/mutate.py`, `== json.dumps(list(command)):` -> `!= json.dumps(list(command)):`, CAUGHT (18 failing), `test_refuses_the_command_already_running` directly, plus `test_allows_the_command_outside_a_run` and `test_allows_a_different_command_inside_a_run` among them
 - Task 2: `skills/mutation-testing/mutate.py`, `    except UnicodeDecodeError as error:` -> `    except ZeroDivisionError as error:`, CAUGHT, `test_refuses_a_file_that_is_not_utf8`
