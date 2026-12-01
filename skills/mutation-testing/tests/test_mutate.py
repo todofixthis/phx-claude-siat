@@ -42,6 +42,7 @@ from mutate import (
     EXIT_REFUSED,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
+    MUTATED_MTIME_OFFSET_NS,
     RECURSION_FLAG,
     STATE_DIR_NAME,
     NotRestored,
@@ -114,6 +115,27 @@ def reacting(path: Path, mutated_output: str, mutated_code: int) -> tuple[str, .
         f"unchanged = Path({str(path)!r}).read_bytes() == {path.read_bytes()!r}\n"
         f"sys.stderr.write({PASSES_OUTPUT!r} if unchanged else {mutated_output!r})\n"
         f"sys.exit(0 if unchanged else {mutated_code})\n"
+    )
+    return ("python3", "-c", script)
+
+
+def recording(
+    path: Path, record: Path, expression: str, *, every_run: bool = False
+) -> tuple[str, ...]:
+    """A `reacting` command that also appends the value of `expression` to `record`.
+
+    It records only while `path` is changed, or on every run where `every_run` is set.
+    `expression` is evaluated in the child, with `os` and `Path` imported.
+    """
+    script = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        f"unchanged = Path({str(path)!r}).read_bytes() == {path.read_bytes()!r}\n"
+        f"if {every_run!r} or not unchanged:\n"
+        f"    with open({str(record)!r}, 'a') as handle:\n"
+        f"        handle.write(str({expression}) + '\\n')\n"
+        f"sys.stderr.write({PASSES_OUTPUT!r} if unchanged else {REAL_FAILURE!r})\n"
+        "sys.exit(0 if unchanged else 1)\n"
     )
     return ("python3", "-c", script)
 
@@ -1010,6 +1032,28 @@ class MutateTests(StateDirTestCase):
         self.run_mutate(PASSES)
         self.assertEqual(self.path.stat().st_mtime_ns, OLD_MTIME_NS)
 
+    def test_moves_the_mutated_file_to_another_second(self):
+        """The original's cached bytecode is trusted while the time and size match, so the
+        mutated file's time is set exactly; comparing whole seconds would pass by chance
+        whenever the baseline straddled one."""
+        record = self.path.parent / "mutated-mtime"
+        original_mtime_ns = self.path.stat().st_mtime_ns
+        self.run_mutate(
+            recording(self.path, record, f"Path({str(self.path)!r}).stat().st_mtime_ns")
+        )
+        self.assertEqual(
+            int(record.read_text(encoding="utf-8")), original_mtime_ns + MUTATED_MTIME_OFFSET_NS
+        )
+
+    def test_stops_the_mutated_run_writing_bytecode(self):
+        """Bytecode compiled from the mutation must not outlive it; the baseline's may."""
+        record = self.path.parent / "bytecode-flag"
+        expression = "os.environ.get('PYTHONDONTWRITEBYTECODE')"
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+            self.run_mutate(recording(self.path, record, expression, every_run=True))
+        self.assertEqual(record.read_text(encoding="utf-8").splitlines(), ["None", "1"])
+
     def test_leaves_no_copy_after_a_run(self):
         """A copy left behind would refuse the next run of the same file for no reason."""
         for command in (reacting(self.path, REAL_FAILURE, 1), PASSES):
@@ -1119,6 +1163,7 @@ class MutateTests(StateDirTestCase):
             mutate(
                 self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
             )
+        self.assertEqual(list(self.state_dir.iterdir()), [])
 
     def test_reports_an_unimportable_mutation_as_invalid(self):
         """Told apart from MISSED, which would send someone hunting for a missing test."""
