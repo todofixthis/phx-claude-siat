@@ -7,7 +7,12 @@ Run from the repo root:
 
 `mutate()` takes the file to mutate as an argument and the suite to run as another, so
 these tests never chdir. The tool has no default command: one would recurse into the
-suite currently executing.
+suite currently executing. Every call takes a temporary state directory too, or sets
+`XDG_STATE_HOME` to one, so no test reads or writes the user's real saved copies.
+
+The tests that send signals start the tool as a subprocess and signal only that process:
+a signal sent to the test runner would stop the suite. Every wait they make is bounded, so
+a tool that never exits fails its test rather than hanging the run.
 
 The stand-in commands below write to **stderr** in the shape unittest really produces —
 qualified case names, a docstring line, a traceback. unittest puts its whole result block
@@ -16,11 +21,13 @@ the parsing this module exists to do.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -28,12 +35,18 @@ import unittest.mock
 from pathlib import Path
 
 from mutate import (
+    COPY_META,
+    COPY_ORIGINAL,
     EXIT_REFUSED,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     RECURSION_FLAG,
+    STATE_DIR_NAME,
     Refusal,
     check_baseline,
+    copy_dir,
+    default_state_dir,
+    discard_copy,
     find_occurrences,
     guard_against_recursion,
     main,
@@ -42,7 +55,9 @@ from mutate import (
     report,
     require_python,
     resolve_command,
+    restore_from_copy,
     run_tests,
+    save_copy,
 )
 
 # A source file small enough to assert whole, carrying the anchor twice so a test can
@@ -119,6 +134,80 @@ IMPORT_ERROR_OUTPUT = (
 )
 RAISES_IMPORT_ERROR = emitting(IMPORT_ERROR_OUTPUT, 1)
 
+# The mutation most tests make, and the file it leaves while the mutated run is going.
+TARGET = "raise ValueError"
+TARGET_REPLACEMENT = "pass"
+MUTATED_SOURCE = SOURCE.replace(TARGET, TARGET_REPLACEMENT)
+
+# A modification time far from now, so restoring it is told apart from leaving the time
+# the restoring write set.
+OLD_MTIME_NS = 1_000_000_000_000_000_000
+
+# The tool as a consumer runs it: a script beside this directory, not the imported module.
+SKILL_DIR = Path(__file__).resolve().parents[1]
+MUTATE_SCRIPT = SKILL_DIR / "mutate.py"
+
+# Long enough that a suite the tool failed to stop is still running when it is checked.
+SLEEP_SECONDS = 30
+
+# The bound on every wait a test makes, so a tool that never exits fails its test.
+WAIT_SECONDS = 15.0
+
+# Reset in every process a test starts: a job a non-interactive shell backgrounds inherits
+# SIGINT as ignored, and the test would then wait out its sleep.
+TOOL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def sleeping(pid_file: Path, passes_while: Path | None = None) -> tuple[str, ...]:
+    """A command that starts a grandchild sleeping, records its PID in `pid_file`, and waits.
+
+    Where `passes_while` is given, the command instead passes while that file holds the
+    bytes it holds now, so the grandchild starts only in the mutated run. The PID file is
+    renamed into place, so a reader never sees it half written.
+    """
+    partial = pid_file.with_name(pid_file.name + ".partial")
+    lines = ["import os, subprocess, sys", "from pathlib import Path"]
+    if passes_while is not None:
+        lines += [
+            f"if Path({str(passes_while)!r}).read_bytes() == {passes_while.read_bytes()!r}:",
+            f"    sys.stderr.write({PASSES_OUTPUT!r})",
+            "    sys.exit(0)",
+        ]
+    lines += [
+        f"child = subprocess.Popen(['sleep', '{SLEEP_SECONDS}'])",
+        f"Path({str(partial)!r}).write_text(str(child.pid))",
+        f"os.replace({str(partial)!r}, {str(pid_file)!r})",
+        "child.wait()",
+    ]
+    return ("python3", "-c", "\n".join(lines))
+
+
+def stopped(pid: int) -> bool:
+    """Wait, bounded, for `pid` to stop; return whether it did.
+
+    A killed orphan can linger as a zombie where PID 1 never reaps, so a zombie counts as
+    stopped; and death is asynchronous, so it is allowed a moment.
+    """
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        state = subprocess.run(
+            ("ps", "-o", "stat=", "-p", str(pid)),
+            capture_output=True,
+            check=False,
+            text=True,
+        ).stdout.strip()
+        if not state or state.startswith("Z"):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def kill_quietly(pid: int) -> None:
+    """SIGKILL `pid`, where it is still there to kill."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+
 
 class SourceFileTestCase(unittest.TestCase):
     """A throwaway source file for a mutation to be applied to and restored."""
@@ -131,6 +220,107 @@ class SourceFileTestCase(unittest.TestCase):
     def source(self) -> str:
         """Read the subject back as text."""
         return self.path.read_text(encoding="utf-8")
+
+
+class StateDirTestCase(SourceFileTestCase):
+    """The source file, plus a second temporary directory standing in for the state directory."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.state_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def unwritable_state_dir(self) -> Path:
+        """Return a state directory under a regular file, which no user can create.
+
+        Built from the path rather than permission bits, which do not bind root.
+        """
+        blocker = self.state_dir / "a-regular-file"
+        blocker.write_bytes(b"")
+        return blocker / "state"
+
+    def leave_mutated(self, state_dir: Path | None = None) -> Path:
+        """Leave the fixture as a killed run does: copy saved, file mutated and newer.
+
+        The copy goes under `state_dir`, or the test's own state directory where none is
+        given. Returns the copy directory.
+        """
+        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
+        original, mutated, mtime_ns = plan_mutation(self.path, TARGET, TARGET_REPLACEMENT)
+        copy = save_copy(state_dir or self.state_dir, self.path, original, mutated, mtime_ns)
+        self.path.write_bytes(MUTATED_SOURCE.encode("utf-8"))
+        return copy
+
+
+class ToolProcessTestCase(StateDirTestCase):
+    """The fixtures above, plus the tool started as a subprocess the test may signal.
+
+    `XDG_STATE_HOME` points at the temporary state directory, both for the subprocess and
+    for any in-process `main()` call, so neither reaches the user's own copies.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(
+            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state_dir)})
+        )
+        self.tool_state_dir = self.state_dir / STATE_DIR_NAME
+        self.pid_file = self.path.parent / "grandchild.pid"
+
+    def environment(self) -> dict[str, str]:
+        """The environment a subprocess gets: the test's state directory, bytecode allowed."""
+        return {
+            name: value
+            for name, value in os.environ.items()
+            if name != "PYTHONDONTWRITEBYTECODE"
+        }
+
+    def start_tool(
+        self, command: tuple[str, ...], ignored: tuple[signal.Signals, ...] = ()
+    ) -> subprocess.Popen:
+        """Start a mutation run of the fixture as a subprocess, killed in cleanup."""
+
+        def reset_signals() -> None:
+            """Give the tool default dispositions, bar the ones the test ignores."""
+            for number in TOOL_SIGNALS:
+                signal.signal(number, signal.SIG_IGN if number in ignored else signal.SIG_DFL)
+
+        process = subprocess.Popen(
+            (sys.executable, str(MUTATE_SCRIPT), "--file", str(self.path))
+            + ("--anchor", TARGET, "--with", TARGET_REPLACEMENT, "--", *command),
+            env=self.environment(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            # The test starts no threads, so a preexec_fn is safe here.
+            preexec_fn=reset_signals,  # noqa: PLW1509
+        )
+        self.addCleanup(self.stop_tool, process)
+        return process
+
+    def stop_tool(self, process: subprocess.Popen) -> None:
+        """Kill the tool where a failed test left it running, and reap it."""
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=WAIT_SECONDS)
+
+    def wait_for_grandchild(self, process: subprocess.Popen) -> int:
+        """Wait, bounded, for the suite to start its grandchild; return the grandchild's PID."""
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not self.pid_file.exists():
+            if process.poll() is not None:
+                self.fail(f"the tool exited {process.returncode} before the suite slept")
+            if time.monotonic() >= deadline:
+                self.fail("the suite never started its grandchild")
+            time.sleep(0.02)
+        pid = int(self.pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, pid)
+        return pid
+
+    def state_entries(self) -> list[str]:
+        """Name what the tool's state directory holds; nothing, where it was never made."""
+        if not self.tool_state_dir.exists():
+            return []
+        return sorted(entry.name for entry in self.tool_state_dir.iterdir())
 
 
 class FindOccurrencesTests(unittest.TestCase):
@@ -157,7 +347,7 @@ class PlanMutationTests(SourceFileTestCase):
     """Unit tests for ``plan_mutation()``."""
 
     def plan(self, anchor: str, replacement: str) -> bytes:
-        """Return the mutated bytes planned for the fixture, as text-decoded bytes."""
+        """Return the mutated bytes `plan_mutation` plans for the fixture."""
         _, mutated, _ = plan_mutation(self.path, anchor, replacement)
         return mutated
 
@@ -265,13 +455,22 @@ class CheckBaselineTests(unittest.TestCase):
 
     def test_refuses_a_suite_that_already_fails(self):
         """A suite failing before the mutation reports CAUGHT for a check no test covers."""
-        self.assertIn("must pass", self.refusal(FAILS))
+        self.assertIn("exited 1 on the unmutated source", self.refusal(FAILS))
 
     def test_refuses_output_that_is_not_unittest(self):
         """A pytest summary has no `Ran N tests` line, so no verdict could rest on it."""
         message = self.refusal(("python3", "-c", "print('1 passed')"))
-        self.assertIn("must pass", message)
-        self.assertIn("unittest", message)
+        self.assertIn("printed no `Ran N tests` line", message)
+
+    def test_does_not_mistake_a_hangup_for_a_timeout(self):
+        """A child killed by SIGHUP exits -1, which must not read as the timeout's marker."""
+        script = (
+            "import os, signal\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "os.kill(os.getpid(), signal.SIGHUP)\n"
+        )
+        message = self.refusal(("python3", "-c", script))
+        self.assertIn("printed no `Ran N tests` line", message)
 
     def test_refuses_a_run_of_no_tests(self):
         """A run of nothing passes whatever the source holds, so every mutation is MISSED."""
@@ -309,7 +508,7 @@ class RunTestsTests(unittest.TestCase):
     def test_stops_a_suite_that_will_not_finish(self):
         """Disabling a loop guard is a normal mutation, and the suite then never returns."""
         code, output = run_tests(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
-        self.assertEqual(code, -1)
+        self.assertIsNone(code)
         self.assertIn("timed out", output)
 
     def test_stops_the_whole_process_group_on_a_timeout(self):
@@ -318,23 +517,27 @@ class RunTestsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "grandchild.pid"
             script = f"sleep 30 >/dev/null 2>&1 & echo $! > '{pid_file}'; wait"
-            code, _ = run_tests(("sh", "-c", script), timeout=1)
-            self.assertEqual(code, -1)
+            run_tests(("sh", "-c", script), timeout=1)
             grandchild = int(pid_file.read_text(encoding="utf-8"))
-        # A killed orphan can linger as a zombie where PID 1 never reaps, so a zombie
-        # counts as stopped; and death is asynchronous, so allow it a moment.
-        for _ in range(40):
-            state = subprocess.run(
-                ("ps", "-o", "stat=", "-p", str(grandchild)),
-                capture_output=True,
-                check=False,
-                text=True,
-            ).stdout.strip()
-            if not state or state.startswith("Z"):
-                return
-            time.sleep(0.05)
-        os.kill(grandchild, signal.SIGKILL)
-        self.fail(f"the suite's own child {grandchild} outlived the timeout")
+        self.addCleanup(kill_quietly, grandchild)
+        self.assertTrue(
+            stopped(grandchild), f"the suite's child {grandchild} outlived the timeout"
+        )
+
+    def test_stops_the_suite_when_interrupted(self):
+        """An interrupt while the suite runs must not leave it running in its own session."""
+        started = []
+        with (
+            unittest.mock.patch.object(
+                subprocess.Popen, "communicate", side_effect=KeyboardInterrupt
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            run_tests(("sleep", str(SLEEP_SECONDS)), started=started.append)
+        self.addCleanup(started[0].stderr.close)
+        self.addCleanup(started[0].stdout.close)
+        self.addCleanup(started[0].kill)
+        self.assertEqual(started[0].wait(timeout=WAIT_SECONDS), -signal.SIGKILL)
 
     def test_turns_colour_off_in_the_child(self):
         """Colour codes on the `FAIL:` line would make the parser miss a real catch."""
@@ -443,7 +646,7 @@ class ResolveCommandTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     """Unit tests for ``report()``: the verdict a maintainer copies into a pull request."""
 
-    def verdict(self, code: int, output: str) -> tuple[int, str]:
+    def verdict(self, code: int | None, output: str) -> tuple[int, str]:
         """Return report()'s exit code with what it printed."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -495,6 +698,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertIn("UNKNOWN", printed)
 
+    def test_calls_a_timed_out_run_unknown(self):
+        """A suite stopped at the time limit named no case, so nothing was caught."""
+        result, printed = self.verdict(None, "timed out after 300s without finishing")
+        self.assertEqual(result, 1)
+        self.assertIn("UNKNOWN", printed)
+
     def test_calls_an_uncollectable_suite_invalid(self):
         """A mutation that breaks the import proves nothing about the check it replaced."""
         result, printed = self.verdict(1, UNIMPORTABLE_OUTPUT)
@@ -508,14 +717,138 @@ class ReportTests(unittest.TestCase):
         self.assertIn("CAUGHT", printed)
 
 
-class MutateTests(SourceFileTestCase):
+class DefaultStateDirTests(unittest.TestCase):
+    """Unit tests for ``default_state_dir()``."""
+
+    def test_follows_xdg_state_home(self):
+        """A user who moved their state directory expects the copy to follow it."""
+        with unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/elsewhere/state"}):
+            self.assertEqual(default_state_dir(), Path("/elsewhere/state") / STATE_DIR_NAME)
+
+    def test_falls_back_when_it_is_unset_or_empty(self):
+        """The XDG default applies to an empty value as to a missing one."""
+        expected = Path.home() / ".local" / "state" / STATE_DIR_NAME
+        for value in (None, ""):
+            with self.subTest(value=value), unittest.mock.patch.dict(os.environ):
+                os.environ.pop("XDG_STATE_HOME", None)
+                if value is not None:
+                    os.environ["XDG_STATE_HOME"] = value
+                self.assertEqual(default_state_dir(), expected)
+
+
+class CopyDirTests(StateDirTestCase):
+    """Unit tests for ``copy_dir()``."""
+
+    def test_names_one_copy_for_every_spelling_of_a_path(self):
+        """A second spelling that named a second copy would let a mutated file be mutated again."""
+        relative = Path(os.path.relpath(self.path, Path.cwd()))
+        link = self.path.parent / "link.py"
+        link.symlink_to(self.path)
+        spellings = [copy_dir(self.state_dir, path) for path in (relative, self.path, link)]
+        self.assertEqual(spellings, [copy_dir(self.state_dir, self.path)] * 3)
+
+
+class SaveCopyTests(StateDirTestCase):
+    """Unit tests for ``save_copy()``."""
+
+    def test_saves_the_original_and_what_restore_needs(self):
+        """`--restore` reads these, so a wrong value restores the wrong bytes or time."""
+        copy = save_copy(self.state_dir, self.path, b"original", b"mutated", 123)
+        self.assertEqual((copy / COPY_ORIGINAL).read_bytes(), b"original")
+        self.assertEqual(
+            json.loads((copy / COPY_META).read_text(encoding="utf-8")),
+            {
+                "mtime_ns": 123,
+                "mutated_sha256": hashlib.sha256(b"mutated").hexdigest(),
+                "path": str(self.path.resolve()),
+            },
+        )
+
+    def test_refuses_a_file_that_already_has_a_copy(self):
+        """A second run racing the first must not replace the only record of the original."""
+        copy = save_copy(self.state_dir, self.path, b"first", b"mutated", 1)
+        with self.assertRaises(Refusal) as raised:
+            save_copy(self.state_dir, self.path, b"second", b"mutated", 2)
+        self.assertIn("--restore", str(raised.exception))
+        self.assertEqual((copy / COPY_ORIGINAL).read_bytes(), b"first")
+
+    def test_refuses_a_state_directory_it_cannot_write(self):
+        """Without a copy there is nothing to recover from after a kill, so no mutation."""
+        with self.assertRaises(Refusal):
+            save_copy(self.unwritable_state_dir(), self.path, b"original", b"mutated", 1)
+
+
+class RestoreFromCopyTests(StateDirTestCase):
+    """Unit tests for ``restore_from_copy()``."""
+
+    def test_puts_back_a_file_that_still_holds_the_mutation(self):
+        """The case after a kill: the original bytes and time return, and the copy goes."""
+        copy = self.leave_mutated()
+        restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(
+            (self.source(), self.path.stat().st_mtime_ns, copy.exists()),
+            (SOURCE, OLD_MTIME_NS, False),
+        )
+
+    def test_discards_the_copy_when_the_file_is_already_original(self):
+        """A kill can land between the restoring write and the time being set back."""
+        copy = self.leave_mutated()
+        self.path.write_bytes(SOURCE.encode("utf-8"))
+        message = restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(
+            (self.source(), self.path.stat().st_mtime_ns, copy.exists()),
+            (SOURCE, OLD_MTIME_NS, False),
+        )
+        self.assertIn("already", message)
+
+    def test_refuses_a_file_changed_after_the_mutation(self):
+        """Restoring would overwrite somebody's edit, so the file and the copy are both kept."""
+        copy = self.leave_mutated()
+        self.path.write_bytes(b"edited since\n")
+        with self.assertRaises(Refusal) as raised:
+            restore_from_copy(self.state_dir, self.path)
+        self.assertIn(str(copy), str(raised.exception))
+        self.assertEqual(
+            (self.path.read_bytes(), (copy / COPY_ORIGINAL).read_bytes()),
+            (b"edited since\n", SOURCE.encode("utf-8")),
+        )
+
+    def test_puts_back_a_file_that_was_deleted(self):
+        """A test command may delete the file; the copy is then all that is left of it."""
+        copy = self.leave_mutated()
+        self.path.unlink()
+        restore_from_copy(self.state_dir, self.path)
+        self.assertEqual((self.source(), copy.exists()), (SOURCE, False))
+
+    def test_refuses_when_there_is_no_copy(self):
+        """Nothing to restore from is a refusal, not a silent success."""
+        with self.assertRaises(Refusal):
+            restore_from_copy(self.state_dir, self.path)
+
+
+class DiscardCopyTests(StateDirTestCase):
+    """Unit tests for ``discard_copy()``."""
+
+    def test_removes_the_copy_and_leaves_the_file(self):
+        """The way out once the file is as the user wants it, whatever it holds."""
+        copy = self.leave_mutated()
+        discard_copy(self.state_dir, self.path)
+        self.assertEqual((copy.exists(), self.source()), (False, MUTATED_SOURCE))
+
+    def test_refuses_when_there_is_no_copy(self):
+        """A mistyped path must not report a discard that never happened."""
+        with self.assertRaises(Refusal):
+            discard_copy(self.state_dir, self.path)
+
+
+class MutateTests(StateDirTestCase):
     """Integration tests: mutate, run, restore, report through the real entry point."""
 
     def run_mutate(self, command: tuple[str, ...]) -> tuple[int, str]:
         """Run mutate() against the fixture, returning its exit code and output."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = mutate(self.path, "raise ValueError", "pass", command)
+            code = mutate(self.path, TARGET, TARGET_REPLACEMENT, command, self.state_dir)
         return code, out.getvalue()
 
     def test_restores_the_source_after_a_caught_mutation(self):
@@ -547,15 +880,96 @@ class MutateTests(SourceFileTestCase):
             ),
             self.assertRaises(RuntimeError),
             contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
-            mutate(self.path, "raise ValueError", "pass", PASSES)
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
         self.assertEqual(self.source(), SOURCE)
+
+    def test_restores_when_the_command_rewrites_the_file(self):
+        """Whatever the command left in the file, the original bytes go back."""
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"path = Path({str(self.path)!r})\n"
+            f"if path.read_bytes() == {SOURCE.encode()!r}:\n"
+            f"    sys.stderr.write({PASSES_OUTPUT!r})\n"
+            "    sys.exit(0)\n"
+            "path.write_text('rewritten by the suite\\n')\n"
+            f"sys.stderr.write({REAL_FAILURE!r})\n"
+            "sys.exit(1)\n"
+        )
+        self.run_mutate(("python3", "-c", script))
+        self.assertEqual(self.source(), SOURCE)
+
+    def test_restores_the_modification_time(self):
+        """A newer time on an unchanged file would send every build tool after it."""
+        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
+        self.run_mutate(PASSES)
+        self.assertEqual(self.path.stat().st_mtime_ns, OLD_MTIME_NS)
+
+    def test_leaves_no_copy_after_a_run(self):
+        """A copy left behind would refuse the next run of the same file for no reason."""
+        for command in (reacting(self.path, REAL_FAILURE, 1), PASSES):
+            with self.subTest(command=command):
+                self.run_mutate(command)
+                self.assertEqual(list(self.state_dir.iterdir()), [])
+
+    def test_says_where_the_copy_is_before_it_mutates(self):
+        """A kill during the run leaves only this line to say where the original is."""
+        record = self.path.parent / "copy-existed"
+        copy = copy_dir(self.state_dir, self.path)
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"if Path({str(self.path)!r}).read_bytes() == {SOURCE.encode()!r}:\n"
+            f"    sys.stderr.write({PASSES_OUTPUT!r})\n"
+            "    sys.exit(0)\n"
+            f"Path({str(record)!r}).write_text(str(Path({str(copy)!r}).is_dir()))\n"
+            f"sys.stderr.write({REAL_FAILURE!r})\n"
+            "sys.exit(1)\n"
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            mutate(
+                self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
+            )
+        self.assertEqual(record.read_text(encoding="utf-8"), "True")
+        self.assertIn(str(copy), err.getvalue())
+
+    def test_leaves_the_source_alone_when_the_copy_cannot_be_saved(self):
+        """No copy means no recovery after a kill, so the tool must not mutate at all."""
+        with self.assertRaises(Refusal), contextlib.redirect_stderr(io.StringIO()):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.unwritable_state_dir())
+        self.assertEqual(self.source(), SOURCE)
+
+    def test_refuses_a_file_left_mutated_by_a_killed_run(self):
+        """Read before the anchor, or the refusal would blame the anchor and never name the way back."""
+        copy = self.leave_mutated()
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal) as raised:
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        message = str(raised.exception)
+        for named in ("--restore", "--discard", str(copy)):
+            self.assertIn(named, message)
+        self.assertFalse(log.exists(), "the command ran")
+        self.assertEqual(self.source(), MUTATED_SOURCE)
+
+    def test_keeps_the_copy_when_the_restore_cannot_write(self):
+        """The copy is the only record of the original once the restoring write has failed."""
+        with (
+            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        self.assertTrue(copy_dir(self.state_dir, self.path).is_dir())
 
     def test_leaves_the_source_alone_when_the_baseline_fails(self):
         """A baseline that fails stops the run before any write, after exactly one run."""
         log = self.path.parent / "runs.log"
         with self.assertRaises(Refusal):
-            mutate(self.path, "raise ValueError", "pass", counting(log, FAILS))
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, FAILS), self.state_dir)
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["ran"])
         self.assertEqual(self.source(), SOURCE)
 
@@ -576,7 +990,9 @@ class MutateTests(SourceFileTestCase):
             f"sys.stderr.write({PASSES_OUTPUT!r})\n"
         )
         with self.assertRaises(Refusal):
-            mutate(self.path, "raise ValueError", "pass", ("python3", "-c", script))
+            mutate(
+                self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
+            )
         self.assertEqual(self.source(), SOURCE + "# edited\n")
 
     def test_reports_an_unimportable_mutation_as_invalid(self):
@@ -594,11 +1010,105 @@ class MutateTests(SourceFileTestCase):
     def test_leaves_the_source_alone_when_the_anchor_is_absent(self):
         """The fixture that every other case mutates must be recoverable untouched."""
         with self.assertRaises(Refusal):
-            mutate(self.path, "if missing:", REPLACEMENT, PASSES)
+            mutate(self.path, "if missing:", REPLACEMENT, PASSES, self.state_dir)
         self.assertEqual(self.source(), SOURCE)
 
 
-class MainTests(SourceFileTestCase):
+class SignalTests(ToolProcessTestCase):
+    """Integration tests: the tool, run as a subprocess, restores on the signals it can catch."""
+
+    def assert_restores_on(self, number: signal.Signals) -> None:
+        """Signal the tool mid-run; the file, the state directory, and the exit must be clean."""
+        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
+        self.wait_for_grandchild(tool)
+        tool.send_signal(number)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertEqual(
+            (self.source(), self.state_entries(), tool.returncode), (SOURCE, [], -number)
+        )
+
+    def test_restores_on_sigterm(self):
+        """What a harness or `timeout` sends to stop a long command."""
+        self.assert_restores_on(signal.SIGTERM)
+
+    def test_restores_on_sighup(self):
+        """What a closing terminal sends to the jobs it started."""
+        self.assert_restores_on(signal.SIGHUP)
+
+    def test_restores_on_sigint(self):
+        """What Ctrl-C sends; it arrives as KeyboardInterrupt and must still exit by the signal."""
+        self.assert_restores_on(signal.SIGINT)
+
+    def test_stops_the_suite_on_a_signal(self):
+        """The suite runs in its own session, so a handler killing only the direct child
+        leaves the rest of the suite running against a file already put back."""
+        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
+        grandchild = self.wait_for_grandchild(tool)
+        tool.send_signal(signal.SIGTERM)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertTrue(
+            stopped(grandchild), f"the suite's child {grandchild} outlived the tool"
+        )
+
+    def test_stops_the_suite_when_interrupted_during_the_baseline(self):
+        """No handler is installed yet, so the interrupt reaches the baseline's own cleanup."""
+        tool = self.start_tool(sleeping(self.pid_file))
+        grandchild = self.wait_for_grandchild(tool)
+        tool.send_signal(signal.SIGINT)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertEqual(
+            (stopped(grandchild), self.source(), self.state_entries()), (True, SOURCE, [])
+        )
+
+    def test_leaves_an_ignored_signal_ignored(self):
+        """`nohup` asks for a run that outlives the terminal, and a handler would end it."""
+        tool = self.start_tool(
+            sleeping(self.pid_file, passes_while=self.path), ignored=(signal.SIGHUP,)
+        )
+        self.wait_for_grandchild(tool)
+        tool.send_signal(signal.SIGHUP)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            tool.wait(timeout=0.5)
+        self.assertEqual((tool.returncode, self.source()), (None, MUTATED_SOURCE))
+        tool.send_signal(signal.SIGTERM)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertEqual(self.source(), SOURCE)
+
+    def test_can_restore_from_the_moment_it_writes(self):
+        """A signal straight after the mutating write is caught, so the handlers come first."""
+        driver = (
+            "import os, signal, sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(SKILL_DIR)!r})\n"
+            "import mutate\n"
+            "write_bytes = Path.write_bytes\n"
+            "def write_then_stop(self, data):\n"
+            "    written = write_bytes(self, data)\n"
+            f"    if data == {MUTATED_SOURCE.encode()!r}:\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return written\n"
+            "Path.write_bytes = write_then_stop\n"
+            f"mutate.mutate(Path({str(self.path)!r}), {TARGET!r}, {TARGET_REPLACEMENT!r}, "
+            f"{PASSES!r}, Path({str(self.state_dir)!r}))\n"
+        )
+
+        def reset_signals() -> None:
+            """Give the driver default dispositions, as the tool gets."""
+            for number in TOOL_SIGNALS:
+                signal.signal(number, signal.SIG_DFL)
+
+        driven = subprocess.run(
+            (sys.executable, "-c", driver),
+            capture_output=True,
+            check=False,
+            env=self.environment(),
+            preexec_fn=reset_signals,
+            timeout=WAIT_SECONDS,
+        )
+        self.assertEqual((driven.returncode, self.source()), (-signal.SIGTERM, SOURCE))
+
+
+class MainTests(ToolProcessTestCase):
     """Integration tests for ``main()``: the invocation the testing rule tells you to run."""
 
     def run_main(self, *extra: str) -> tuple[int, str]:
@@ -606,15 +1116,8 @@ class MainTests(SourceFileTestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = main(
-                [
-                    "--file",
-                    str(self.path),
-                    "--anchor",
-                    "raise ValueError",
-                    "--with",
-                    "pass",
-                    *extra,
-                ]
+                ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
+                + list(extra)
             )
         return code, out.getvalue()
 
@@ -643,12 +1146,54 @@ class MainTests(SourceFileTestCase):
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = main(
-                ["--file", str(self.path), "--anchor", "raise ValueError", "--with", "pass"]
+                ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
                 + ["--", "definitely-not-a-command"]
             )
         self.assertEqual(code, EXIT_REFUSED)
         self.assertIn("Error:", err.getvalue())
         self.assertEqual(self.source(), SOURCE)
+
+    def test_restore_puts_the_file_back_after_a_kill(self):
+        """SIGKILL cannot be caught, so `--restore` is the way back, and it reopens the file."""
+        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
+        grandchild = self.wait_for_grandchild(tool)
+        tool.kill()
+        tool.wait(timeout=WAIT_SECONDS)
+        os.killpg(os.getpgid(grandchild), signal.SIGKILL)
+        self.assertTrue(stopped(grandchild))
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            restored = main(["--file", str(self.path), "--restore"])
+        self.assertEqual((restored, self.source()), (0, SOURCE))
+        code, _ = self.run_main("--", *reacting(self.path, REAL_FAILURE, 1))
+        self.assertEqual(code, 0)
+
+    def test_refuses_flags_that_do_not_combine(self):
+        """A recovery flag beside a mutation's flags is ambiguous, so nothing is done.
+
+        A copy is waiting, so a flag acted on rather than refused would change the file or
+        delete the copy.
+        """
+        copy = self.leave_mutated(self.tool_state_dir)
+        file = ["--file", str(self.path)]
+        for argv in (
+            file + ["--restore", "--anchor", "x", "--with", "y"],
+            file + ["--restore", "--discard"],
+            file + ["--discard", "--anchor", "x", "--with", "y"],
+            file + ["--restore", "--", *PASSES],
+            file + ["--with", "y", "--", *PASSES],
+        ):
+            with self.subTest(argv=argv):
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    code = main(argv)
+                self.assertEqual(
+                    (code, self.source(), copy.exists()), (EXIT_REFUSED, MUTATED_SOURCE, True)
+                )
 
 
 if __name__ == "__main__":

@@ -14,22 +14,40 @@ import; UNKNOWN: the run proved nothing either way), and 2 when the tool refuses
 request or is misused. That mapping lets a sequence of mutations be scripted and checked
 by exit code rather than read by eye.
 
-Doing this by hand is four shell lines that must not be got wrong: the source is
-restored in a `finally` and on the signals a shell sends, because a mutated file left
-behind is the input to whatever runs next, and that is usually a commit.
+Doing this by hand is four shell lines that must not be got wrong: a mutated file left
+behind is the input to whatever runs next, and that is usually a commit. So before it
+writes, the tool saves the original to a copy under `$XDG_STATE_HOME/phx-mutation-testing`
+(`~/.local/state/phx-mutation-testing` where that is unset), outside your tree, and says
+where. It puts the file back on a return, an exception, Ctrl-C, `SIGTERM` and `SIGHUP`,
+then deletes the copy. While a copy exists, the tool refuses to mutate that file again.
+
+After a kill the tool cannot catch, such as `SIGKILL` or an out-of-memory kill, the file
+may still hold the mutation. Put it back with the tool, not by hand:
+
+    python3 mutate.py --file path/to/module.py --restore
+
+That restores the original where the file still holds the mutation or is missing, and
+refuses where the file changed after the mutation. `--discard` deletes the copy and
+leaves the file as it is.
 
 Imports nothing beyond the standard library, so it runs with no install step. The test
 command must be a `python -m unittest` run: the verdicts read its output alone.
 """
 
 import argparse
+import contextlib
+import errno
+import hashlib
 import json
 import os
 import re
 import resource
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 
@@ -78,6 +96,23 @@ RECURSION_FLAG = "MUTATE_IN_PROGRESS"
 # Restored on the signals a shell or a timeout sends. SIGINT already arrives as
 # KeyboardInterrupt, which the `finally` handles.
 RESTORE_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+# What `signal.signal` returns and accepts: a function, SIG_DFL or SIG_IGN, or None for a
+# handler installed from outside Python.
+SignalHandler = Callable[[int, FrameType | None], object] | int | None
+
+# Under the user's state directory, which a restart does not clear: the copy must outlive
+# a kill of the tool and of the machine.
+STATE_DIR_NAME = "phx-mutation-testing"
+
+# The two files in a copy directory: the original bytes, and what a restore checks.
+COPY_ORIGINAL = "original"
+COPY_META = "meta.json"
+
+# Prefixes for directories a copy passes through on the way in and out. A rename between
+# them and the copy's own name is atomic, so a copy is either whole or absent.
+STAGING_PREFIX = ".saving-"
+DELETING_PREFIX = ".deleting-"
 
 # unittest names each failing case on its own line. The whole identity is captured, not
 # the leading word: two failures can share a method name across classes, and the
@@ -165,6 +200,145 @@ def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, byt
     return original, mutated.encode("utf-8"), mtime
 
 
+def default_state_dir() -> Path:
+    """Return where copies are kept: under `$XDG_STATE_HOME`, or its default where unset."""
+    base = os.environ.get("XDG_STATE_HOME")
+    if not base:
+        return Path.home() / ".local" / "state" / STATE_DIR_NAME
+    return Path(base) / STATE_DIR_NAME
+
+
+def copy_dir(state_dir: Path, path: Path) -> Path:
+    """Return the copy directory for `path`, one for every spelling of the same file.
+
+    Keyed on the resolved path, so a relative spelling, an absolute one and a symlink all
+    find the one copy, and a second run cannot mutate a file the first left mutated.
+    """
+    return state_dir / hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+
+
+def copy_exists_message(path: Path, copy: Path) -> str:
+    """Say that `path` already has a copy, and how to recover or discard it."""
+    return (
+        f"{path} has a saved original at {copy}, so a run on it did not finish and the "
+        "file may still hold its mutation. Run this tool with "
+        f"`--file {path} --restore` to put the original back (it refuses where the file "
+        f"changed since), or `--file {path} --discard` to delete the copy and keep the "
+        "file as it is"
+    )
+
+
+def refuse_existing_copy(state_dir: Path, path: Path) -> None:
+    """Refuse a file that already has a copy: an earlier run may have left it mutated."""
+    copy = copy_dir(state_dir, path)
+    if copy.exists():
+        raise Refusal(copy_exists_message(path, copy))
+
+
+def save_copy(
+    state_dir: Path, path: Path, original: bytes, mutated: bytes, mtime_ns: int
+) -> Path:
+    """Save what a restore needs under `state_dir`, returning the copy directory.
+
+    Written into a sibling directory and renamed into place, so a kill leaves the copy
+    whole or absent, never a copy without its original. The rename also refuses where a
+    copy appeared since `refuse_existing_copy` looked, rather than replace it.
+    """
+    copy = copy_dir(state_dir, path)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=state_dir))
+    except OSError as error:
+        raise Refusal(
+            f"cannot save the original under {state_dir} ({error}); nothing was mutated"
+        ) from error
+    try:
+        (staging / COPY_ORIGINAL).write_bytes(original)
+        meta = {
+            "mtime_ns": mtime_ns,
+            "mutated_sha256": hashlib.sha256(mutated).hexdigest(),
+            "path": str(path.resolve()),
+        }
+        (staging / COPY_META).write_text(json.dumps(meta), encoding="utf-8")
+        staging.rename(copy)
+    except OSError as error:
+        shutil.rmtree(staging, ignore_errors=True)
+        if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+            raise Refusal(copy_exists_message(path, copy)) from error
+        raise Refusal(
+            f"cannot save the original under {state_dir} ({error}); nothing was mutated"
+        ) from error
+    return copy
+
+
+def delete_copy(copy: Path) -> None:
+    """Delete a copy, tolerating one already gone.
+
+    Renamed aside before it is removed, so a kill part-way leaves the copy whole or absent.
+    Tolerant because a signal can arrive while the `finally` is deleting it, and the
+    handler then deletes it again.
+    """
+    try:
+        trash = Path(tempfile.mkdtemp(prefix=DELETING_PREFIX, dir=copy.parent))
+    except FileNotFoundError:
+        return
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            copy.rename(trash)
+    finally:
+        shutil.rmtree(trash, ignore_errors=True)
+
+
+def set_mtime(path: Path, mtime_ns: int) -> None:
+    """Set the modification time of `path`, leaving its access time as it is."""
+    os.utime(path, ns=(path.stat().st_atime_ns, mtime_ns))
+
+
+def put_back(path: Path, original: bytes, mtime_ns: int) -> None:
+    """Write the original bytes and modification time back to `path`."""
+    path.write_bytes(original)
+    set_mtime(path, mtime_ns)
+
+
+def restore_from_copy(state_dir: Path, path: Path) -> str:
+    """Put `path` back from its copy after a run that did not finish; return what was done.
+
+    Restores only a file that still holds the mutation or is missing. Anything else was
+    changed after the mutation, and writing the original over it would lose that change.
+    """
+    copy = copy_dir(state_dir, path)
+    if not copy.is_dir():
+        raise Refusal(f"{path} has no saved original under {state_dir}; nothing to restore")
+    original = (copy / COPY_ORIGINAL).read_bytes()
+    meta = json.loads((copy / COPY_META).read_text(encoding="utf-8"))
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        current = None
+    if current == original:
+        set_mtime(path, meta["mtime_ns"])
+        delete_copy(copy)
+        return f"{path} already held the original; set its modification time back and deleted the copy"
+    if current is None or hashlib.sha256(current).hexdigest() == meta["mutated_sha256"]:
+        put_back(path, original, meta["mtime_ns"])
+        delete_copy(copy)
+        return f"restored {path} from {copy} and deleted the copy"
+    raise Refusal(
+        f"{path} changed after the mutation, so restoring would overwrite that change; the "
+        f"original is kept at {copy}. Once the file is as you want it, "
+        f"`--file {path} --discard` removes the copy"
+    )
+
+
+def discard_copy(state_dir: Path, path: Path) -> str:
+    """Delete the copy of `path` and leave the file as it is; return what was done."""
+    copy = copy_dir(state_dir, path)
+    if not copy.is_dir():
+        raise Refusal(f"{path} has no saved original under {state_dir}; nothing to discard")
+    delete_copy(copy)
+    return f"deleted the copy at {copy}; {path} is as it was"
+
+
 def guard_against_recursion(command: tuple[str, ...]) -> None:
     """Refuse to run the command that is already running this mutation.
 
@@ -195,10 +369,28 @@ def bound_child() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
 
 
+def stop_group(process: subprocess.Popen) -> None:
+    """SIGKILL the child's whole process group, unless the child has already been reaped.
+
+    Decided by `returncode` rather than by probing the PID: once the child is reaped its
+    PID, and so its group ID, may belong to an unrelated process. Until then the group ID
+    cannot be reused, because the unreaped child still holds it.
+    """
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+
 def run_tests(
-    command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SECONDS
-) -> tuple[int, str]:
-    """Run the suite, returning its exit code and both streams joined.
+    command: tuple[str, ...],
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    *,
+    started: Callable[[subprocess.Popen], None] | None = None,
+) -> tuple[int | None, str]:
+    """Run the suite, returning its exit code (None on a timeout) and both streams joined.
+
+    None rather than a number marks the timeout, since every negative number is already
+    the code of a child killed by that signal.
 
     unittest writes its whole result block to stderr, so a caller reading stdout alone
     sees nothing and reports every run as having caught no tests.
@@ -208,6 +400,10 @@ def run_tests(
     result is a suite that never returns. Unbounded, that ends as an out-of-memory kill
     — which is a SIGKILL, the one signal the restore cannot catch, so the run that most
     needs the source put back is the one that leaves it mutated.
+
+    `started` receives the child once it exists, so a signal handler can stop it. However
+    this exits, a child still running is killed with its group: an interrupt must not
+    leave the suite running in a session of its own.
     """
     guard_against_recursion(command)
     # Its own session, so a timeout can kill the whole group: `uv run` spawns the
@@ -226,12 +422,17 @@ def run_tests(
         | {RECURSION_FLAG: json.dumps(list(command)), "PYTHON_COLORS": "0", "NO_COLOR": "1"},
     )
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        return -1, f"timed out after {timeout:g}s without finishing"
-    return process.returncode, stdout + stderr
+        if started is not None:
+            started(process)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_group(process)
+            process.communicate()
+            return None, f"timed out after {timeout:g}s without finishing"
+        return process.returncode, stdout + stderr
+    finally:
+        stop_group(process)
 
 
 def check_baseline(command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
@@ -248,7 +449,7 @@ def check_baseline(command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SE
         raise Refusal(
             f"the test command could not be started ({error}); {must_pass}"
         ) from error
-    if code == -1:
+    if code is None:
         raise Refusal(f"the test command did not finish within the time limit; {must_pass}")
     ran = RE_RAN.search(output)
     if not ran:
@@ -262,8 +463,12 @@ def check_baseline(command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SE
         raise Refusal(f"the test command ran 0 tests; {must_pass}")
 
 
-def report(code: int, output: str) -> int:
-    """Print the verdict and return the exit code the caller should use."""
+def report(code: int | None, output: str) -> int:
+    """Print the verdict and return the exit code the caller should use.
+
+    A timed-out run (`code` None) carries only the timeout message, which has no `Ran N
+    tests` line, so it reports UNKNOWN with the rest.
+    """
     if RE_COLLECTION_ERROR.search(output):
         print(
             f"{VERDICT_INVALID}  the mutated source does not import; the mutation is not a check"
@@ -309,50 +514,109 @@ def resolve_command(words: list[str]) -> tuple[str, ...]:
     return tuple(words)
 
 
+def install_handlers(
+    handler: Callable[[int, FrameType | None], None], previous: dict[int, SignalHandler]
+) -> None:
+    """Install `handler` for each restore signal, recording what it replaced in `previous`.
+
+    A signal inherited as ignored keeps being ignored: `nohup` asked for a run that
+    outlives the terminal, and a handler would end it.
+    """
+    for number in RESTORE_SIGNALS:
+        if signal.getsignal(number) is not signal.SIG_IGN:
+            previous[number] = signal.signal(number, handler)
+
+
+def reinstate_handlers(previous: dict[int, SignalHandler]) -> None:
+    """Put back the handlers `install_handlers` replaced."""
+    for number, handler in previous.items():
+        signal.signal(number, handler)
+
+
+def restore_and_delete_copy(path: Path, original: bytes, mtime_ns: int, copy: Path) -> None:
+    """Put the file back, then delete its copy; where the write fails, the copy stays."""
+    put_back(path, original, mtime_ns)
+    delete_copy(copy)
+
+
 def mutate(
     path: Path,
     anchor: str,
     replacement: str,
     command: tuple[str, ...],
+    state_dir: Path,
 ) -> int:
-    """Mutate, test, restore, report. The source is restored however this exits."""
-    original, mutated, _ = plan_mutation(path, anchor, replacement)
+    """Mutate, test, restore, report. The source is restored however this exits.
+
+    An existing copy is refused before the file is read: after a kill the file holds the
+    mutation, so the anchor lookup or the baseline would otherwise refuse for the wrong
+    reason and never say how to recover.
+    """
+    refuse_existing_copy(state_dir, path)
+    original, mutated, mtime_ns = plan_mutation(path, anchor, replacement)
     check_baseline(command)
     if path.read_bytes() != original:
         raise Refusal(f"{path} changed while the baseline ran; nothing was mutated")
-    path.write_bytes(mutated)
+    copy = save_copy(state_dir, path, original, mutated, mtime_ns)
+    print(f"original saved to {copy}", file=sys.stderr)
+
+    suite: list[subprocess.Popen] = []
+    previous: dict[int, SignalHandler] = {}
 
     def restore_and_resume(number: int, _frame: FrameType | None) -> None:
-        """Put the file back, then let the signal do what it would have done."""
-        path.write_bytes(original)
-        signal.signal(number, signal.SIG_DFL)
+        """Stop the suite, put the file back, then let the signal do what it would have."""
+        for process in suite:
+            stop_group(process)
+        restore_and_delete_copy(path, original, mtime_ns, copy)
+        reinstate_handlers(previous)
+        # Set even where installing this handler had not yet been recorded, so re-raising
+        # cannot call this handler again.
+        signal.signal(number, previous.get(number, signal.SIG_DFL))
         signal.raise_signal(number)
 
-    previous = {number: signal.signal(number, restore_and_resume) for number in RESTORE_SIGNALS}
+    # Installed before the write, so the file can be put back from the moment it changes.
+    install_handlers(restore_and_resume, previous)
     try:
-        code, output = run_tests(command)
+        path.write_bytes(mutated)
+        code, output = run_tests(command, started=suite.append)
     finally:
         # The file first, the handlers after. Restoring the handlers first opens a window
         # where the source is still mutated and a SIGTERM would take the default action;
-        # this way a signal arriving mid-write is caught by `restore_and_resume`, which
-        # writes the same bytes again and re-raises.
-        path.write_bytes(original)
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        # this way a signal arriving mid-restore is caught by `restore_and_resume`, which
+        # writes the same bytes again and tolerates the copy being gone.
+        try:
+            restore_and_delete_copy(path, original, mtime_ns, copy)
+        finally:
+            reinstate_handlers(previous)
     return report(code, output)
 
 
+def refuse_flags_beside_recovery(args: argparse.Namespace) -> None:
+    """Refuse `--restore` or `--discard` beside each other or a mutation's flags."""
+    if args.restore and args.discard:
+        raise Refusal("--restore and --discard cannot be combined; give one")
+    flag = "--restore" if args.restore else "--discard"
+    if args.anchor is not None or args.replacement is not None or args.test_command:
+        raise Refusal(f"{flag} takes --file alone; drop --anchor, --with and the test command")
+
+
 def main(argv: list[str]) -> int:
-    """Parse arguments and run one mutation."""
+    """Parse arguments and run one mutation, or recover from a run that did not finish."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--file", required=True, type=Path, help="source file to mutate")
     parser.add_argument(
-        "--anchor",
-        required=True,
-        help="exact text to replace; must match once, indentation included",
+        "--anchor", help="exact text to replace; must match once, indentation included"
+    )
+    parser.add_argument("--with", dest="replacement", help="text to put in the anchor's place")
+    parser.add_argument(
+        "--restore",
+        action="store_true",
+        help="put the file back from the copy a run that did not finish left behind",
     )
     parser.add_argument(
-        "--with", dest="replacement", required=True, help="text to put in the anchor's place"
+        "--discard",
+        action="store_true",
+        help="delete the copy a run that did not finish left behind, and keep the file",
     )
     # REMAINDER rather than nargs="+", so a command carrying its own flags — which most
     # test runners do — is passed through instead of being parsed as this script's.
@@ -362,9 +626,23 @@ def main(argv: list[str]) -> int:
         help="the `python -m unittest` command to run, last and after a `--`",
     )
     args = parser.parse_args(argv)
+    state_dir = default_state_dir()
     try:
+        if args.restore or args.discard:
+            refuse_flags_beside_recovery(args)
+            recover = restore_from_copy if args.restore else discard_copy
+            print(recover(state_dir, args.file))
+            return 0
+        if args.anchor is None or args.replacement is None:
+            raise Refusal(
+                "--anchor and --with are required, unless --restore or --discard is given"
+            )
         return mutate(
-            args.file, args.anchor, args.replacement, resolve_command(args.test_command)
+            args.file,
+            args.anchor,
+            args.replacement,
+            resolve_command(args.test_command),
+            state_dir,
         )
     except Refusal as refusal:
         print(f"Error: {refusal}", file=sys.stderr)
