@@ -105,8 +105,10 @@ SignalHandler = Callable[[int, FrameType | None], object] | int | None
 # a kill of the tool and of the machine.
 STATE_DIR_NAME = "phx-mutation-testing"
 
-# The two files in a copy directory: the original bytes, and what a restore checks.
+# The files in a copy directory: the original bytes, the mutated bytes a restore compares
+# the file against, and the modification time and path.
 COPY_ORIGINAL = "original"
+COPY_MUTATED = "mutated"
 COPY_META = "meta.json"
 
 # Prefixes for directories a copy passes through on the way in and out. A rename between
@@ -254,11 +256,8 @@ def save_copy(
         ) from error
     try:
         (staging / COPY_ORIGINAL).write_bytes(original)
-        meta = {
-            "mtime_ns": mtime_ns,
-            "mutated_sha256": hashlib.sha256(mutated).hexdigest(),
-            "path": str(path.resolve()),
-        }
+        (staging / COPY_MUTATED).write_bytes(mutated)
+        meta = {"mtime_ns": mtime_ns, "path": str(path.resolve())}
         (staging / COPY_META).write_text(json.dumps(meta), encoding="utf-8")
         staging.rename(copy)
     except OSError as error:
@@ -303,13 +302,17 @@ def put_back(path: Path, original: bytes, mtime_ns: int) -> None:
 def restore_from_copy(state_dir: Path, path: Path) -> str:
     """Put `path` back from its copy after a run that did not finish; return what was done.
 
-    Restores only a file that still holds the mutation or is missing. Anything else was
-    changed after the mutation, and writing the original over it would lose that change.
+    Restores only what this tool can have left: the mutation, a missing file, or a proper
+    prefix of the mutated or the original bytes, the empty file included. Opening a file
+    to write truncates it before the bytes land, so a kill inside either write leaves such
+    a prefix. Anything else was changed after the mutation, and writing the original over
+    it would lose that change.
     """
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
         raise Refusal(f"{path} has no saved original under {state_dir}; nothing to restore")
     original = (copy / COPY_ORIGINAL).read_bytes()
+    mutated = (copy / COPY_MUTATED).read_bytes()
     meta = json.loads((copy / COPY_META).read_text(encoding="utf-8"))
     try:
         current = path.read_bytes()
@@ -319,7 +322,9 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
         set_mtime(path, meta["mtime_ns"])
         delete_copy(copy)
         return f"{path} already held the original; set its modification time back and deleted the copy"
-    if current is None or hashlib.sha256(current).hexdigest() == meta["mutated_sha256"]:
+    # `startswith` takes in the whole mutation as well as its prefixes; the original
+    # itself was handled above, so only its proper prefixes reach here.
+    if current is None or mutated.startswith(current) or original.startswith(current):
         put_back(path, original, meta["mtime_ns"])
         delete_copy(copy)
         return f"restored {path} from {copy} and deleted the copy"

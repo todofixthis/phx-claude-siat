@@ -21,7 +21,6 @@ the parsing this module exists to do.
 """
 
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -36,6 +35,7 @@ from pathlib import Path
 
 from mutate import (
     COPY_META,
+    COPY_MUTATED,
     COPY_ORIGINAL,
     EXIT_REFUSED,
     MEMORY_LIMIT_BYTES,
@@ -754,14 +754,13 @@ class SaveCopyTests(StateDirTestCase):
     def test_saves_the_original_and_what_restore_needs(self):
         """`--restore` reads these, so a wrong value restores the wrong bytes or time."""
         copy = save_copy(self.state_dir, self.path, b"original", b"mutated", 123)
-        self.assertEqual((copy / COPY_ORIGINAL).read_bytes(), b"original")
         self.assertEqual(
-            json.loads((copy / COPY_META).read_text(encoding="utf-8")),
-            {
-                "mtime_ns": 123,
-                "mutated_sha256": hashlib.sha256(b"mutated").hexdigest(),
-                "path": str(self.path.resolve()),
-            },
+            (
+                (copy / COPY_ORIGINAL).read_bytes(),
+                (copy / COPY_MUTATED).read_bytes(),
+                json.loads((copy / COPY_META).read_text(encoding="utf-8")),
+            ),
+            (b"original", b"mutated", {"mtime_ns": 123, "path": str(self.path.resolve())}),
         )
 
     def test_refuses_a_file_that_already_has_a_copy(self):
@@ -819,6 +818,29 @@ class RestoreFromCopyTests(StateDirTestCase):
         self.path.unlink()
         restore_from_copy(self.state_dir, self.path)
         self.assertEqual((self.source(), copy.exists()), (SOURCE, False))
+
+    def test_puts_back_a_file_emptied_by_an_interrupted_write(self):
+        """Opening for a write truncates first, so a kill before the bytes land leaves nothing."""
+        self.leave_mutated()
+        self.path.write_bytes(b"")
+        restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(self.source(), SOURCE)
+
+    def test_puts_back_a_file_holding_part_of_the_mutation(self):
+        """A kill part-way through the mutating write leaves a prefix of the mutated bytes."""
+        self.leave_mutated()
+        mutated = MUTATED_SOURCE.encode("utf-8")
+        self.path.write_bytes(mutated[: len(mutated) // 2])
+        restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(self.source(), SOURCE)
+
+    def test_puts_back_a_file_holding_part_of_the_original(self):
+        """A kill part-way through the restoring write leaves a prefix of the original bytes."""
+        self.leave_mutated()
+        original = SOURCE.encode("utf-8")
+        self.path.write_bytes(original[: len(original) // 2])
+        restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(self.source(), SOURCE)
 
     def test_refuses_when_there_is_no_copy(self):
         """Nothing to restore from is a refusal, not a silent success."""
