@@ -11,8 +11,9 @@ directory you launch the tool from, so launch it from the directory the suite ex
 Exits 0 when the mutation is CAUGHT (some test failed, so the check is guarded), 1 when
 it is not (MISSED: every test passed without it; INVALID: the mutated source would not
 import; UNKNOWN: the run proved nothing either way), 2 when the tool refuses the request
-or is misused, and 3 when it could not put the file back: the file may still hold the
-mutation, the copy is kept, and the message says how to restore it. That mapping lets a
+or is misused, and 3 when it could not finish putting things back: the message says
+whether the file may still hold the mutation or only its copy is left over, and what to
+run. That mapping lets a
 sequence of mutations be scripted and checked by exit code rather than read by eye.
 
 Doing this by hand is four shell lines that must not be got wrong: a mutated file left
@@ -351,6 +352,14 @@ def not_restored_message(path: Path, copy: Path, error: OSError) -> str:
     )
 
 
+def copy_not_removed_message(path: Path, copy: Path, error: OSError) -> str:
+    """Say that `path` was put back but its copy is left over, and how to remove it."""
+    return (
+        f"{path} was put back, but its copy at {copy} could not be removed ({error}). "
+        f"Once the cause is fixed, run this tool with `--file {path} --discard`"
+    )
+
+
 def read_copy(copy: Path) -> tuple[bytes, bytes, int]:
     """Return a copy's original bytes, mutated bytes and modification time.
 
@@ -397,24 +406,25 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
             current = None
         if current == original:
             set_mtime(path, mtime_ns)
-            delete_copy(copy)
-            return (
-                f"{path} already held the original; set its modification time back and "
-                "deleted the copy"
-            )
+            done = f"{path} already held the original; set its modification time back"
         # `startswith` takes in the whole mutation as well as its prefixes; the original
         # itself was handled above, so only its proper prefixes reach here.
-        if current is None or mutated.startswith(current) or original.startswith(current):
+        elif current is None or mutated.startswith(current) or original.startswith(current):
             put_back(path, original, mtime_ns)
-            delete_copy(copy)
-            return f"restored {path} from {copy} and deleted the copy"
+            done = f"restored {path} from {copy}"
+        else:
+            raise Refusal(
+                f"{path} changed after the mutation, so restoring would overwrite that "
+                f"change; the original is kept at {copy}. Once the file is as you want it, "
+                f"`--file {path} --discard` removes the copy"
+            )
     except OSError as error:
         raise NotRestored(not_restored_message(path, copy, error)) from error
-    raise Refusal(
-        f"{path} changed after the mutation, so restoring would overwrite that change; the "
-        f"original is kept at {copy}. Once the file is as you want it, "
-        f"`--file {path} --discard` removes the copy"
-    )
+    try:
+        delete_copy(copy)
+    except OSError as error:
+        raise NotRestored(copy_not_removed_message(path, copy, error)) from error
+    return f"{done} and deleted the copy"
 
 
 def discard_copy(state_dir: Path, path: Path) -> str:
@@ -426,8 +436,10 @@ def discard_copy(state_dir: Path, path: Path) -> str:
         delete_copy(copy)
     except OSError as error:
         raise NotRestored(
-            f"could not delete the copy at {copy} ({error}); it is kept, and {path}, which "
-            "may still hold the mutation, was left as it is"
+            f"could not delete the copy at {copy} ({error}); the copy is kept and {path} "
+            "was left as it is. Once the cause is fixed, run this tool with "
+            f"`--file {path} --discard` again, or with `--file {path} --restore` if the "
+            "file still holds the mutation"
         ) from error
     return f"deleted the copy at {copy}; {path} is as it was"
 
@@ -642,10 +654,30 @@ def reinstate_handlers(previous: dict[int, SignalHandler]) -> None:
         signal.signal(number, handler_or_default(handler))
 
 
+def write_stderr(text: str) -> None:
+    """Write `text` to stderr unbuffered, ignoring failure.
+
+    Safe inside a signal handler: `print` goes through stderr's buffered writer, which
+    raises RuntimeError where the signal interrupted a write already inside it.
+    """
+    with contextlib.suppress(OSError):
+        os.write(2, text.encode("utf-8", "backslashreplace"))
+
+
 def restore_and_delete_copy(path: Path, original: bytes, mtime_ns: int, copy: Path) -> None:
-    """Put the file back, then delete its copy; where the write fails, the copy stays."""
-    put_back(path, original, mtime_ns)
-    delete_copy(copy)
+    """Put the file back, then delete its copy; where the write fails, the copy stays.
+
+    Raises `NotRestored` saying which step failed: a failed write leaves the file perhaps
+    still mutated, while a failed delete leaves only the copy over a restored file.
+    """
+    try:
+        put_back(path, original, mtime_ns)
+    except OSError as error:
+        raise NotRestored(not_restored_message(path, copy, error)) from error
+    try:
+        delete_copy(copy)
+    except OSError as error:
+        raise NotRestored(copy_not_removed_message(path, copy, error)) from error
 
 
 def mutate(
@@ -672,30 +704,34 @@ def mutate(
 
     def restore_and_resume(number: int, _frame: FrameType | None) -> None:
         """Stop the suite, put the file back, then let the signal do what it would have."""
-        for process in suite:
-            stop_group(process)
-        if saved:
-            try:
+        try:
+            for process in suite:
+                stop_group(process)
+            if saved:
                 restore_and_delete_copy(path, original, mtime_ns, saved[0])
-            except OSError as error:
-                # The process must still die by the signal, so the message is best effort.
-                with contextlib.suppress(OSError):
-                    print(
-                        f"Error: {not_restored_message(path, saved[0], error)}", file=sys.stderr
-                    )
-        reinstate_handlers(previous)
-        # Set even where installing this handler had not yet been recorded, so re-raising
-        # cannot call this handler again.
-        signal.signal(number, handler_or_default(previous.get(number)))
-        signal.raise_signal(number)
+        except NotRestored as failure:
+            write_stderr(f"Error: {failure}\n")
+        finally:
+            # Whatever failed above, the process must still die by the signal.
+            reinstate_handlers(previous)
+            # Set even where installing this handler had not yet been recorded, so
+            # re-raising cannot call this handler again.
+            signal.signal(number, handler_or_default(previous.get(number)))
+            signal.raise_signal(number)
 
     # Installed before the baseline, so a signal during either run stops the suite, and
     # long before the write, so the file can be put back from the moment it changes.
     install_handlers(restore_and_resume, previous)
     try:
         check_baseline(command, started=suite.append)
-        if path.read_bytes() != original:
-            raise Refusal(f"{path} changed while the baseline ran; nothing was mutated")
+        try:
+            unchanged = path.read_bytes() == original
+        except FileNotFoundError:
+            unchanged = False
+        if not unchanged:
+            raise Refusal(
+                f"{path} changed or was deleted while the baseline ran; nothing was mutated"
+            )
         copy = save_copy(state_dir, path, original, mutated, mtime_ns)
         saved.append(copy)
         try:
@@ -708,10 +744,7 @@ def mutate(
             # default action; this way a signal arriving mid-restore is caught by
             # `restore_and_resume`, which writes the same bytes again and tolerates the
             # copy being gone. Before the write, this puts back what is already there.
-            try:
-                restore_and_delete_copy(path, original, mtime_ns, copy)
-            except OSError as error:
-                raise NotRestored(not_restored_message(path, copy, error)) from error
+            restore_and_delete_copy(path, original, mtime_ns, copy)
     finally:
         reinstate_handlers(previous)
     return report(code, output)
