@@ -329,7 +329,7 @@ class RequirePythonTests(unittest.TestCase):
     """Unit tests for ``require_python()``."""
 
     def test_refuses_a_python_below_the_floor(self):
-        """An older interpreter must reach a message naming the floor, not a TypeError."""
+        """A version below the floor exits 2 and the message names the floor."""
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
             require_python((3, 11))

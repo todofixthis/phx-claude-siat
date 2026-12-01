@@ -43,9 +43,9 @@ EXIT_REFUSED = 2
 MINIMUM_PYTHON = (3, 12)
 
 
-# Called before any other definition, and written without `X | Y` annotations, so an older
+# Called before any function definition, and written without `X | Y` annotations, so an older
 # Python reaches the message and not a TypeError.
-def require_python(found):
+def require_python(found: tuple) -> None:
     """Exit 2 with a message where `found` is older than the supported floor."""
     if found < MINIMUM_PYTHON:
         sys.stderr.write(
