@@ -8,18 +8,22 @@ Run it as:
 The file to mutate comes from `--file`; the test command after `--` runs in the working
 directory you launch the tool from, so launch it from the directory the suite expects.
 
-Exits 0 when the mutation is CAUGHT (some test failed, so the check is guarded) and 1
-when it is MISSED (every test passed without it, so nothing tests it). That mapping lets
-a sequence of mutations be scripted and checked by exit code rather than read by eye.
+Exits 0 when the mutation is CAUGHT (some test failed, so the check is guarded), 1 when
+it is not (MISSED: every test passed without it; INVALID: the mutated source would not
+import; UNKNOWN: the run proved nothing either way), and 2 when the tool refuses the
+request or is misused. That mapping lets a sequence of mutations be scripted and checked
+by exit code rather than read by eye.
 
 Doing this by hand is four shell lines that must not be got wrong: the source is
 restored in a `finally` and on the signals a shell sends, because a mutated file left
 behind is the input to whatever runs next, and that is usually a commit.
 
-Imports nothing beyond the standard library, so it runs with no install step.
+Imports nothing beyond the standard library, so it runs with no install step. The test
+command must be a `python -m unittest` run: the verdicts read its output alone.
 """
 
 import argparse
+import json
 import os
 import re
 import resource
@@ -29,6 +33,36 @@ import sys
 from pathlib import Path
 from types import FrameType
 
+# The exit codes a scripted sequence of mutations keys on: only CAUGHT is a success, and a
+# refusal is told apart from a mutation that was not caught.
+EXIT_CAUGHT = 0
+EXIT_NOT_CAUGHT = 1
+EXIT_REFUSED = 2
+
+# The floor the skill's `pyproject.toml` declares and CI tests.
+MINIMUM_PYTHON = (3, 12)
+
+
+# Called before any other definition, and written without `X | Y` annotations, so an older
+# Python reaches the message and not a TypeError.
+def require_python(found):
+    """Exit 2 with a message where `found` is older than the supported floor."""
+    if found < MINIMUM_PYTHON:
+        sys.stderr.write(
+            "Error: mutate.py needs Python "
+            f"{'.'.join(map(str, MINIMUM_PYTHON))} or newer; this is "
+            f"{'.'.join(map(str, found[:3]))}\n"
+        )
+        raise SystemExit(EXIT_REFUSED)
+
+
+require_python(sys.version_info)
+
+VERDICT_CAUGHT = "CAUGHT"
+VERDICT_INVALID = "INVALID"
+VERDICT_MISSED = "MISSED"
+VERDICT_UNKNOWN = "UNKNOWN"
+
 # A suite that has not finished by now is not going to: the mutation broke a loop guard
 # or an exit condition. Generous enough that a slow real suite still reports honestly.
 DEFAULT_TIMEOUT_SECONDS = 300.0
@@ -36,24 +70,10 @@ DEFAULT_TIMEOUT_SECONDS = 300.0
 # Generous for a unit-test suite, and far below what it takes to trouble the machine.
 MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 
-# Set in the child's environment; its presence means a mutation run is already in
-# progress, and a nested one would be this module testing itself recursively.
+# Set in the child's environment to the command it is running, as JSON; seeing the same
+# command again means a nested run of the suite already in progress, which would spawn
+# itself without end.
 RECURSION_FLAG = "MUTATE_IN_PROGRESS"
-
-DEFAULT_TEST_COMMAND = (
-    "uv",
-    "run",
-    "python",
-    "-m",
-    "unittest",
-    "discover",
-    "-s",
-    "scripts",
-    "-t",
-    ".",
-    "-p",
-    "test_*.py",
-)
 
 # Restored on the signals a shell or a timeout sends. SIGINT already arrives as
 # KeyboardInterrupt, which the `finally` handles.
@@ -68,6 +88,14 @@ RE_FAILING_TEST = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.MULTILINE)
 # the syntax produces. Matching the bare exception name instead would call a *passing*
 # mutation invalid whenever a test legitimately raises ImportError.
 RE_COLLECTION_ERROR = re.compile(r"Failed to import test module")
+
+# unittest's summary line. Its absence means the command was not a unittest run that
+# finished (a pytest usage error, a typo that exits 0), so no verdict can rest on it.
+RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+
+
+class Refusal(Exception):
+    """A request the tool will not act on; `str()` of it is the message for the user."""
 
 
 def find_occurrences(haystack: str, needle: str) -> list[int]:
@@ -102,26 +130,29 @@ def apply_mutation(path: Path, anchor: str, replacement: str) -> bytes:
     the tool promised only to put back.
     """
     if not anchor:
-        raise SystemExit("Error: --anchor is empty; give the exact text to replace")
+        raise Refusal("--anchor is empty; give the exact text to replace")
     if anchor == replacement:
-        raise SystemExit(
-            "Error: --anchor and --with are identical, so the run would report MISSED "
+        raise Refusal(
+            "--anchor and --with are identical, so the run would report MISSED "
             "against a source that never changed"
         )
     if not path.is_file():
-        raise SystemExit(f"Error: {path} is not a file")
+        raise Refusal(f"{path} is not a file")
 
     original = path.read_bytes()
-    text = original.decode("utf-8")
+    try:
+        text = original.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Refusal(f"{path} is not UTF-8 text, so it cannot be mutated") from error
     positions = find_occurrences(text, anchor)
     if not positions:
-        raise SystemExit(
-            f"Error: {path} does not contain the anchor; copy it exactly from the source, "
+        raise Refusal(
+            f"{path} does not contain the anchor; copy it exactly from the source, "
             "including indentation"
         )
     if len(positions) > 1:
-        raise SystemExit(
-            f"Error: the anchor appears {len(positions)} times in {path}; extend it with "
+        raise Refusal(
+            f"the anchor appears {len(positions)} times in {path}; extend it with "
             "surrounding lines until it identifies one place, as you would for an edit"
         )
 
@@ -132,21 +163,20 @@ def apply_mutation(path: Path, anchor: str, replacement: str) -> bytes:
 
 
 def guard_against_recursion(command: tuple[str, ...]) -> None:
-    """Refuse to run the *whole suite* from inside a mutation run.
+    """Refuse to run the command that is already running this mutation.
 
-    The default command is this repository's suite, which includes the tests for this
-    module. If one of those reaches `run_tests` with the default — because a guard it
-    relied on has just been mutated away — the suite spawns the suite, and each copy
+    If a test reaches `run_tests` with the command that started the run — because a guard
+    it relied on has just been mutated away — the suite spawns the suite, and each copy
     spawns more. That is a fork bomb produced by testing a guard, so it is stopped here
     rather than left to every test to remember.
 
-    Only the default is refused. An explicit command is a deliberate choice, and the
+    Only the same command is refused. A different one is a deliberate choice, and the
     tests in this module pass harmless ones from inside exactly this situation.
     """
-    if command == DEFAULT_TEST_COMMAND and os.environ.get(RECURSION_FLAG):
-        raise SystemExit(
-            "Error: refusing to run the whole suite from inside a mutation run; pass an "
-            "explicit command after `--` if this is deliberate"
+    if os.environ.get(RECURSION_FLAG) == json.dumps(list(command)):
+        raise Refusal(
+            "that command is already running this mutation; a nested run would spawn "
+            "itself without end"
         )
 
 
@@ -187,7 +217,10 @@ def run_tests(
         text=True,
         preexec_fn=bound_child,  # noqa: PLW1509
         start_new_session=True,
-        env=os.environ | {RECURSION_FLAG: "1"},
+        # Colour codes on the `FAIL:` line would hide a real catch from RE_FAILING_TEST,
+        # and Python 3.14 colours it where FORCE_COLOR is set.
+        env=os.environ
+        | {RECURSION_FLAG: json.dumps(list(command)), "PYTHON_COLORS": "0", "NO_COLOR": "1"},
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
@@ -201,40 +234,55 @@ def run_tests(
 def report(code: int, output: str) -> int:
     """Print the verdict and return the exit code the caller should use."""
     if RE_COLLECTION_ERROR.search(output):
-        print("INVALID  the mutated source does not import; the mutation is not a check")
-        return 1
+        print(
+            f"{VERDICT_INVALID}  the mutated source does not import; the mutation is not a check"
+        )
+        return EXIT_NOT_CAUGHT
+    if not RE_RAN.search(output):
+        # No `Ran N tests` line: the command was not a unittest run that finished, so a
+        # pass proves nothing was tested and a failure proves nothing was caught.
+        print(
+            f"{VERDICT_UNKNOWN}  the output has no `Ran N tests` line, so the command "
+            "did not run `python -m unittest` to the end; read its output"
+        )
+        return EXIT_NOT_CAUGHT
     if code == 0:
-        print("MISSED   every test passed without the check, so no test covers it")
-        return 1
+        print(f"{VERDICT_MISSED}   every test passed without the check, so no test covers it")
+        return EXIT_NOT_CAUGHT
     caught = RE_FAILING_TEST.findall(output)
     if not caught:
-        # The suite failed without naming a case: it was killed, it crashed, or it is
-        # not unittest. Calling that CAUGHT would report the check as covered on the
-        # strength of a timeout, so it exits 1 — nothing was proven either way.
-        print(f"UNKNOWN  the suite exited {code} but named no failing test; read its output")
-        return 1
-    print(f"CAUGHT   {len(caught)} failing test(s)")
+        # The suite failed without naming a case: it was killed or it crashed. Calling
+        # that CAUGHT would report the check as covered on the strength of a timeout.
+        print(
+            f"{VERDICT_UNKNOWN}  the suite exited {code} but named no failing test; read its output"
+        )
+        return EXIT_NOT_CAUGHT
+    print(f"{VERDICT_CAUGHT}   {len(caught)} failing test(s)")
     for name in caught:
         print(f"         {name}")
-    return 0
+    return EXIT_CAUGHT
 
 
 def resolve_command(words: list[str]) -> tuple[str, ...]:
     """Turn the trailing command-line words into the command to run.
 
     argparse leaves the `--` separator on the front of REMAINDER; only that first one is
-    dropped, since a later `--` belongs to the command being passed through.
+    dropped, since a later `--` belongs to the command being passed through. No command
+    is a refusal: the tool has no default, because the verdict rests on the suite the
+    caller means.
     """
     if words and words[0] == "--":
         words = words[1:]
-    return tuple(words) or DEFAULT_TEST_COMMAND
+    if not words:
+        raise Refusal("no test command; pass it last, after `-- <test command>`")
+    return tuple(words)
 
 
 def mutate(
     path: Path,
     anchor: str,
     replacement: str,
-    command: tuple[str, ...] = DEFAULT_TEST_COMMAND,
+    command: tuple[str, ...],
 ) -> int:
     """Mutate, test, restore, report. The source is restored however this exits."""
     original = apply_mutation(path, anchor, replacement)
@@ -276,10 +324,16 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "test_command",
         nargs=argparse.REMAINDER,
-        help="command to run instead of the whole suite, last and after a `--`",
+        help="the `python -m unittest` command to run, last and after a `--`",
     )
     args = parser.parse_args(argv)
-    return mutate(args.file, args.anchor, args.replacement, resolve_command(args.test_command))
+    try:
+        return mutate(
+            args.file, args.anchor, args.replacement, resolve_command(args.test_command)
+        )
+    except Refusal as refusal:
+        print(f"Error: {refusal}", file=sys.stderr)
+        return EXIT_REFUSED
 
 
 if __name__ == "__main__":

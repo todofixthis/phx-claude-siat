@@ -24,4 +24,4 @@ pre-commit = [
 pythonpath = ["."]
 testpaths = ["tests"]
 
-# Dev toolchain pins and black/ruff settings live once at the workspace root (ADR 031).
+# Dev toolchain pins and black/ruff settings live once at the workspace root.
