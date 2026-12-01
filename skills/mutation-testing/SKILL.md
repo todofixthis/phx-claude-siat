@@ -99,7 +99,7 @@ mutation can run.
 
 `--restore` refuses where the file changed some other way after the mutation, because
 writing the copy over it would lose that change. Then edit the mutated text back to the
-original by hand, never copy the saved file over it, and run:
+original by hand, never write the copy over the file, and run:
 
 ```
 python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --discard
