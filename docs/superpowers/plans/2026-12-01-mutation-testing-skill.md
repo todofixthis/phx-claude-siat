@@ -6,7 +6,7 @@
 
 **Architecture:** One standard-library module, `skills/mutation-testing/mutate.py`, beside a `SKILL.md` that holds the judgement. The tool runs a baseline, saves a copy of the file under the user's state directory, mutates, runs the command again, and puts the file back, at exit or later with `--restore`. Completed pre-work, already committed: ADR 036 (supersedes ADR 023) and the ADR 017 bullet that points at it.
 
-**Tech Stack:** Python 3.12 in CI (floor 3.10 at runtime), `unittest.TestCase` suites run by pytest in CI, uv workspace, GitHub Actions.
+**Tech Stack:** Python 3.12, which is both the version CI runs and the floor the tool enforces, `unittest.TestCase` suites run by pytest in CI, uv workspace, GitHub Actions.
 
 **Spec:** `docs/superpowers/specs/2026-11-27-mutation-testing-skill-design.md`. Read it and `docs/adr/036-let-a-shipped-tool-write-what-it-owns-or-reverses.md` before any task.
 
@@ -16,7 +16,7 @@
 
 - Standard library only in `mutate.py`. A consumer runs `python3 ${CLAUDE_SKILL_DIR}/mutate.py` with no install step.
 - POSIX only. Verdicts read `python -m unittest` output only.
-- `MINIMUM_PYTHON = (3, 10)`. `DEFAULT_TIMEOUT_SECONDS = 300.0` and `MEMORY_LIMIT_BYTES = 2 GiB` stay fixed.
+- `MINIMUM_PYTHON = (3, 12)`, the `requires-python` floor the skill's `pyproject.toml` declares and the version CI tests. Phoenix's policy is to support the three latest Python versions, so nothing older is tested or claimed. `DEFAULT_TIMEOUT_SECONDS = 300.0` and `MEMORY_LIMIT_BYTES = 2 GiB` stay fixed.
 - Exit codes: `EXIT_CAUGHT = 0`, `EXIT_NOT_CAUGHT = 1` (MISSED, INVALID, UNKNOWN), `EXIT_REFUSED = 2` (usage errors and every refusal). Today a refusal exits 1, the same as MISSED; a scripted sequence cannot tell them apart.
 - Only `mutate.py` puts a mutated file back. No document tells an agent to use `git restore` or to move the copy by hand.
 - Comments and docstrings under `skills/` name the constraint, never an ADR number (they ship to users with no `docs/adr/`).
@@ -25,7 +25,6 @@
 - A test that starts the tool or a real suite as a subprocess gives it an environment with `PYTHONDONTWRITEBYTECODE` removed, and a `preexec_fn` that sets `SIGINT`, `SIGTERM`, and `SIGHUP` to `SIG_DFL`. A job backgrounded by a non-interactive shell inherits `SIGINT` as ignored, and the test would then wait out its sleep.
 - After adding a check, mutation-test it with the tool as it stands at that point, and append the anchor, the verdict, and the catching test to the "Mutation log" at the end of this file. The masking exception in `.agents/rules/testing.md` still applies to the memory cap and the recursion flag.
 - When the file under mutation is `mutate.py` itself, run the tool from a scratchpad copy of `mutate.py` and point `--file` at the working-tree file. A hard kill then leaves a `--restore` that does not depend on the mutated code, and uncommitted work is not at risk.
-- Test fixtures use `addCleanup`, not `enterContext`, which Python 3.10 lacks. Change `SourceFileTestCase.setUp` in Task 1 Step 2.
 - NZ English in prose, comments, and identifiers this repository defines.
 - Run from the repository root. The skill's suite is `uv run --directory skills/mutation-testing python -m unittest discover -s tests -t .` (the form the tool can read) and `uv run --directory skills/mutation-testing pytest` (the form CI gates).
 
@@ -119,7 +118,7 @@ Then prove the manifest check can fail: remove `- skills/mutation-testing` from 
   - `class Refusal(Exception)`: raised for every refusal; `main()` prints `Error: <message>` to stderr and returns `EXIT_REFUSED`. It replaces every `raise SystemExit("Error: ...")`.
   - `VERDICT_CAUGHT`, `VERDICT_MISSED`, `VERDICT_INVALID`, `VERDICT_UNKNOWN`: the four words `report()` prints, as constants.
   - `RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)`
-  - `require_python(found: tuple) -> None`: raises `SystemExit(EXIT_REFUSED)` after writing to stderr where `found < MINIMUM_PYTHON`. Called at module level, directly after the imports and before any other definition, and written without `X | Y` annotations so that Python 3.9 can run it.
+  - `require_python(found: tuple) -> None`: raises `SystemExit(EXIT_REFUSED)` after writing to stderr where `found < MINIMUM_PYTHON`. Called at module level, directly after the imports and before any other definition, and written without `X | Y` annotations so that an older Python reaches the message and not a `TypeError`.
   - `resolve_command(words: list[str]) -> tuple[str, ...]`: raises `Refusal` where no command follows `--`. `DEFAULT_TEST_COMMAND` is deleted.
   - `guard_against_recursion(command: tuple[str, ...]) -> None`: raises `Refusal` where `os.environ[RECURSION_FLAG]` equals `json.dumps(list(command))`. `run_tests` sets the flag to that value.
   - `run_tests` adds `PYTHON_COLORS=0` and `NO_COLOR=1` to the child's environment. On Python 3.14, `FORCE_COLOR=1` colours the `FAIL:` line, and `RE_FAILING_TEST` then misses a real catch.
@@ -131,8 +130,8 @@ Then prove the manifest check can fail: remove `- skills/mutation-testing` from 
 
 | Class | Test | Asserts |
 |---|---|---|
-| `RequirePythonTests` | `test_refuses_a_python_below_the_floor` | `require_python((3, 9))` raises `SystemExit` with code 2, and stderr names `3.10` |
-| `RequirePythonTests` | `test_accepts_the_floor` | `require_python((3, 10))` returns `None` |
+| `RequirePythonTests` | `test_refuses_a_python_below_the_floor` | `require_python((3, 11))` raises `SystemExit` with code 2, and stderr names `3.12` |
+| `RequirePythonTests` | `test_accepts_the_floor` | `require_python((3, 12))` returns `None` |
 | `ReportTests` | `test_will_not_call_a_pytest_usage_error_caught` | `report(4, "ERROR: file or directory not found: x\n")` returns 1 and prints `UNKNOWN` |
 | `ReportTests` | `test_will_not_call_a_pass_missed_without_proof_unittest_ran` | `report(0, "OK\n")` returns 1 and prints `UNKNOWN` |
 | `ResolveCommandTests` | `test_refuses_a_missing_command` | `resolve_command([])` and `resolve_command(["--"])` raise `Refusal` whose message contains `-- <test command>` |
@@ -304,7 +303,7 @@ and `test_calc.py`, a `unittest.TestCase` whose tests cover `clamp(-1) == 0` and
 | Class | Test | Asserts |
 |---|---|---|
 | `VerdictTests` | `test_the_untouched_project_passes` | `SUITE` exits 0 (the passing-fixture test `.agents/rules/testing.md` requires) |
-| `VerdictTests` | `test_calls_a_covered_check_caught` | anchor `if value < 0:`, replacement `if False:`: exit 0, stdout has `CAUGHT`, the failing test's method name, and its class name (asserted separately, because Python 3.10 prints the name in a shorter form), `calc.py` is byte-identical |
+| `VerdictTests` | `test_calls_a_covered_check_caught` | anchor `if value < 0:`, replacement `if False:`: exit 0, stdout has `CAUGHT`, and the qualified name of the failing test, `calc.py` is byte-identical |
 | `VerdictTests` | `test_calls_an_uncovered_check_missed` | anchor `if value is None:`, replacement `if False:`: exit 1, `MISSED`, byte-identical |
 | `VerdictTests` | `test_calls_a_mutation_that_will_not_import_invalid` | replacement `if value < 0` (no colon): exit 1, `INVALID`, byte-identical |
 | `VerdictTests` | `test_writes_nothing_else_in_the_project` | after a CAUGHT run, the project's file listing, less `__pycache__`, equals the listing before |
@@ -334,10 +333,10 @@ and `test_calc.py`, a `unittest.TestCase` whose tests cover `clamp(-1) == 0` and
 **Interfaces:**
 - Consumes: `VERDICT_*`, `DEFAULT_TIMEOUT_SECONDS`, `MEMORY_LIMIT_BYTES`, `MINIMUM_PYTHON`, `HANDLED_CACHES`, `EXIT_*` from `mutate`.
 
-- [ ] **Step 1: Write the failing coupling test,** `SkillDriftTests` in `test_skill_drift.py`, reading `SKILL.md` from `Path(mutate.__file__).parent`. One test per claim: `SKILL.md` contains each `VERDICT_*` word; `f"{DEFAULT_TIMEOUT_SECONDS:g} seconds"`; `--restore` and `--discard`; the Python floor as `3.10`; the memory cap as `f"{MEMORY_LIMIT_BYTES // 2**30} GiB"`; each entry of `HANDLED_CACHES`; and each exit code, matched by a regular expression for a line of the form ``- `<code>` ``. One more test reads `mutate.py`'s own source and asserts that `git restore` is absent. Run it and confirm it fails against the stub.
+- [ ] **Step 1: Write the failing coupling test,** `SkillDriftTests` in `test_skill_drift.py`, reading `SKILL.md` from `Path(mutate.__file__).parent`. One test per claim: `SKILL.md` contains each `VERDICT_*` word; `f"{DEFAULT_TIMEOUT_SECONDS:g} seconds"`; `--restore` and `--discard`; the Python floor as `3.12`; the memory cap as `f"{MEMORY_LIMIT_BYTES // 2**30} GiB"`; each entry of `HANDLED_CACHES`; and each exit code, matched by a regular expression for a line of the form ``- `<code>` ``. One more test reads `mutate.py`'s own source and asserts that `git restore` is absent. Run it and confirm it fails against the stub.
 
 - [ ] **Step 2: Write the body of `SKILL.md`** for an agent reader, following the "Writing for agents" rules in the user's `CLAUDE.md`. Read `superpowers:writing-skills` first. It covers, in this order:
-  1. When to use it, and the limits: Python, a suite run with `python -m unittest`, a POSIX system, Python 3.10 or newer. With any other runner, say so and stop.
+  1. When to use it, and the limits: Python, a suite run with `python -m unittest`, a POSIX system, Python 3.12 or newer. With any other runner, say so and stop.
   2. The command, in a fenced block, with `${CLAUDE_SKILL_DIR}`. Pass the narrowest test command that covers the check, usually one test module, because the tool runs it twice.
   3. Keep the test command narrow enough that two runs fit inside the shell tool's time limit, and set that limit explicitly. The tool stops each run at 300 seconds and caps the suite's address space at 2 GiB. Where two runs cannot fit, run the tool in the background and wait for it.
   4. Pick a mutation that still parses: `if False:` in place of a condition, not a deleted line.
@@ -351,9 +350,9 @@ and `test_calc.py`, a `unittest.TestCase` whose tests cover `clamp(-1) == 0` and
 
 - [ ] **Step 4: Rewrite "Mutation-test each check you add" in `.agents/rules/testing.md`.** Keep the rule, the example command (run here as `uv run python skills/mutation-testing/mutate.py`), the requirement to report results in the pull request, and the masking exception. Replace the verdict guidance and the hard-kill recovery with one sentence that sends the reader to `skills/mutation-testing/SKILL.md`. In the masking exception, replace "then `git restore`" with "then undo that one edit", and update the module command to the Task 1 form. Leave the analyst-pass section as it is.
 
-- [ ] **Step 5: Add the skill to `README.md`.** A table row `` `mutation-testing`* `` with the trigger "Checking that a test fails without the check you added", in alphabetical order, and a `#### mutation-testing` note: `python3` 3.10 or newer, a POSIX system, a suite run with `python -m unittest`, no install step, and that the tool edits the file in place and puts it back. Load `phx:technical-writing` for this note.
+- [ ] **Step 5: Add the skill to `README.md`.** A table row `` `mutation-testing`* `` with the trigger "Checking that a test fails without the check you added", in alphabetical order, and a `#### mutation-testing` note: `python3` 3.12 or newer, a POSIX system, a suite run with `python -m unittest`, no install step, and that the tool edits the file in place and puts it back. Load `phx:technical-writing` for this note.
 
-- [ ] **Step 6: Write `docs/backlog/generalise-the-mutation-tool.md`** in the shape `docs/backlog/README.md` fixes, with a reference-link definition for `skills/mutation-testing/mutate.py` so the pre-commit lookup finds it. Its What section lists every item under "Record what you find" in the spec, plus: Windows has no `resource` module; hash-based `.pyc` files are not handled; a harness may stop a long command with a signal the tool cannot catch, and which one it sends was not established; the tool is tested on Python 3.12 only, though its floor is 3.10. Add anything else the build turned up.
+- [ ] **Step 6: Write `docs/backlog/generalise-the-mutation-tool.md`** in the shape `docs/backlog/README.md` fixes, with a reference-link definition for `skills/mutation-testing/mutate.py` so the pre-commit lookup finds it. Its What section lists every item under "Record what you find" in the spec, plus: Windows has no `resource` module; hash-based `.pyc` files are not handled; a harness may stop a long command with a signal the tool cannot catch, and which one it sends was not established. Add anything else the build turned up.
 
 - [ ] **Step 7: Add `skills/creative-commits/tests/__init__.py`** so that `python -m unittest discover -s tests -t .` works there, then confirm `uv run --directory skills/creative-commits pytest` and that `unittest` command both exit 0. If pytest fails, remove the file and record the finding in the backlog item instead.
 
@@ -398,7 +397,7 @@ First confirm the run had no `phx:mutation-testing` skill (ask it in a separate 
 
 - [ ] **Step 6: Run the kill path by hand.** In the fixture, start a mutation whose command sleeps only once the file is mutated, `kill -9` the tool and stop the sleeping suite, run a second mutation and confirm the refusal names `--restore`, run `--restore`, and confirm the suite passes and `git status` is clean.
 
-- [ ] **Step 7: Run every check CI runs** (Task 1 Step 9) once more. Then run the skill's `unittest` suite once under the floor: `uv run --python 3.10 --no-project python -m unittest discover -s skills/mutation-testing/tests -t skills/mutation-testing`. If uv cannot fetch Python 3.10 here, do not install one another way; add the gap to the backlog item and say so in the pull request. Fix a failure in the tool. A failure that only a test's own code causes on 3.10 goes in the backlog item.
+- [ ] **Step 7: Run every check CI runs** (Task 1 Step 9) once more.
 
 - [ ] **Step 8: Draft the pull request description** in the scratchpad with `phx:technical-writing`. Check `.github/` for a template first. It carries: what ships; the mutation log from this file; what the analyst found; the result of Steps 2 to 6; and a summary of the backlog item. The base branch is `develop`. Have a human-audience reviewer read it from disk, and answer every finding.
 
