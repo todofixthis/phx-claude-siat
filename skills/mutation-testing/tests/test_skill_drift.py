@@ -1,0 +1,115 @@
+"""Drift tests: what SKILL.md and mutate.py both encode must be one thing.
+
+The verdict words the tool prints, the limits it applies, the flags that recover a file,
+and the exit codes a scripted run keys on. Each is a fact the agent acts on, so a skill
+that names a stale one sends it the wrong way with nothing to say so.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+import mutate
+
+SKILL_FILE = Path(mutate.__file__).resolve().parent / "SKILL.md"
+MUTATE_FILE = Path(mutate.__file__).resolve()
+
+
+def skill_text() -> str:
+    """Return SKILL.md's text."""
+    return SKILL_FILE.read_text(encoding="utf-8")
+
+
+def exit_code_line(code: int) -> re.Pattern:
+    """Return a pattern for the bullet that documents exit code `code`."""
+    return re.compile(rf"^- `{code}`", re.MULTILINE)
+
+
+class SkillFileTests(unittest.TestCase):
+    """Unit tests for the anchor the assertions below read SKILL.md from."""
+
+    def test_finds_the_skill_beside_the_tool(self):
+        """SKILL.md sits beside mutate.py, or every assertion below fails for the wrong reason."""
+        self.assertTrue(SKILL_FILE.is_file(), SKILL_FILE)
+
+
+class VerdictTests(unittest.TestCase):
+    """The skill names every verdict word the tool prints."""
+
+    def test_names_caught(self):
+        """SKILL.md names the CAUGHT verdict."""
+        self.assertIn(mutate.VERDICT_CAUGHT, skill_text())
+
+    def test_names_invalid(self):
+        """SKILL.md names the INVALID verdict."""
+        self.assertIn(mutate.VERDICT_INVALID, skill_text())
+
+    def test_names_missed(self):
+        """SKILL.md names the MISSED verdict."""
+        self.assertIn(mutate.VERDICT_MISSED, skill_text())
+
+    def test_names_unknown(self):
+        """SKILL.md names the UNKNOWN verdict."""
+        self.assertIn(mutate.VERDICT_UNKNOWN, skill_text())
+
+
+class LimitTests(unittest.TestCase):
+    """The skill states the limits the tool applies."""
+
+    def test_states_the_timeout(self):
+        """SKILL.md states the per-run timeout in seconds."""
+        self.assertIn(f"{mutate.DEFAULT_TIMEOUT_SECONDS:g} seconds", skill_text())
+
+    def test_states_the_memory_cap(self):
+        """SKILL.md states the address-space cap in GiB."""
+        self.assertIn(f"{mutate.MEMORY_LIMIT_BYTES // 2**30} GiB", skill_text())
+
+    def test_states_the_python_floor(self):
+        """SKILL.md states the oldest Python the tool runs on."""
+        self.assertIn(".".join(map(str, mutate.MINIMUM_PYTHON)), skill_text())
+
+    def test_names_each_handled_cache(self):
+        """SKILL.md names every cache the tool keeps from running stale."""
+        for cache in mutate.HANDLED_CACHES:
+            with self.subTest(cache=cache):
+                self.assertIn(cache, skill_text())
+
+
+class RecoveryFlagTests(unittest.TestCase):
+    """The skill names the flags that recover a file after a run that did not finish."""
+
+    def test_names_restore(self):
+        """SKILL.md names `--restore`."""
+        self.assertIn("--restore", skill_text())
+
+    def test_names_discard(self):
+        """SKILL.md names `--discard`."""
+        self.assertIn("--discard", skill_text())
+
+
+class ExitCodeTests(unittest.TestCase):
+    """The skill documents every exit code on a bullet of its own."""
+
+    def test_documents_caught(self):
+        """A bullet documents the exit code for CAUGHT."""
+        self.assertRegex(skill_text(), exit_code_line(mutate.EXIT_CAUGHT))
+
+    def test_documents_not_caught(self):
+        """A bullet documents the exit code for MISSED, INVALID and UNKNOWN."""
+        self.assertRegex(skill_text(), exit_code_line(mutate.EXIT_NOT_CAUGHT))
+
+    def test_documents_refused(self):
+        """A bullet documents the exit code for a refusal."""
+        self.assertRegex(skill_text(), exit_code_line(mutate.EXIT_REFUSED))
+
+    def test_documents_not_restored(self):
+        """A bullet documents the exit code for a run that could not put things back."""
+        self.assertRegex(skill_text(), exit_code_line(mutate.EXIT_NOT_RESTORED))
+
+
+class ToolSourceTests(unittest.TestCase):
+    """The tool's own text never sends the reader to `git restore`."""
+
+    def test_never_prescribes_git_restore(self):
+        """mutate.py does not mention `git restore`, which discards an unstaged check."""
+        self.assertNotIn("git restore", MUTATE_FILE.read_text(encoding="utf-8"))

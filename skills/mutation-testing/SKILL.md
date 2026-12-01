@@ -4,3 +4,120 @@ description: Use when you have added or changed a check in Python code and need 
 ---
 
 # Mutation testing
+
+A bundled tool replaces one check in a file, runs the test command, puts the file back,
+and reports whether a test failed. You choose the check and the replacement, and act on
+the verdict.
+
+## When to use it
+
+After adding or changing a check, before committing it. The tool needs:
+
+- Python code, with a suite run by `python -m unittest`. The verdicts read unittest's
+  output only, so a real failure under any other runner reports UNKNOWN.
+- A POSIX system.
+- `python3` 3.12 or newer to run the tool.
+
+Where any of these does not hold, say so and stop. Don't mutate the file by hand instead.
+
+## Run it
+
+Run from the directory the test command expects. `${CLAUDE_SKILL_DIR}` is substituted
+before you see this text:
+
+```
+python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py \
+    --anchor 'if not target.exists():' --with 'if False:' \
+    -- python3 -m unittest tests.test_module
+```
+
+`--anchor` is the exact text to replace, indentation included, and must appear once in
+the file; where it appears more often, extend it with surrounding lines. `--with` is its
+replacement. The test command goes last, after `--`.
+
+The tool runs the test command twice: once on the unmutated file, which must pass and run
+at least one test, then once on the mutation. So pass the narrowest test command that
+covers the check, usually one test module.
+
+Each run stops at 300 seconds, and the test command's address space is capped at 2 GiB.
+Set the shell tool's time limit explicitly, above the test command's own run time plus
+300 seconds, so the tool's timeout fires before the harness kills it. Where the limit
+cannot go that high, run the tool in the background and wait for it to exit.
+
+Pick a mutation that still parses: `if False:` in place of a condition, `pass` in place
+of a statement, never a deleted line.
+
+## Read the exit code
+
+- `0` — CAUGHT. A test failed, and the tool names each one. The check is covered; no
+  second run is needed.
+- `1` — MISSED, INVALID or UNKNOWN. The check is not shown to be covered. Act on the
+  verdict below; never read exit 1 as a pass.
+- `2` — a refusal. Nothing was mutated. Read the message and fix what it names.
+- `3` — the tool could not finish putting things back. Read the message: where it says
+  the file may still hold the mutation, fix the cause it names, then run `--restore`;
+  where it says the file was put back and only the copy is left, fix the cause, then run
+  `--discard`.
+
+**MISSED**: every test passed without the check. Suspect the test before the check: the
+usual cause is an assertion that holds for the correct and the mutated code alike. Read
+it again and ask what value it takes under both, rather than adding a second test beside
+it. Where the test command was narrower than the whole suite, run again with the whole
+suite before believing MISSED: a narrow command shows only that it does not cover the
+check.
+
+**INVALID**: the mutated source does not import, so it tested nothing. Choose a
+replacement that parses and run again.
+
+**UNKNOWN**: the test command named no failing test, or printed no `Ran N tests` line.
+It was killed, crashed, ran past 300 seconds, or was not a unittest run. A mutation that
+removes a loop guard or an exit condition usually causes it. Read the output before
+deciding anything.
+
+## After a run that did not finish
+
+Before it writes the mutation, the tool saves the original to a copy outside your tree
+and prints where. It puts the file back on any exit it can catch, Ctrl-C and `SIGTERM`
+included. A kill it cannot catch, such as `SIGKILL` or an out-of-memory kill, leaves the
+file mutated and the copy in place, and the next run on that file refuses and names the
+copy.
+
+Where a run ended without one of the four exit codes above, or a refusal names a copy,
+run:
+
+```
+python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --restore
+```
+
+Exit 0 means the file is back. A refusal saying there is nothing to restore means the
+tool had already put it back.
+
+Never use `git restore` on the file: the check under test is usually uncommitted, and
+`git restore` discards it with the mutation. Never move the copy into place by hand:
+the tool also resets the file's modification time, without which stale bytecode from the
+mutation can run.
+
+`--restore` refuses where the file changed some other way after the mutation, because
+writing the copy over it would lose that change. Then edit the mutated text back to the
+original by hand, never copy the saved file over it, and run:
+
+```
+python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --discard
+```
+
+## Limits
+
+- The tool keeps one cache of the mutated code from running stale:
+  CPython bytecode (__pycache__). Coverage data, snapshot files and other output a
+  mutated run writes stay as written; delete or regenerate them yourself.
+- A test command that drops the environment, such as `python -I` or `-E`, can still write
+  bytecode from the mutated source.
+- The tool sets the file's modification time, so the file must be owned by the user
+  running the tool.
+- One mutation of a file at a time. Putting the file back overwrites anything else
+  written to it during the run, so leave it alone until the tool exits.
+
+## Report
+
+Say which checks you mutated, the replacement for each, and the test that caught it, or
+the verdict where none did.
