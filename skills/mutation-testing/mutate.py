@@ -109,7 +109,9 @@ SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 # Added to the original's modification time while the file is mutated. CPython trusts a
 # cached `.pyc` while the source's size and whole-second time match it, so a same-length
-# mutation written within the original's second would otherwise run as the original.
+# mutation written within the original's second would otherwise run as the original. Two
+# seconds, not one: on a file system with 2-second time resolution, such as FAT, a 1-second
+# offset rounds back onto the original's stamp.
 MUTATED_MTIME_OFFSET_NS = 2_000_000_000
 
 # The caches of the mutated code the tool keeps from running stale, for the skill to name.
