@@ -6,6 +6,13 @@ directory by each test. The tool is the script a consumer runs, and it reads the
 real output, so these are the tests that catch a mismatch between what the tool parses
 and what unittest prints, and a cached `.pyc` that runs code other than the file's.
 
+CPython trusts a cached `.pyc` while the source's size and whole-second modification time
+match it, so a same-length mutation must never run as the original, nor the original as
+the mutation. The bytecode tests start each attempt just past a whole second, so the
+writes it makes share that second unless the machine is slow. They retry until one
+attempt fits in its second, and fail only where none has by a deadline, rather than pass
+without the cache ever being tested.
+
 Every path is absolute and the test command names the project with `-s` and `-t`, so
 nothing here chdirs. The tool's state directory is a second temporary directory, set
 through `XDG_STATE_HOME`, so no test reads or writes the user's real saved copies.
@@ -18,6 +25,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 import mutate
@@ -81,8 +89,9 @@ TOOL_TIMEOUT_SECONDS = 120.0
 # one `time.time` reads by a tick, has reached it too.
 SECOND_MARGIN_SECONDS = 0.05
 
-# How often a test that depends on several writes sharing one second tries for it.
-ATTEMPTS = 3
+# How long a test that needs its writes to share one second keeps trying for it. Shared
+# CI runners slow down for many seconds at once, so a short run of tries is not enough.
+FIT_DEADLINE_SECONDS = 30.0
 
 
 def reset_signals() -> None:
@@ -256,42 +265,55 @@ class VerdictTests(ProjectTestCase):
 
 
 class BytecodeTests(ProjectTestCase):
-    """CPython trusts a cached `.pyc` while the source's size and whole-second modification
-    time match it, so a same-length mutation must never run as the original, nor the
-    original as the mutation. Each run is started just past a whole second, so the writes
-    it makes share that second unless the machine is slow; a test fails where no attempt
-    fitted in one, rather than pass without the cache ever being tested.
-    """
+    """A same-length mutation against a project with cached bytecode."""
+
+    def until_one_fits(self, attempt: Callable[[], None]) -> None:
+        """Run `attempt` from the start of a second until one run finishes inside it.
+
+        Every attempt's own assertions run. Only where no attempt has fitted by the
+        deadline does the test fail, and then for the machine's speed, not the tool's.
+        """
+        deadline = time.monotonic() + FIT_DEADLINE_SECONDS
+        while True:
+            second = start_of_a_second()
+            attempt()
+            if time.time() < second + 1:
+                return
+            if time.monotonic() >= deadline:
+                self.fail(
+                    f"no attempt in {FIT_DEADLINE_SECONDS:g}s finished within one second: "
+                    "the machine was too slow to line the writes up in one second, so the "
+                    "cache was never tested; this is not a fault found in the tool"
+                )
 
     def test_a_later_run_executes_the_original(self):
         """Bytecode compiled from the mutation must not run once the file is put back."""
         self.cache_calc()
-        fitted = []
-        for attempt in range(ATTEMPTS):
-            with self.subTest(attempt=attempt):
-                second = start_of_a_second()
-                result = self.mutate_calc(SAME_LENGTH_ANCHOR, SAME_LENGTH_REPLACEMENT)
-                fitted.append(time.time() < second + 1)
-                self.assertEqual(
-                    (result.returncode, self.run_suite().returncode), (mutate.EXIT_CAUGHT, 0)
-                )
-        self.assertTrue(any(fitted), "no run fitted in one second, so none tested the cache")
+
+        def attempt() -> None:
+            """Mutate, then run the suite as the next command would."""
+            result = self.mutate_calc(SAME_LENGTH_ANCHOR, SAME_LENGTH_REPLACEMENT)
+            self.assertEqual(
+                (result.returncode, self.run_suite().returncode), (mutate.EXIT_CAUGHT, 0)
+            )
+
+        self.until_one_fits(attempt)
 
     def test_the_mutated_run_executes_the_mutation(self):
         """Bytecode compiled from the original must not run in the original's place."""
-        fitted = []
-        for attempt in range(ATTEMPTS):
-            with self.subTest(attempt=attempt):
-                second = start_of_a_second()
-                self.calc.write_text(CALC_SOURCE, encoding="utf-8")
-                self.cache_calc()
-                result = self.mutate_calc(SAME_LENGTH_ANCHOR, SAME_LENGTH_REPLACEMENT)
-                fitted.append(time.time() < second + 1)
-                self.assertEqual(result.returncode, mutate.EXIT_CAUGHT, result.stdout)
-        self.assertTrue(any(fitted), "no run fitted in one second, so none tested the cache")
 
-    def test_restore_after_a_kill_leaves_no_mutated_bytecode(self):
-        """After a kill the tool cannot catch, `--restore` must leave the original running."""
+        def attempt() -> None:
+            """Write and cache the original, then mutate it within the same second."""
+            self.calc.write_text(CALC_SOURCE, encoding="utf-8")
+            self.cache_calc()
+            result = self.mutate_calc(SAME_LENGTH_ANCHOR, SAME_LENGTH_REPLACEMENT)
+            self.assertEqual(result.returncode, mutate.EXIT_CAUGHT, result.stdout)
+
+        self.until_one_fits(attempt)
+
+    def test_a_mutation_just_after_caching_runs_until_killed(self):
+        """A mutation written soon after the original was cached must still be what runs, so
+        the suite hangs until killed; `--restore` then leaves a project whose suite passes."""
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         pid_file = scratch / "suite.pid"
         partial = scratch / "suite.pid.partial"
