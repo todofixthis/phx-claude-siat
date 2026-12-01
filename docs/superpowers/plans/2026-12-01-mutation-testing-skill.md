@@ -17,7 +17,7 @@
 - Standard library only in `mutate.py`. A consumer runs `python3 ${CLAUDE_SKILL_DIR}/mutate.py` with no install step.
 - POSIX only. Verdicts read `python -m unittest` output only.
 - `MINIMUM_PYTHON = (3, 12)`, the `requires-python` floor the skill's `pyproject.toml` declares and the version CI tests. Phoenix's policy is to support the three latest Python versions, so nothing older is tested or claimed. `DEFAULT_TIMEOUT_SECONDS = 300.0` and `MEMORY_LIMIT_BYTES = 2 GiB` stay fixed.
-- Exit codes: `EXIT_CAUGHT = 0`, `EXIT_NOT_CAUGHT = 1` (MISSED, INVALID, UNKNOWN), `EXIT_REFUSED = 2` (usage errors and every refusal). Today a refusal exits 1, the same as MISSED; a scripted sequence cannot tell them apart.
+- Exit codes: `EXIT_CAUGHT = 0`, `EXIT_NOT_CAUGHT = 1` (MISSED, INVALID, UNKNOWN), `EXIT_REFUSED = 2` (usage errors and every refusal). `EXIT_NOT_RESTORED = 3`, added in Task 4: the tool could not finish putting things back, and its message says whether the file may still hold the mutation (run `--restore`) or only the copy is left (run `--discard`). Today a refusal exits 1, the same as MISSED; a scripted sequence cannot tell them apart.
 - Only `mutate.py` puts a mutated file back. No document tells an agent to use `git restore` or to move the copy by hand.
 - Comments and docstrings under `skills/` name the constraint, never an ADR number (they ship to users with no `docs/adr/`).
 - Read `.agents/rules/testing.md` before writing a test: `unittest.TestCase` classes, a docstring on every class and test, one reason to fail per test, no `chdir`, no pytest fixtures. Every function annotates its parameters and return type; test functions are exempt.
