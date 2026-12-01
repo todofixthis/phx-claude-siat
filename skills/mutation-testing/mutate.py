@@ -116,8 +116,11 @@ def find_occurrences(haystack: str, needle: str) -> list[int]:
     return positions
 
 
-def apply_mutation(path: Path, anchor: str, replacement: str) -> bytes:
-    """Replace the anchor, which must match exactly once, returning the original bytes.
+def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, bytes, int]:
+    """Plan replacing the anchor, which must match exactly once; write nothing.
+
+    Returns the original bytes, the mutated bytes, and the file's modification time in
+    nanoseconds. Nothing is written, so a refusal further on leaves the file untouched.
 
     Uniqueness is required rather than offering an index to pick between matches, for
     the reason the edit tools take the same line: an index is derived from a count the
@@ -140,6 +143,7 @@ def apply_mutation(path: Path, anchor: str, replacement: str) -> bytes:
         raise Refusal(f"{path} is not a file")
 
     original = path.read_bytes()
+    mtime = path.stat().st_mtime_ns
     try:
         text = original.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -158,8 +162,7 @@ def apply_mutation(path: Path, anchor: str, replacement: str) -> bytes:
 
     index = positions[0]
     mutated = text[:index] + replacement + text[index + len(anchor) :]
-    path.write_bytes(mutated.encode("utf-8"))
-    return original
+    return original, mutated.encode("utf-8"), mtime
 
 
 def guard_against_recursion(command: tuple[str, ...]) -> None:
@@ -231,6 +234,34 @@ def run_tests(
     return process.returncode, stdout + stderr
 
 
+def check_baseline(command: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    """Run the command once on the unmutated source, refusing where it does not pass.
+
+    A suite that already fails reports CAUGHT for a check no test covers, and one that
+    runs nothing reports MISSED for a check that is covered, so neither can be judged
+    against a mutation.
+    """
+    must_pass = "the test command must pass on the unmutated source first"
+    try:
+        code, output = run_tests(command, timeout)
+    except OSError as error:
+        raise Refusal(
+            f"the test command could not be started ({error}); {must_pass}"
+        ) from error
+    if code == -1:
+        raise Refusal(f"the test command did not finish within the time limit; {must_pass}")
+    ran = RE_RAN.search(output)
+    if not ran:
+        raise Refusal(
+            f"the test command printed no `Ran N tests` line; {must_pass}, and the tool "
+            "reads `python -m unittest` output only"
+        )
+    if code != 0:
+        raise Refusal(f"the test command exited {code} on the unmutated source; {must_pass}")
+    if int(ran.group(1)) == 0:
+        raise Refusal(f"the test command ran 0 tests; {must_pass}")
+
+
 def report(code: int, output: str) -> int:
     """Print the verdict and return the exit code the caller should use."""
     if RE_COLLECTION_ERROR.search(output):
@@ -285,7 +316,11 @@ def mutate(
     command: tuple[str, ...],
 ) -> int:
     """Mutate, test, restore, report. The source is restored however this exits."""
-    original = apply_mutation(path, anchor, replacement)
+    original, mutated, _ = plan_mutation(path, anchor, replacement)
+    check_baseline(command)
+    if path.read_bytes() != original:
+        raise Refusal(f"{path} changed while the baseline ran; nothing was mutated")
+    path.write_bytes(mutated)
 
     def restore_and_resume(number: int, _frame: FrameType | None) -> None:
         """Put the file back, then let the signal do what it would have done."""

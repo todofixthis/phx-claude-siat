@@ -33,11 +33,12 @@ from mutate import (
     MINIMUM_PYTHON,
     RECURSION_FLAG,
     Refusal,
-    apply_mutation,
+    check_baseline,
     find_occurrences,
     guard_against_recursion,
     main,
     mutate,
+    plan_mutation,
     report,
     require_python,
     resolve_command,
@@ -73,13 +74,36 @@ def emitting(text: str, code: int) -> tuple[str, ...]:
     return ("python3", "-c", f"import sys; sys.stderr.write({text!r}); sys.exit({code})")
 
 
-PASSES = emitting("Ran 1 test in 0.001s\n\nOK\n", 0)
+PASSES_OUTPUT = "Ran 1 test in 0.001s\n\nOK\n"
+PASSES = emitting(PASSES_OUTPUT, 0)
 FAILS = emitting(REAL_FAILURE, 1)
-FAILS_TWICE = emitting(
+FAILS_TWICE_OUTPUT = (
     "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n"
-    "Ran 2 tests in 0.001s\n\nFAILED (failures=2)\n",
-    1,
+    "Ran 2 tests in 0.001s\n\nFAILED (failures=2)\n"
 )
+
+
+def reacting(path: Path, mutated_output: str, mutated_code: int) -> tuple[str, ...]:
+    """A command that passes while `path` holds the bytes it holds now, and otherwise fails.
+
+    A suite that reports a failure whatever the source holds is what a baseline run
+    refuses, so a stand-in for one that really reacts to the mutation needs this.
+    """
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"unchanged = Path({str(path)!r}).read_bytes() == {path.read_bytes()!r}\n"
+        f"sys.stderr.write({PASSES_OUTPUT!r} if unchanged else {mutated_output!r})\n"
+        f"sys.exit(0 if unchanged else {mutated_code})\n"
+    )
+    return ("python3", "-c", script)
+
+
+def counting(log: Path, command: tuple[str, ...]) -> tuple[str, ...]:
+    """`command`, preceded by a line appended to `log` each time it is started."""
+    return ("sh", "-c", 'echo ran >> "$1"; shift; exec "$@"', "sh", str(log), *command)
+
+
 UNIMPORTABLE_OUTPUT = (
     "ERROR: test_demo (unittest.loader._FailedTest.test_demo)\n"
     "ImportError: Failed to import test module: test_demo\n"
@@ -129,30 +153,47 @@ class FindOccurrencesTests(unittest.TestCase):
         self.assertEqual(find_occurrences("abc", ""), [])
 
 
-class ApplyMutationTests(SourceFileTestCase):
-    """Unit tests for ``apply_mutation()``."""
+class PlanMutationTests(SourceFileTestCase):
+    """Unit tests for ``plan_mutation()``."""
+
+    def plan(self, anchor: str, replacement: str) -> bytes:
+        """Return the mutated bytes planned for the fixture, as text-decoded bytes."""
+        _, mutated, _ = plan_mutation(self.path, anchor, replacement)
+        return mutated
 
     def test_replaces_the_one_match(self):
         """The artefact is asserted entire: a stray second replacement would show here."""
-        apply_mutation(self.path, "raise ValueError", "pass")
-        self.assertEqual(self.source(), f"{ANCHOR}\n    pass\n{ANCHOR}\n    pass\n")
+        self.assertEqual(
+            self.plan("raise ValueError", "pass"),
+            f"{ANCHOR}\n    pass\n{ANCHOR}\n    pass\n".encode(),
+        )
 
     def test_replaces_a_match_identified_by_surrounding_lines(self):
         """Disambiguating by context is the whole alternative to an occurrence index."""
-        apply_mutation(self.path, f"{ANCHOR}\n    pass\n", "if False:\n    pass\n")
         self.assertEqual(
-            self.source(), f"{ANCHOR}\n    raise ValueError\nif False:\n    pass\n"
+            self.plan(f"{ANCHOR}\n    pass\n", "if False:\n    pass\n"),
+            f"{ANCHOR}\n    raise ValueError\nif False:\n    pass\n".encode(),
         )
 
     def test_returns_the_original_bytes_for_restoring(self):
         """The restore is held in memory, so an interrupted run leaves no stray backup."""
-        original = apply_mutation(self.path, "raise ValueError", "pass")
+        original, _, _ = plan_mutation(self.path, "raise ValueError", "pass")
         self.assertEqual(original, SOURCE.encode("utf-8"))
+
+    def test_returns_the_modification_time_of_the_file_it_read(self):
+        """A later check compares against this, so it must be the file's own nanoseconds."""
+        _, _, mtime = plan_mutation(self.path, "raise ValueError", "pass")
+        self.assertEqual(mtime, self.path.stat().st_mtime_ns)
+
+    def test_writes_nothing(self):
+        """The baseline runs before any write, so planning must leave the file as found."""
+        plan_mutation(self.path, "raise ValueError", "pass")
+        self.assertEqual(self.source(), SOURCE)
 
     def test_rejects_an_ambiguous_anchor(self):
         """Mutating the first would test a check the caller never named, and still report."""
         with self.assertRaises(Refusal) as raised:
-            apply_mutation(self.path, ANCHOR, REPLACEMENT)
+            plan_mutation(self.path, ANCHOR, REPLACEMENT)
         self.assertIn("appears 2 times", str(raised.exception))
         self.assertIn("surrounding lines", str(raised.exception))
         self.assertEqual(self.source(), SOURCE)
@@ -160,54 +201,91 @@ class ApplyMutationTests(SourceFileTestCase):
     def test_rejects_an_anchor_that_is_absent(self):
         """A mistyped anchor would otherwise run the suite unmutated and report CAUGHT."""
         with self.assertRaises(Refusal) as raised:
-            apply_mutation(self.path, "if missing:", REPLACEMENT)
+            plan_mutation(self.path, "if missing:", REPLACEMENT)
         self.assertIn("does not contain the anchor", str(raised.exception))
         self.assertEqual(self.source(), SOURCE)
 
     def test_rejects_an_empty_anchor(self):
         """An empty needle matches at every position and would insert at the file's head."""
         with self.assertRaises(Refusal) as raised:
-            apply_mutation(self.path, "", REPLACEMENT)
+            plan_mutation(self.path, "", REPLACEMENT)
         self.assertIn("--anchor is empty", str(raised.exception))
 
     def test_rejects_a_replacement_identical_to_the_anchor(self):
         """A no-op mutation always reports MISSED, sending someone after a test that exists."""
         with self.assertRaises(Refusal) as raised:
-            apply_mutation(self.path, ANCHOR, ANCHOR)
+            plan_mutation(self.path, ANCHOR, ANCHOR)
         self.assertIn("identical", str(raised.exception))
 
     def test_rejects_a_path_that_is_not_a_file(self):
         """A mistyped path should read like the other refusals, not a bare traceback."""
         with self.assertRaises(Refusal) as raised:
-            apply_mutation(self.path.parent / "absent.py", ANCHOR, REPLACEMENT)
+            plan_mutation(self.path.parent / "absent.py", ANCHOR, REPLACEMENT)
         self.assertIn("is not a file", str(raised.exception))
 
     def test_refuses_a_file_that_is_not_utf8(self):
-        """Decoding would raise a bare traceback, and the mutated bytes must stay as found."""
+        """Decoding would raise a bare traceback, and the bytes must stay as found."""
         self.path.write_bytes(b"\xff\xfe")
         with self.assertRaises(Refusal):
-            apply_mutation(self.path, ANCHOR, REPLACEMENT)
+            plan_mutation(self.path, ANCHOR, REPLACEMENT)
         self.assertEqual(self.path.read_bytes(), b"\xff\xfe")
 
     def test_says_nothing_when_the_anchor_is_unique(self):
         """A unique anchor is the ordinary case and must not print advice nobody needs."""
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            apply_mutation(self.path, "raise ValueError", "pass")
+            plan_mutation(self.path, "raise ValueError", "pass")
         self.assertEqual(err.getvalue(), "")
 
     def test_preserves_line_endings_it_did_not_touch(self):
         """Text mode would rewrite every CRLF, so restoring would not return the file."""
         self.path.write_bytes(b"if guard:\r\n    raise ValueError\r\n")
-        original = apply_mutation(self.path, "raise ValueError", "pass")
-        self.assertEqual(self.path.read_bytes(), b"if guard:\r\n    pass\r\n")
+        original, mutated, _ = plan_mutation(self.path, "raise ValueError", "pass")
+        self.assertEqual(mutated, b"if guard:\r\n    pass\r\n")
         self.assertEqual(original, b"if guard:\r\n    raise ValueError\r\n")
 
     def test_treats_the_anchor_as_literal_text(self):
         """`str.replace`, not a regex — a later refactor to `re.sub` would break this."""
         self.path.write_bytes(b"value = a.*b\n")
-        apply_mutation(self.path, "a.*b", "c")
-        self.assertEqual(self.source(), "value = c\n")
+        self.assertEqual(self.plan("a.*b", "c"), b"value = c\n")
+
+
+class CheckBaselineTests(unittest.TestCase):
+    """Unit tests for ``check_baseline()``: the unmutated run every mutation rests on."""
+
+    def refusal(self, command: tuple[str, ...], **kwargs: float) -> str:
+        """Return the message `check_baseline` refuses `command` with."""
+        with self.assertRaises(Refusal) as raised:
+            check_baseline(command, **kwargs)
+        return str(raised.exception)
+
+    def test_accepts_a_passing_unittest_run(self):
+        """The ordinary case: a suite that passes is the one a mutation can be judged against."""
+        self.assertIsNone(check_baseline(PASSES))
+
+    def test_refuses_a_suite_that_already_fails(self):
+        """A suite failing before the mutation reports CAUGHT for a check no test covers."""
+        self.assertIn("must pass", self.refusal(FAILS))
+
+    def test_refuses_output_that_is_not_unittest(self):
+        """A pytest summary has no `Ran N tests` line, so no verdict could rest on it."""
+        message = self.refusal(("python3", "-c", "print('1 passed')"))
+        self.assertIn("must pass", message)
+        self.assertIn("unittest", message)
+
+    def test_refuses_a_run_of_no_tests(self):
+        """A run of nothing passes whatever the source holds, so every mutation is MISSED."""
+        self.assertIn("must pass", self.refusal(emitting("Ran 0 tests in 0.000s\n\nOK\n", 0)))
+
+    def test_refuses_a_command_that_will_not_finish(self):
+        """A baseline that hangs would hold the tool for the whole bound before any mutation."""
+        message = self.refusal(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
+        self.assertIn("did not finish within the time limit", message)
+
+    def test_refuses_a_command_that_cannot_start(self):
+        """A missing program is a refusal with a message, not a traceback."""
+        message = self.refusal(("definitely-not-a-command",))
+        self.assertIn("must pass", message)
 
 
 class RunTestsTests(unittest.TestCase):
@@ -442,7 +520,7 @@ class MutateTests(SourceFileTestCase):
 
     def test_restores_the_source_after_a_caught_mutation(self):
         """The next command is usually a commit, so a mutated file must not survive the run."""
-        code, printed = self.run_mutate(FAILS)
+        code, printed = self.run_mutate(reacting(self.path, REAL_FAILURE, 1))
         self.assertEqual(code, 0)
         self.assertIn("CAUGHT", printed)
         self.assertEqual(self.source(), SOURCE)
@@ -460,24 +538,56 @@ class MutateTests(SourceFileTestCase):
         self.run_mutate(PASSES)
         self.assertEqual(self.path.read_bytes(), b"if guard:\r\n    raise ValueError\r\n")
 
-    def test_restores_the_source_when_the_test_command_cannot_run(self):
+    def test_restores_when_the_mutated_run_raises(self):
         """A crash between mutating and restoring is what leaves a broken check behind."""
         with (
-            self.assertRaises(FileNotFoundError),
+            unittest.mock.patch(
+                "mutate.run_tests",
+                side_effect=[(0, "Ran 1 test in 0.001s\n\nOK\n"), RuntimeError()],
+            ),
+            self.assertRaises(RuntimeError),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            mutate(self.path, "raise ValueError", "pass", ("definitely-not-a-command",))
+            mutate(self.path, "raise ValueError", "pass", PASSES)
         self.assertEqual(self.source(), SOURCE)
+
+    def test_leaves_the_source_alone_when_the_baseline_fails(self):
+        """A baseline that fails stops the run before any write, after exactly one run."""
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal):
+            mutate(self.path, "raise ValueError", "pass", counting(log, FAILS))
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["ran"])
+        self.assertEqual(self.source(), SOURCE)
+
+    def test_runs_the_command_twice_for_a_verdict(self):
+        """One baseline run and one mutated run: fewer would mean a verdict without either."""
+        log = self.path.parent / "runs.log"
+        command = counting(log, reacting(self.path, REAL_FAILURE, 1))
+        code, printed = self.run_mutate(command)
+        self.assertEqual(code, 0)
+        self.assertIn("CAUGHT", printed)
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["ran", "ran"])
+
+    def test_refuses_a_file_that_changed_during_the_baseline(self):
+        """Mutating bytes planned from a stale read would write over what the command left."""
+        script = (
+            "import sys\n"
+            f"open({str(self.path)!r}, 'a').write('# edited\\n')\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r})\n"
+        )
+        with self.assertRaises(Refusal):
+            mutate(self.path, "raise ValueError", "pass", ("python3", "-c", script))
+        self.assertEqual(self.source(), SOURCE + "# edited\n")
 
     def test_reports_an_unimportable_mutation_as_invalid(self):
         """Told apart from MISSED, which would send someone hunting for a missing test."""
-        code, printed = self.run_mutate(UNIMPORTABLE)
+        code, printed = self.run_mutate(reacting(self.path, UNIMPORTABLE_OUTPUT, 1))
         self.assertEqual(code, 1)
         self.assertIn("INVALID", printed)
 
     def test_reports_a_test_raising_importerror_as_caught(self):
         """The suite failed for a real reason; calling that invalid inverts the exit code."""
-        code, printed = self.run_mutate(RAISES_IMPORT_ERROR)
+        code, printed = self.run_mutate(reacting(self.path, IMPORT_ERROR_OUTPUT, 1))
         self.assertEqual(code, 0)
         self.assertIn("CAUGHT", printed)
 
@@ -510,7 +620,8 @@ class MainTests(SourceFileTestCase):
 
     def test_passes_the_arguments_through_to_a_verdict(self):
         """The documented command line must reach the same result as calling mutate()."""
-        code, printed = self.run_main("--", *FAILS_TWICE)
+        failing = reacting(self.path, FAILS_TWICE_OUTPUT, 1)
+        code, printed = self.run_main("--", *failing)
         self.assertEqual(code, 0)
         self.assertIn("2 failing test(s)", printed)
         self.assertEqual(self.source(), SOURCE)
@@ -526,6 +637,18 @@ class MainTests(SourceFileTestCase):
         self.assertEqual(code, EXIT_REFUSED)
         self.assertIn("Error:", err.getvalue())
         self.assertIn("appears 2 times", err.getvalue())
+
+    def test_returns_the_refusal_exit_code_for_a_command_that_cannot_start(self):
+        """A missing test program is a refusal the caller can script on, not a traceback."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(
+                ["--file", str(self.path), "--anchor", "raise ValueError", "--with", "pass"]
+                + ["--", "definitely-not-a-command"]
+            )
+        self.assertEqual(code, EXIT_REFUSED)
+        self.assertIn("Error:", err.getvalue())
+        self.assertEqual(self.source(), SOURCE)
 
 
 if __name__ == "__main__":
