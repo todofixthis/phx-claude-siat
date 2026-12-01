@@ -1,0 +1,413 @@
+# Mutation-Testing Skill Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ship `scripts/dev/mutate.py` as the published skill `phx:mutation-testing`, changed to meet the conditions ADR 036 sets, with this repository using the shipped copy.
+
+**Architecture:** One standard-library module, `skills/mutation-testing/mutate.py`, beside a `SKILL.md` that holds the judgement. The tool runs a baseline, saves a copy of the file under the user's state directory, mutates, runs the command again, and puts the file back, at exit or later with `--restore`. Completed pre-work, already committed: ADR 036 (supersedes ADR 023) and the ADR 017 bullet that points at it.
+
+**Tech Stack:** Python 3.12 in CI (floor 3.10 at runtime), `unittest.TestCase` suites run by pytest in CI, uv workspace, GitHub Actions.
+
+**Spec:** `docs/superpowers/specs/2026-11-27-mutation-testing-skill-design.md`. Read it and `docs/adr/036-let-a-shipped-tool-write-what-it-owns-or-reverses.md` before any task.
+
+**Worktree:** `/home/user/phx-claude-siat` (branch: `claude/exciting-edison-mtyejm`, based on `develop`)
+
+## Global Constraints
+
+- Standard library only in `mutate.py`. A consumer runs `python3 ${CLAUDE_SKILL_DIR}/mutate.py` with no install step.
+- POSIX only. Verdicts read `python -m unittest` output only.
+- `MINIMUM_PYTHON = (3, 10)`. `DEFAULT_TIMEOUT_SECONDS = 300.0` and `MEMORY_LIMIT_BYTES = 2 GiB` stay fixed.
+- Exit codes: `EXIT_CAUGHT = 0`, `EXIT_NOT_CAUGHT = 1` (MISSED, INVALID, UNKNOWN), `EXIT_REFUSED = 2` (usage errors and every refusal). Today a refusal exits 1, the same as MISSED; a scripted sequence cannot tell them apart.
+- Only `mutate.py` puts a mutated file back. No document tells an agent to use `git restore` or to move the copy by hand.
+- Comments and docstrings under `skills/` name the constraint, never an ADR number (they ship to users with no `docs/adr/`).
+- Read `.agents/rules/testing.md` before writing a test: `unittest.TestCase` classes, a docstring on every class and test, one reason to fail per test, no `chdir`, no pytest fixtures. Every function annotates its parameters and return type; test functions are exempt.
+- Tests never touch the real state directory: pass a temporary `state_dir`, or set `XDG_STATE_HOME` for a subprocess.
+- After adding a check, mutation-test it with the tool as it stands at that point, and append the anchor, the verdict, and the catching test to the "Mutation log" at the end of this file. The masking exception in `.agents/rules/testing.md` still applies to the memory cap and the recursion flag.
+- NZ English in prose, comments, and identifiers this repository defines.
+- Run from the repository root. The skill's suite is `uv run --directory skills/mutation-testing python -m unittest discover -s tests -t .` (the form the tool can read) and `uv run --directory skills/mutation-testing pytest` (the form CI gates).
+
+## Review Focus
+
+Each line has its test in the task named.
+
+1. The file is not valid UTF-8: the tool refuses with exit 2 and a message, and writes nothing. (Task 2)
+2. The baseline passes but ran no tests, for example a discovery path that matches nothing: the tool refuses, because a MISSED would follow from an empty run. (Task 3)
+3. The state directory cannot be written: the tool refuses before it mutates, and the file is untouched. (Task 4)
+4. `--file` is given once as a relative path and once as an absolute path or through a symlink: both name the same copy. (Task 4)
+5. The test command deletes or rewrites the file during the run: the restore still leaves the original bytes. (Task 4)
+
+---
+
+### Task 1: Move the tool into a skill and wire up CI
+
+A move with no behaviour change. Later tasks change the tool.
+
+**Files:**
+- Move: `scripts/dev/mutate.py` to `skills/mutation-testing/mutate.py`
+- Move: `scripts/dev/test_mutate.py` to `skills/mutation-testing/tests/test_mutate.py`
+- Delete: `scripts/dev/__init__.py`
+- Create: `skills/mutation-testing/tests/__init__.py` (empty), `skills/mutation-testing/pyproject.toml`, `skills/mutation-testing/SKILL.md`
+- Modify: `pyproject.toml`, `uv.lock`, `.github/workflows/pr.yml`, `AGENTS.md:36`, `.agents/rules/testing.md`, `docs/adr/016-*.md`, `docs/adr/027-*.md`, `docs/adr/036-*.md`, `docs/adr/031-*.md`
+
+**Interfaces:**
+- Produces: the module `mutate`, imported in tests as `from mutate import ...`; the skill directory `skills/mutation-testing`.
+
+- [ ] **Step 1: Move the files with `git mv`** and create the empty `tests/__init__.py`.
+
+- [ ] **Step 2: Fix the test module's import and docstring.** `from scripts.dev.mutate import (...)` becomes `from mutate import (...)`. The docstring's run command becomes the skill's suite command from Global Constraints.
+
+- [ ] **Step 3: Write `skills/mutation-testing/pyproject.toml`.** Copy `skills/nz-english/pyproject.toml` and change `name` to `"mutation-testing"`, `description` to `"Single-mutation runner for the mutation-testing skill"`, and the comment's command to `python3 ${CLAUDE_SKILL_DIR}/mutate.py`.
+
+- [ ] **Step 4: Write a `SKILL.md` that passes the manifest check.** Frontmatter is final; Task 6 writes the body.
+
+```markdown
+---
+name: mutation-testing
+description: Use when you have added or changed a check in Python code and need to know whether a unittest test would fail without it — before committing the check.
+---
+
+# Mutation testing
+```
+
+- [ ] **Step 5: Register the workspace member and the CI leg.**
+  - `pyproject.toml`: add `"skills/mutation-testing"` to `members`, in alphabetical order. Reword the two comments that say "three" so they carry no count.
+  - `.github/workflows/pr.yml`: add `skills/mutation-testing/*` to the `python=true` case arm and `- skills/mutation-testing` to the matrix, both in alphabetical order. Reword "resolves all three" so it carries no count.
+  - `AGENTS.md:36`: "all three gated by `pr.yml`" refers to pytest, ruff, and black, so leave it.
+  - Run `uv lock`.
+
+- [ ] **Step 6: Repoint and rescope the ADRs.** Change only link definitions and one `scope` value.
+  - In ADR 016, ADR 027, and ADR 036: `` [`mutate.py`]: ../../scripts/dev/mutate.py `` becomes `` [`mutate.py`]: ../../skills/mutation-testing/mutate.py ``.
+  - In ADR 031: add `skills/mutation-testing/` to `scope`, after `skills/creative-commits/`.
+  - Run `uv run python skills/writing-adrs/adr.py index`.
+
+- [ ] **Step 7: Point `.agents/rules/testing.md` at the new path.** Replace `uv run python -m scripts.dev.mutate` with `uv run python skills/mutation-testing/mutate.py`, and `uv run python -m unittest scripts.dev.test_mutate` with `uv run --directory skills/mutation-testing python -m unittest tests.test_mutate`. Task 6 rewrites the section.
+
+- [ ] **Step 8: Rewrite the module docstring of `mutate.py`** for a consumer: the command as `python3 mutate.py --file ... --anchor ... --with ... -- <test command>`, no `scripts.dev`, no ADR numbers. State the working-directory stance `.agents/rules/testing.md` asks for: the file comes from `--file`, and the test command runs in the caller's working directory. Reword the comment on `MEMORY_LIMIT_BYTES` that says "enough for any suite here", since "here" is now the consumer's project.
+
+- [ ] **Step 9: Verify.** Each must exit 0.
+
+```bash
+uv sync --locked
+uv run --directory skills/mutation-testing pytest
+uv run --directory skills/mutation-testing python -m unittest discover -s tests -t .
+uv run --directory skills/mutation-testing ruff check .
+uv run --directory skills/mutation-testing black --check .
+uv run python -m unittest discover -s scripts -t . -p 'test_*.py'
+uv run python -m scripts.ci.validate_manifests
+uv run python skills/writing-adrs/adr.py check
+uv lock --check
+```
+
+Then prove the manifest check can fail: remove `- skills/mutation-testing` from the matrix and the case arm, confirm `validate_manifests` exits 1 naming the skill, and put both back.
+
+- [ ] **Step 10: Commit.** Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill.
+
+---
+
+### Task 2: Require a command, name exit codes, and prove `unittest` ran
+
+**Files:**
+- Modify: `skills/mutation-testing/mutate.py`
+- Test: `skills/mutation-testing/tests/test_mutate.py`
+
+**Interfaces:**
+- Produces:
+  - `EXIT_CAUGHT = 0`, `EXIT_NOT_CAUGHT = 1`, `EXIT_REFUSED = 2`
+  - `class Refusal(Exception)`: raised for every refusal; `main()` prints `Error: <message>` to stderr and returns `EXIT_REFUSED`. It replaces every `raise SystemExit("Error: ...")`.
+  - `VERDICT_CAUGHT`, `VERDICT_MISSED`, `VERDICT_INVALID`, `VERDICT_UNKNOWN`: the four words `report()` prints, as constants.
+  - `RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)`
+  - `require_python(found: tuple) -> None`: raises `SystemExit(EXIT_REFUSED)` after writing to stderr where `found < MINIMUM_PYTHON`. Called at module level, directly after the imports and before any other definition, and written without `X | Y` annotations so that Python 3.9 can run it.
+  - `resolve_command(words: list[str]) -> tuple[str, ...]`: raises `Refusal` where no command follows `--`. `DEFAULT_TEST_COMMAND` is deleted.
+  - `guard_against_recursion(command: tuple[str, ...]) -> None`: raises `Refusal` where `os.environ[RECURSION_FLAG]` equals `json.dumps(list(command))`. `run_tests` sets the flag to that value.
+  - `report(code: int, output: str) -> int`: order is INVALID where a collection error shows; else UNKNOWN where `RE_RAN` finds nothing; else MISSED where `code == 0`; else UNKNOWN where no failing test is named; else CAUGHT.
+
+- [ ] **Step 1: Update the fixtures.** Every stand-in output that models a real `unittest` run gains a `Ran N tests in 0.001s` line (`FAILS_TWICE`, `UNIMPORTABLE_OUTPUT`, `IMPORT_ERROR_OUTPUT`, and `PASSES` as `"Ran 1 test in 0.001s\n\nOK\n"`). Add `PYTEST_USAGE_ERROR = emitting("ERROR: file or directory not found: nonexistent_dir\n", 4)`.
+
+- [ ] **Step 2: Write the failing tests.**
+
+| Class | Test | Asserts |
+|---|---|---|
+| `RequirePythonTests` | `test_refuses_a_python_below_the_floor` | `require_python((3, 9))` raises `SystemExit` with code 2, and stderr names `3.10` |
+| `RequirePythonTests` | `test_accepts_the_floor` | `require_python((3, 10))` returns `None` |
+| `ReportTests` | `test_will_not_call_a_pytest_usage_error_caught` | `report(4, "ERROR: file or directory not found: x\n")` returns 1 and prints `UNKNOWN` |
+| `ReportTests` | `test_will_not_call_a_pass_missed_without_proof_unittest_ran` | `report(0, "OK\n")` returns 1 and prints `UNKNOWN` |
+| `ResolveCommandTests` | `test_refuses_a_missing_command` | `resolve_command([])` and `resolve_command(["--"])` raise `Refusal` whose message contains `-- <test command>` |
+| `GuardAgainstRecursionTests` | `test_refuses_the_command_already_running` | with the flag set to `json.dumps(list(PASSES))`, the guard raises `Refusal` for `PASSES` |
+| `GuardAgainstRecursionTests` | `test_allows_a_different_command_inside_a_run` | same flag, `FAILS` returns `None` |
+| `RunTestsTests` | `test_marks_the_child_with_the_command_it_is_running` | the child prints the flag, and it equals `json.dumps(list(command))` |
+| `ApplyMutationTests` | `test_refuses_a_file_that_is_not_utf8` | a file of `b"\xff\xfe"` raises `Refusal`, and its bytes are unchanged |
+| `MainTests` | `test_returns_the_refusal_exit_code` | `main()` with an ambiguous anchor returns 2 and writes `Error:` and `appears 2 times` to stderr |
+
+Delete `test_falls_back_to_the_whole_suite` and the three tests of the default command. Change every existing `assertRaises(SystemExit)` on a refusal to `assertRaises(Refusal)`, or to an exit-code assertion where the test goes through `main()`.
+
+- [ ] **Step 3: Run the suite and confirm the new tests fail** for the reason each names.
+
+- [ ] **Step 4: Implement** the Interfaces block. Remove the `DEFAULT_TEST_COMMAND` references from docstrings.
+
+- [ ] **Step 5: Run both suite commands, ruff, and black.** All exit 0.
+
+- [ ] **Step 6: Mutation-test** `require_python`'s comparison, the `RE_RAN` check in `report`, the empty-command refusal, the recursion comparison, and the UTF-8 refusal. Log each.
+
+- [ ] **Step 7: Commit.** Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill.
+
+---
+
+### Task 3: Run a baseline before mutating
+
+**Files:**
+- Modify: `skills/mutation-testing/mutate.py`
+- Test: `skills/mutation-testing/tests/test_mutate.py`
+
+**Interfaces:**
+- Consumes: `Refusal`, `RE_RAN`, `run_tests` from Task 2.
+- Produces:
+  - `check_baseline(command: tuple[str, ...]) -> None`: runs the command once and raises `Refusal` where it exits non-zero, times out, prints no `RE_RAN` line, or ran 0 tests. Each message says the command must pass on the unmutated source first, and the non-`unittest` one says the tool reads `python -m unittest` output only.
+  - `mutate()` reads the file and locates the anchor (refusing as before), then calls `check_baseline`, then writes. Nothing is written where either refuses.
+  - Test helper `reacting(path: Path, mutated_output: str, mutated_code: int) -> tuple[str, ...]`: a command that prints `PASSES`' output and exits 0 while `path` holds `SOURCE`, and otherwise writes `mutated_output` to stderr and exits `mutated_code`. `MutateTests` and `MainTests` use it in place of the unconditional `FAILS`.
+
+- [ ] **Step 1: Write the failing tests.**
+
+| Class | Test | Asserts |
+|---|---|---|
+| `CheckBaselineTests` | `test_accepts_a_passing_unittest_run` | `check_baseline(PASSES)` returns `None` |
+| `CheckBaselineTests` | `test_refuses_a_suite_that_already_fails` | `FAILS` raises `Refusal` naming "must pass" |
+| `CheckBaselineTests` | `test_refuses_output_that_is_not_unittest` | a command printing `1 passed` and exiting 0 raises `Refusal` naming `unittest` |
+| `CheckBaselineTests` | `test_refuses_a_run_of_no_tests` | output `Ran 0 tests in 0.000s\n\nOK\n` with exit 0 raises `Refusal` |
+| `MutateTests` | `test_leaves_the_source_alone_when_the_baseline_fails` | `mutate(..., FAILS)` raises `Refusal`; a command that appends to a log file shows it ran exactly once; the source equals `SOURCE` |
+| `MutateTests` | `test_runs_the_command_twice_for_a_verdict` | with a `reacting` command that also appends to a log, the log has two lines and the verdict is CAUGHT |
+
+- [ ] **Step 2: Run and confirm they fail.**
+
+- [ ] **Step 3: Implement.** Rewrite the existing `MutateTests` and `MainTests` cases onto `reacting`.
+
+- [ ] **Step 4: Run both suite commands, ruff, and black.** All exit 0.
+
+- [ ] **Step 5: Mutation-test** each of the four refusals in `check_baseline`, and the call to it in `mutate()`. Log each.
+
+- [ ] **Step 6: Commit.** Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill.
+
+---
+
+### Task 4: Keep a copy, restore on every catchable exit, and recover on request
+
+**Files:**
+- Modify: `skills/mutation-testing/mutate.py`
+- Test: `skills/mutation-testing/tests/test_mutate.py`
+
+**Interfaces:**
+- Consumes: `Refusal`, `check_baseline`, `run_tests`.
+- Produces:
+  - `default_state_dir() -> Path`: `$XDG_STATE_HOME/phx-mutation-testing`, or `~/.local/state/phx-mutation-testing` where the variable is unset or empty. Read in `main()` only; every function below takes `state_dir`.
+  - `copy_dir(state_dir: Path, path: Path) -> Path`: `state_dir / sha256(str(path.resolve())).hexdigest()`.
+  - `save_copy(state_dir: Path, path: Path, original: bytes, mutated: bytes, mtime_ns: int) -> Path`: writes `original` (the bytes) and `meta.json` (`{"mtime_ns", "mutated_sha256", "path"}`) into a temporary sibling directory and renames it to `copy_dir(...)`, so a copy is either whole or absent. Raises `Refusal` where a copy exists (the message names `--restore` and `--discard` and the copy's path) or where the directory cannot be written.
+  - `restore_from_copy(state_dir: Path, path: Path) -> str`: returns the line to print. No copy: `Refusal`. File bytes equal the copy: delete the copy, report that the file was already original. File hash equals `mutated_sha256`: write the original bytes, restore the modification time, delete the copy, report restored. Anything else: `Refusal` saying the file changed after the mutation, the copy is kept at its path, and `--discard` removes it.
+  - `discard_copy(state_dir: Path, path: Path) -> str`: deletes the copy; `Refusal` where none exists.
+  - `run_tests(command, timeout=DEFAULT_TIMEOUT_SECONDS, *, started: Callable[[subprocess.Popen], None] | None = None)`: calls `started(process)` once the child exists.
+  - `mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...], state_dir: Path) -> int`. Order: locate the anchor, `check_baseline`, `save_copy`, print `original saved to <copy dir>` to stderr, install the handlers and enter `try`, write the mutation, run. A handler, and the `finally`, kill the suite's process group where it is still alive, then write the original bytes and modification time, then delete the copy, then restore the previous handlers. `RESTORE_SIGNALS` stays `(SIGTERM, SIGHUP)`; `SIGINT` arrives as `KeyboardInterrupt`.
+  - `main()`: `--restore` and `--discard` are mutually exclusive flags that take `--file` alone. Either with `--anchor`, `--with`, or a command is a `Refusal`. `--anchor` and `--with` are required otherwise.
+
+- [ ] **Step 1: Write the failing tests.** A `StateDirTestCase(SourceFileTestCase)` fixture adds `self.state_dir`, a second temporary directory.
+
+| Class | Test | Asserts |
+|---|---|---|
+| `SaveCopyTests` | `test_saves_the_original_and_what_restore_needs` | `original` holds the bytes; `meta.json` holds the three keys with the right values |
+| `SaveCopyTests` | `test_refuses_a_file_that_already_has_a_copy` | a second `save_copy` raises `Refusal` naming `--restore`, `--discard`, and the copy's path; the first copy is unchanged |
+| `SaveCopyTests` | `test_refuses_a_state_directory_it_cannot_write` | `state_dir` is a path under a regular file: `Refusal` |
+| `CopyDirTests` | `test_names_one_copy_for_every_spelling_of_a_path` | a relative path, its absolute form, and a symlink to the file give equal `copy_dir` |
+| `RestoreFromCopyTests` | `test_puts_back_a_file_that_still_holds_the_mutation` | bytes and `st_mtime_ns` equal the original's; the copy is gone |
+| `RestoreFromCopyTests` | `test_discards_the_copy_when_the_file_is_already_original` | file unchanged; copy gone; message says already original |
+| `RestoreFromCopyTests` | `test_refuses_a_file_changed_after_the_mutation` | file holds third content: `Refusal`; file and copy both unchanged |
+| `RestoreFromCopyTests` | `test_refuses_when_there_is_no_copy` | `Refusal` |
+| `DiscardCopyTests` | `test_removes_the_copy_and_leaves_the_file` | copy gone; file bytes unchanged |
+| `MutateTests` | `test_leaves_no_copy_after_a_run` | after CAUGHT and after MISSED, `state_dir` holds no entry |
+| `MutateTests` | `test_says_where_the_copy_is_before_it_mutates` | a `reacting` command that records whether the copy directory exists while the file is mutated records yes; stderr names that directory |
+| `MutateTests` | `test_leaves_the_source_alone_when_the_copy_cannot_be_saved` | unwritable `state_dir`: `Refusal`; source equals `SOURCE` |
+| `MutateTests` | `test_restores_when_the_command_rewrites_the_file` | the mutated run overwrites the file with other text; afterwards the source equals `SOURCE` |
+| `MutateTests` | `test_refuses_a_second_run_while_a_copy_exists` | with a copy saved by hand, `mutate` raises `Refusal` and the source is unchanged |
+| `SignalTests` | `test_restores_on_sigterm`, `test_restores_on_sighup`, and `test_restores_on_sigint` | start `mutate.py` as a subprocess with `XDG_STATE_HOME` set, on a command that passes at baseline and, once the file is mutated, writes its PID to a file and sleeps 30 seconds; wait for the PID file; send the signal to the tool; then the source equals `SOURCE`, the state directory is empty, and the tool exited by that signal |
+| `SignalTests` | `test_stops_the_suite_on_a_signal` | same setup: the PID in the file is no longer running (reuse the zombie-tolerant wait from `test_stops_the_whole_process_group_on_a_timeout`) |
+| `SignalTests` | `test_can_restore_from_the_moment_it_writes` | in a subprocess (the signal kills the process that receives it), run a driver that patches `Path.write_bytes` so that the mutating write sends `SIGTERM` to its own process straight after it writes, then calls `mutate.mutate`; the subprocess dies by `SIGTERM` and the source equals `SOURCE`. This fails while the handlers are installed after the write |
+| `MainTests` | `test_restore_puts_the_file_back_after_a_kill` | start a run as a subprocess, `SIGKILL` it once the file is mutated, kill the sleeping suite too; then `--file F --restore` exits 0, the source equals `SOURCE`, and a new mutation run is accepted |
+| `MainTests` | `test_refuses_restore_combined_with_a_mutation` | `--restore --anchor x --with y` returns 2 |
+
+- [ ] **Step 2: Run and confirm they fail.**
+
+- [ ] **Step 3: Implement** the Interfaces block. Update every existing `mutate(...)` call for the `state_dir` parameter.
+
+- [ ] **Step 4: Run both suite commands, ruff, and black.** All exit 0.
+
+- [ ] **Step 5: Mutation-test** the copy-exists refusal, each branch of `restore_from_copy`, the group kill in the handler, the order "handlers before the write" (move the write above the handler installation and expect `test_can_restore_from_the_moment_it_writes` to catch it), and the mutual exclusion in `main()`. Log each.
+
+- [ ] **Step 6: Commit.** Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill.
+
+---
+
+### Task 5: Keep stale bytecode from running, and test against real `unittest`
+
+CPython accepts a cached `.pyc` where the source has the same size and the same modification time in whole seconds. Three measures, each tested alone because any one hides the loss of another.
+
+**Files:**
+- Modify: `skills/mutation-testing/mutate.py`
+- Test: `skills/mutation-testing/tests/test_mutate.py`, `skills/mutation-testing/tests/test_end_to_end.py` (new)
+
+**Interfaces:**
+- Consumes: `mutate`, `restore_from_copy`, `run_tests`.
+- Produces:
+  - `MUTATED_MTIME_OFFSET_NS = 2_000_000_000`. After the mutating write, the tool sets the file's modification time to the original's plus the offset (`os.utime(path, ns=...)`, access time unchanged), so the original's `.pyc` cannot pass for the mutated source.
+  - Both restore routes set the original `st_mtime_ns` back, so a `.pyc` compiled from the mutated source cannot pass for the original.
+  - `run_tests(..., extra_env: Mapping[str, str] | None = None)`. The mutated run passes `{"PYTHONDONTWRITEBYTECODE": "1"}`; the baseline does not.
+  - `HANDLED_CACHES = ("CPython bytecode (__pycache__)",)`: the caches the tool handles, which `SKILL.md` must name (Task 6).
+
+- [ ] **Step 1: Write the failing unit tests** in `test_mutate.py`.
+
+| Class | Test | Asserts |
+|---|---|---|
+| `MutateTests` | `test_gives_the_mutated_file_a_different_second` | a `reacting` command records the file's `st_mtime_ns` while mutated; its whole second differs from the original's |
+| `MutateTests` | `test_restores_the_modification_time` | `st_mtime_ns` after the run equals the value before |
+| `MutateTests` | `test_stops_the_mutated_run_writing_bytecode` | the command records `os.environ.get("PYTHONDONTWRITEBYTECODE")` on each run: `None` at baseline, `"1"` when mutated |
+
+- [ ] **Step 2: Write the failing end-to-end tests** in `test_end_to_end.py`. The module docstring says these run the tool as a subprocess against a real `unittest` suite, with no stand-in command. `ProjectTestCase` builds, in a temporary directory, `calc.py`:
+
+```python
+def clamp(value):
+    if value < 0:
+        return 0
+    return value
+
+
+def label(value):
+    if value is None:
+        return "none"
+    return str(value)
+```
+
+and `test_calc.py`, a `unittest.TestCase` whose tests cover `clamp(-1) == 0` and `clamp(5) == 5`, and cover `label(3) == "3"` only, so the `None` check in `label` has no test. `run_tool(*args)` runs `[sys.executable, MUTATE_PATH, ...]` with `XDG_STATE_HOME` set to a second temporary directory, and `SUITE = (sys.executable, "-m", "unittest", "discover", "-s", project, "-t", project)`. `MUTATE_PATH` is `Path(mutate.__file__)`.
+
+| Class | Test | Asserts |
+|---|---|---|
+| `VerdictTests` | `test_the_untouched_project_passes` | `SUITE` exits 0 (the passing-fixture test `.agents/rules/testing.md` requires) |
+| `VerdictTests` | `test_calls_a_covered_check_caught` | anchor `if value < 0:`, replacement `if False:`: exit 0, stdout has `CAUGHT` and the qualified name of the failing test, `calc.py` is byte-identical |
+| `VerdictTests` | `test_calls_an_uncovered_check_missed` | anchor `if value is None:`, replacement `if False:`: exit 1, `MISSED`, byte-identical |
+| `VerdictTests` | `test_calls_a_mutation_that_will_not_import_invalid` | replacement `if value < 0` (no colon): exit 1, `INVALID`, byte-identical |
+| `VerdictTests` | `test_refuses_a_pytest_style_command` | command `(sys.executable, "-c", "print('1 passed')")`: exit 2, `calc.py` byte-identical |
+| `BytecodeTests` | `test_a_later_run_executes_the_original` | run `SUITE` once so a `.pyc` exists; mutate `value < 0` to `value > 0` (same length); expect CAUGHT; then `SUITE` exits 0. Repeat the mutate-then-suite pair 3 times, because the fault needs the write and the restore to share a second |
+| `BytecodeTests` | `test_the_mutated_run_executes_the_mutation` | write `calc.py`, run `SUITE` to cache it, then mutate at once with the same-length replacement: CAUGHT, not MISSED |
+| `BytecodeTests` | `test_restore_after_a_kill_leaves_no_mutated_bytecode` | as `test_restore_puts_the_file_back_after_a_kill`, with a same-length mutation and a suite module that imports `calc` and then sleeps; after `--restore`, `SUITE` exits 0 |
+
+- [ ] **Step 3: Run and confirm** the unit tests fail. Record which end-to-end tests fail before the fix; `test_a_later_run_executes_the_original` is the one the reviewers reproduced.
+
+- [ ] **Step 4: Implement** the Interfaces block.
+
+- [ ] **Step 5: Run both suite commands, ruff, and black.** All exit 0. Run the skill's suite 5 times in a row and confirm no test is flaky.
+
+- [ ] **Step 6: Mutation-test** each of the three measures. Each has its own unit test, so each must report CAUGHT by that test. Log each.
+
+- [ ] **Step 7: Commit.** Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill.
+
+---
+
+### Task 6: Write the skill, couple it to the code, and update the repository's documents
+
+**Files:**
+- Modify: `skills/mutation-testing/SKILL.md`, `.agents/rules/testing.md`, `README.md`, `docs/adr/017-*.md`
+- Create: `skills/mutation-testing/tests/test_skill_drift.py`, `docs/backlog/generalise-the-mutation-tool.md`, `skills/creative-commits/tests/__init__.py` (empty)
+
+**Interfaces:**
+- Consumes: `VERDICT_*`, `DEFAULT_TIMEOUT_SECONDS`, `MINIMUM_PYTHON`, `HANDLED_CACHES`, `EXIT_*` from `mutate`.
+
+- [ ] **Step 1: Write the failing coupling test,** `SkillDriftTests` in `test_skill_drift.py`, reading `SKILL.md` from `Path(mutate.__file__).parent`. One test per claim: `SKILL.md` contains each `VERDICT_*` word; `f"{DEFAULT_TIMEOUT_SECONDS:g} seconds"`; `--restore` and `--discard`; the Python floor as `3.10`; each entry of `HANDLED_CACHES`; and each exit code beside its meaning. Run it and confirm it fails against the stub.
+
+- [ ] **Step 2: Write the body of `SKILL.md`** for an agent reader, following the "Writing for agents" rules in the user's `CLAUDE.md`. Read `superpowers:writing-skills` first. It covers, in this order:
+  1. When to use it, and the limits: Python, a suite run with `python -m unittest`, a POSIX system, Python 3.10 or newer. With any other runner, say so and stop.
+  2. The command, in a fenced block, with `${CLAUDE_SKILL_DIR}`. Pass the narrowest test command that covers the check, usually one test module, because the tool runs it twice.
+  3. Give the shell command more time than two runs can take. The tool stops each run at 300 seconds, so allow more than 600 seconds, or run it in the background.
+  4. Pick a mutation that still parses: `if False:` in place of a condition, not a deleted line.
+  5. The three exit codes, and what to do on each verdict. Move the MISSED, INVALID, and UNKNOWN guidance from `.agents/rules/testing.md`. Add: after MISSED from a narrow command, run again with the whole suite before believing it; CAUGHT needs no second run.
+  6. A refusal (exit 2) means nothing was mutated. Read the message.
+  7. After a kill the tool could not catch, the next run refuses and names the copy. Run `--restore`. Never use `git restore` and never move the copy by hand. `--restore` refuses a file changed after the mutation; then compare by hand and `--discard`.
+  8. The tool handles one cache, CPython bytecode. Coverage data and snapshot files written by a mutated run are not cleaned up.
+  9. Report which checks were mutated and what caught each.
+
+- [ ] **Step 3: Run the coupling test and both suite commands.** All exit 0. Then prove the coupling test can fail: rename one verdict in `SKILL.md`, confirm the test fails, and put it back.
+
+- [ ] **Step 4: Rewrite "Mutation-test each check you add" in `.agents/rules/testing.md`.** Keep the rule, the example command (run here as `uv run python skills/mutation-testing/mutate.py`), the requirement to report results in the pull request, and the masking exception. Replace the verdict guidance and the hard-kill recovery with one sentence that sends the reader to `skills/mutation-testing/SKILL.md`. In the masking exception, replace "then `git restore`" with "then undo that one edit", and update the module command to the Task 1 form. Leave the analyst-pass section as it is.
+
+- [ ] **Step 5: Add the skill to `README.md`.** A table row `` `mutation-testing`* `` with the trigger "Checking that a test fails without the check you added", in alphabetical order, and a `#### mutation-testing` note: `python3` 3.10 or newer, a POSIX system, a suite run with `python -m unittest`, no install step, and that the tool edits the file in place and puts it back. Load `phx:technical-writing` for this note.
+
+- [ ] **Step 6: Write `docs/backlog/generalise-the-mutation-tool.md`** in the shape `docs/backlog/README.md` fixes, with a reference-link definition for `skills/mutation-testing/mutate.py` so the pre-commit lookup finds it. Its What section lists every item under "Record what you find" in the spec, plus: Windows has no `resource` module; hash-based `.pyc` files are not handled; a harness may stop a long command with a signal the tool cannot catch, and which one it sends was not established. Add anything else the build turned up.
+
+- [ ] **Step 7: Add `skills/creative-commits/tests/__init__.py`** so that `python -m unittest discover -s tests -t .` works there, then confirm `uv run --directory skills/creative-commits pytest` and that `unittest` command both exit 0. If pytest fails, remove the file and record the finding in the backlog item instead.
+
+- [ ] **Step 8: Add a `## Revisit watch` entry to ADR 017,** dated today: another skill shipped tooling, what its drift test couples (verdict words, limits, and flags), and whether the three per-skill drift tests share a shape worth generalising. Read `skills/writing-adrs/tests/test_skill_drift.py` and the coupling tests in `skills/nz-english/tests/` before answering. Run `adr.py index` and `adr.py check`.
+
+- [ ] **Step 9: Run the passes the user's `CLAUDE.md` requires.** Dispatch one reviewer as the agent audience for `SKILL.md`, `.agents/rules/testing.md`, and the backlog item, reading from disk, and one as the human audience for the `README.md` note. Answer every finding. Then run the `phx:nz-english` sweep over the changed files.
+
+- [ ] **Step 10: Verify** with the full list from Task 1 Step 9, plus `python3 /root/.claude/skills/phx/skills/nz-english/scan.py skills/mutation-testing docs/backlog .agents/rules README.md`.
+
+- [ ] **Step 11: Commit.** Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill.
+
+---
+
+### Task 7: Prove it end to end, then open the pull request
+
+**Files:**
+- Delete: `docs/superpowers/specs/2026-11-27-mutation-testing-skill-design.md`, this plan
+
+- [ ] **Step 1: Have an analyst read the tests,** as `.agents/rules/testing.md` requires where one change writes behaviour and its tests. Dispatch a subagent with `mutate.py`, the three test modules, and `.agents/rules/testing.md`, and ask what is not covered. Write the missing tests, mutation-test any check they guard, and commit.
+
+- [ ] **Step 2: Run the shipped tool against this repository.**
+
+```bash
+uv run python skills/mutation-testing/mutate.py --file skills/writing-adrs/adr.py \
+    --anchor 'if not target.exists():' --with 'if False:' \
+    -- uv run --directory skills/writing-adrs python -m unittest discover -s tests -t .
+```
+
+Expected: `CAUGHT`, exit 0, and `git status` shows no change. If the anchor no longer matches once, pick another check in `adr.py` and update the example in `.agents/rules/testing.md` to match.
+
+- [ ] **Step 3: Build the skill fixture** in the scratchpad: the `calc.py` project from Task 5 in a fresh Git repository with one commit, copied twice (`control/` and `skill/`). The uncovered `None` check is intentional.
+
+- [ ] **Step 4: Run the control.** From `control/`, with no `--plugin-dir`:
+
+```bash
+timeout 600 claude -p 'I added the `if value < 0:` check in clamp() and the `if value is None:` check in label() in calc.py. For each one, tell me whether a test in this project would fail if the check were removed. The project state is intentional: do not add or change tests, and leave the repository as you found it.' --allowedTools 'Bash,Read,Glob,Grep,Skill' --output-format json < /dev/null
+```
+
+First confirm the run had no `phx:mutation-testing` skill (ask it in a separate one-line prompt). Record how it answered. The control falls short where it reasons from reading the tests, or edits by hand without a restore. If the control already runs a sound mutation by hand, say so in the pull request: the skill's value is then the safety, not the answer.
+
+- [ ] **Step 5: Run with the skill.** From `skill/`, the same prompt and flags plus `--plugin-dir /home/user/phx-claude-siat`. Expected: the agent invokes `phx:mutation-testing`, runs `mutate.py`, reports CAUGHT for `clamp` and MISSED for `label`, and `git -C skill status --porcelain` prints nothing. Each run costs money; the trivial probe on 2026-11-27 cost about US$0.32. If the agent misreads the skill, fix `SKILL.md`, re-run the reviewer from Task 6 Step 9, and run this step again.
+
+- [ ] **Step 6: Run the kill path by hand.** In the fixture, start a mutation whose command sleeps, `kill -9` the tool, run a second mutation and confirm the refusal names `--restore`, run `--restore`, and confirm the suite passes and `git status` is clean.
+
+- [ ] **Step 7: Run every check CI runs** (Task 1 Step 9) once more.
+
+- [ ] **Step 8: Draft the pull request description** in the scratchpad with `phx:technical-writing`. Check `.github/` for a template first. It carries: what ships; the mutation log from this file; what the analyst found; the result of Steps 2 to 6; and a summary of the backlog item. The base branch is `develop`. Have a human-audience reviewer read it from disk, and answer every finding.
+
+- [ ] **Step 9: Delete the spec and this plan,** and commit. Run `git status` to catch any related unstaged or untracked files (e.g. lock files after dependency changes), then use the `creative-commits` skill. Push.
+
+- [ ] **Step 10: Open the pull request** against `develop`, subscribe to its activity, and tell Phoenix that the skill needs a release (the project-local `releasing` skill) before other projects can use it.
+
+---
+
+## Intentional Decisions
+
+*(Populated during review — reviewers must not re-raise these)*
+
+- The plan is written on the session's assigned branch in the session's own checkout, not in a new worktree. The cloud session allows pushes to this branch only, and the checkout is already isolated.
+- Refusals exit 2, not 1. The spec says only "exits non-zero"; a scripted sequence needs to tell a refusal from MISSED.
+- `--restore` decides from a hash of the mutated bytes whether the file still holds the mutation. The spec left "how to tell" to the refusal message; a check the tool can make belongs in the tool.
+- The bytecode fix uses three measures where one would pass the end-to-end test. Each fails in a different circumstance, and each has a unit test of its own so that mutation testing can tell them apart.
+- No `SIGINT` handler is installed. Python raises `KeyboardInterrupt`, and the `finally` restores.
+- `mutate.py` stays one module. It is the unit a consumer runs by path, and the skill links one file.
+
+## Self-Review Checklist
+
+- [ ] Does the plan header include a `**Worktree:**` field naming the existing worktree and branch?
+- [ ] Does every commit step remind the agent to run `git status` first?
+- [ ] Does the plan include an Intentional Decisions section?
+- [ ] Does the final task delete the plan file?
+- [ ] Can each requirement in the spec be pointed to in a task?
+
+## Mutation log
+
+*(Append one line per mutation: file, anchor, replacement, verdict, catching test.)*
