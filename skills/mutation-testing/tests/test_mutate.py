@@ -21,6 +21,7 @@ the parsing this module exists to do.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -37,11 +38,13 @@ from mutate import (
     COPY_META,
     COPY_MUTATED,
     COPY_ORIGINAL,
+    EXIT_NOT_RESTORED,
     EXIT_REFUSED,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     RECURSION_FLAG,
     STATE_DIR_NAME,
+    NotRestored,
     Refusal,
     check_baseline,
     copy_dir,
@@ -52,6 +55,7 @@ from mutate import (
     main,
     mutate,
     plan_mutation,
+    reinstate_handlers,
     report,
     require_python,
     resolve_command,
@@ -207,6 +211,14 @@ def kill_quietly(pid: int) -> None:
     """SIGKILL `pid`, where it is still there to kill."""
     with contextlib.suppress(ProcessLookupError):
         os.kill(pid, signal.SIGKILL)
+
+
+class BrokenStream(io.StringIO):
+    """A stream whose reader has gone, as stderr is once a pipe's far end closes."""
+
+    def write(self, text: str) -> int:
+        """Fail as a write to a closed pipe does."""
+        raise BrokenPipeError(32, "Broken pipe")
 
 
 class SourceFileTestCase(unittest.TestCase):
@@ -760,7 +772,15 @@ class SaveCopyTests(StateDirTestCase):
                 (copy / COPY_MUTATED).read_bytes(),
                 json.loads((copy / COPY_META).read_text(encoding="utf-8")),
             ),
-            (b"original", b"mutated", {"mtime_ns": 123, "path": str(self.path.resolve())}),
+            (
+                b"original",
+                b"mutated",
+                {
+                    "mtime_ns": 123,
+                    "original_sha256": hashlib.sha256(b"original").hexdigest(),
+                    "path": str(self.path.resolve()),
+                },
+            ),
         )
 
     def test_refuses_a_file_that_already_has_a_copy(self):
@@ -847,6 +867,31 @@ class RestoreFromCopyTests(StateDirTestCase):
         with self.assertRaises(Refusal):
             restore_from_copy(self.state_dir, self.path)
 
+    def test_will_not_write_a_damaged_copy_over_the_file(self):
+        """A copy truncated by a crash no longer matches its saved hash, so it is not used."""
+        copy = self.leave_mutated()
+        (copy / COPY_ORIGINAL).write_bytes(SOURCE.encode("utf-8")[:5])
+        with self.assertRaises(NotRestored):
+            restore_from_copy(self.state_dir, self.path)
+        self.assertEqual((self.source(), copy.is_dir()), (MUTATED_SOURCE, True))
+
+    def test_reports_an_unreadable_copy_as_not_restored(self):
+        """A copy missing its metadata is a message and exit 3, not a traceback and exit 1."""
+        copy = self.leave_mutated()
+        (copy / COPY_META).unlink()
+        with self.assertRaises(NotRestored):
+            restore_from_copy(self.state_dir, self.path)
+
+    def test_reports_a_failed_write_as_not_restored(self):
+        """The file may still hold the mutation, so the copy stays and the caller is told."""
+        copy = self.leave_mutated()
+        with (
+            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
+            self.assertRaises(NotRestored),
+        ):
+            restore_from_copy(self.state_dir, self.path)
+        self.assertTrue(copy.is_dir())
+
 
 class DiscardCopyTests(StateDirTestCase):
     """Unit tests for ``discard_copy()``."""
@@ -861,6 +906,29 @@ class DiscardCopyTests(StateDirTestCase):
         """A mistyped path must not report a discard that never happened."""
         with self.assertRaises(Refusal):
             discard_copy(self.state_dir, self.path)
+
+    def test_reports_a_failed_delete_as_not_restored(self):
+        """A copy that cannot be deleted is a message and exit 3, not a traceback and exit 1."""
+        self.leave_mutated()
+        with (
+            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
+            self.assertRaises(NotRestored),
+        ):
+            discard_copy(self.state_dir, self.path)
+
+
+class ReinstateHandlersTests(unittest.TestCase):
+    """Unit tests for ``reinstate_handlers()``.
+
+    These change the test runner's own SIGTERM disposition and put it back in cleanup;
+    they never send a signal.
+    """
+
+    def test_falls_back_to_default_for_a_handler_installed_outside_python(self):
+        """`signal.getsignal` reports such a handler as None, which `signal.signal` rejects."""
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        reinstate_handlers({signal.SIGTERM: None})
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
 
 class MutateTests(StateDirTestCase):
@@ -980,12 +1048,22 @@ class MutateTests(StateDirTestCase):
         """The copy is the only record of the original once the restoring write has failed."""
         with (
             unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
-            self.assertRaises(OSError),
+            self.assertRaises(NotRestored),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
             mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
         self.assertTrue(copy_dir(self.state_dir, self.path).is_dir())
+
+    def test_deletes_the_copy_when_stopped_before_the_write(self):
+        """A failure printing where the copy is must not leave a stale copy over the original."""
+        with (
+            self.assertRaises(BrokenPipeError),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(BrokenStream()),
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        self.assertEqual(list(self.state_dir.iterdir()), [])
 
     def test_leaves_the_source_alone_when_the_baseline_fails(self):
         """A baseline that fails stops the run before any write, after exactly one run."""
@@ -1073,13 +1151,23 @@ class SignalTests(ToolProcessTestCase):
         )
 
     def test_stops_the_suite_when_interrupted_during_the_baseline(self):
-        """No handler is installed yet, so the interrupt reaches the baseline's own cleanup."""
+        """Ctrl-C arrives as KeyboardInterrupt, which the baseline's own cleanup must handle."""
         tool = self.start_tool(sleeping(self.pid_file))
         grandchild = self.wait_for_grandchild(tool)
         tool.send_signal(signal.SIGINT)
         tool.wait(timeout=WAIT_SECONDS)
         self.assertEqual(
             (stopped(grandchild), self.source(), self.state_entries()), (True, SOURCE, [])
+        )
+
+    def test_stops_the_suite_when_terminated_during_the_baseline(self):
+        """SIGTERM is not KeyboardInterrupt, so only a handler can stop the baseline's suite."""
+        tool = self.start_tool(sleeping(self.pid_file))
+        grandchild = self.wait_for_grandchild(tool)
+        tool.send_signal(signal.SIGTERM)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertTrue(
+            stopped(grandchild), f"the suite's child {grandchild} outlived the tool"
         )
 
     def test_leaves_an_ignored_signal_ignored(self):
@@ -1096,22 +1184,32 @@ class SignalTests(ToolProcessTestCase):
         tool.wait(timeout=WAIT_SECONDS)
         self.assertEqual(self.source(), SOURCE)
 
-    def test_can_restore_from_the_moment_it_writes(self):
-        """A signal straight after the mutating write is caught, so the handlers come first."""
-        driver = (
-            "import os, signal, sys\n"
-            "from pathlib import Path\n"
-            f"sys.path.insert(0, {str(SKILL_DIR)!r})\n"
-            "import mutate\n"
-            "write_bytes = Path.write_bytes\n"
-            "def write_then_stop(self, data):\n"
-            "    written = write_bytes(self, data)\n"
-            f"    if data == {MUTATED_SOURCE.encode()!r}:\n"
-            "        os.kill(os.getpid(), signal.SIGTERM)\n"
-            "    return written\n"
-            "Path.write_bytes = write_then_stop\n"
-            f"mutate.mutate(Path({str(self.path)!r}), {TARGET!r}, {TARGET_REPLACEMENT!r}, "
-            f"{PASSES!r}, Path({str(self.state_dir)!r}))\n"
+    def drive(self, *setup: str) -> subprocess.CompletedProcess:
+        """Run `mutate.mutate` on the fixture in a subprocess, stopping it at the mutation.
+
+        The mutating write to the fixture sends SIGTERM to the driver's own process
+        straight after it writes. Matched on the path as well as the bytes, because the
+        copy holds the same bytes and is written first. `setup` lines run before the call.
+        """
+        driver = "\n".join(
+            [
+                "import os, signal, sys, unittest.mock",
+                "from pathlib import Path",
+                f"sys.path.insert(0, {str(SKILL_DIR)!r})",
+                "import mutate",
+                "write_bytes = Path.write_bytes",
+                "def write_then_stop(self, data):",
+                "    written = write_bytes(self, data)",
+                f"    if str(self) == {str(self.path)!r} and data == {MUTATED_SOURCE.encode()!r}:",
+                "        os.kill(os.getpid(), signal.SIGTERM)",
+                "    return written",
+                "Path.write_bytes = write_then_stop",
+                *setup,
+                (
+                    f"mutate.mutate(Path({str(self.path)!r}), {TARGET!r}, "
+                    f"{TARGET_REPLACEMENT!r}, {PASSES!r}, Path({str(self.state_dir)!r}))"
+                ),
+            ]
         )
 
         def reset_signals() -> None:
@@ -1119,15 +1217,31 @@ class SignalTests(ToolProcessTestCase):
             for number in TOOL_SIGNALS:
                 signal.signal(number, signal.SIG_DFL)
 
-        driven = subprocess.run(
+        return subprocess.run(
             (sys.executable, "-c", driver),
             capture_output=True,
             check=False,
             env=self.environment(),
             preexec_fn=reset_signals,
+            text=True,
             timeout=WAIT_SECONDS,
         )
+
+    def test_can_restore_from_the_moment_it_writes(self):
+        """A signal straight after the mutating write is caught, so the handlers come first."""
+        driven = self.drive()
         self.assertEqual((driven.returncode, self.source()), (-signal.SIGTERM, SOURCE))
+
+    def test_dies_by_the_signal_when_the_restore_fails(self):
+        """A failed restore inside the handler must not turn a kill into an exit 1 verdict."""
+        driven = self.drive(
+            "mutate.put_back = unittest.mock.Mock(side_effect=OSError('disk full'))"
+        )
+        copy = copy_dir(self.state_dir, self.path)
+        self.assertEqual(
+            (driven.returncode, copy.is_dir(), "--restore" in driven.stderr),
+            (-signal.SIGTERM, True, True),
+        )
 
 
 class MainTests(ToolProcessTestCase):
@@ -1174,6 +1288,46 @@ class MainTests(ToolProcessTestCase):
         self.assertEqual(code, EXIT_REFUSED)
         self.assertIn("Error:", err.getvalue())
         self.assertEqual(self.source(), SOURCE)
+
+    def test_returns_not_restored_when_the_restore_cannot_write(self):
+        """Exit 3 cannot be read as a verdict, and the message is the way back."""
+        err = io.StringIO()
+        with (
+            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            code = main(
+                [
+                    "--file",
+                    str(self.path),
+                    "--anchor",
+                    TARGET,
+                    "--with",
+                    TARGET_REPLACEMENT,
+                    "--",
+                ]
+                + list(PASSES)
+            )
+        copy = copy_dir(self.tool_state_dir, self.path)
+        self.assertEqual(
+            (code, str(copy) in err.getvalue(), "--restore" in err.getvalue(), copy.is_dir()),
+            (EXIT_NOT_RESTORED, True, True, True),
+        )
+
+    def test_refuses_an_anchor_without_a_replacement(self):
+        """Without `--with` there is nothing to put in the anchor's place."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["--file", str(self.path), "--anchor", TARGET, "--", *PASSES])
+        self.assertEqual((code, "--with is missing" in err.getvalue()), (EXIT_REFUSED, True))
+
+    def test_refuses_a_replacement_without_an_anchor(self):
+        """Without `--anchor` there is nothing to replace."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["--file", str(self.path), "--with", TARGET_REPLACEMENT, "--", *PASSES])
+        self.assertEqual((code, "--anchor is missing" in err.getvalue()), (EXIT_REFUSED, True))
 
     def test_restore_puts_the_file_back_after_a_kill(self):
         """SIGKILL cannot be caught, so `--restore` is the way back, and it reopens the file."""
