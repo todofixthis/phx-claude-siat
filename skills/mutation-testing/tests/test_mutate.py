@@ -1,13 +1,13 @@
 """Tests for mutate.py.
 
-`unittest` rather than pytest, so the suite needs no dependency beyond the declared ones
-(ADR 035). Run from the repo root:
+`unittest` rather than pytest, so the tests need nothing beyond the standard library.
+Run from the repo root:
 
     uv run --directory skills/mutation-testing python -m unittest discover -s tests -t .
 
 `mutate()` takes the file to mutate as an argument and the suite to run as another, so
-these tests never chdir and never let it reach the real command: an argumentless run
-would mutate this repository and recurse into the suite currently executing.
+these tests never chdir. The tool has no default command: one would recurse into the
+suite currently executing.
 
 The stand-in commands below write to **stderr** in the shape unittest really produces —
 qualified case names, a docstring line, a traceback. unittest puts its whole result block
@@ -17,6 +17,7 @@ the parsing this module exists to do.
 
 import contextlib
 import io
+import json
 import os
 import signal
 import subprocess
@@ -27,15 +28,18 @@ import unittest.mock
 from pathlib import Path
 
 from mutate import (
-    DEFAULT_TEST_COMMAND,
+    EXIT_REFUSED,
     MEMORY_LIMIT_BYTES,
+    MINIMUM_PYTHON,
     RECURSION_FLAG,
+    Refusal,
     apply_mutation,
     find_occurrences,
     guard_against_recursion,
     main,
     mutate,
     report,
+    require_python,
     resolve_command,
     run_tests,
 )
@@ -69,20 +73,25 @@ def emitting(text: str, code: int) -> tuple[str, ...]:
     return ("python3", "-c", f"import sys; sys.stderr.write({text!r}); sys.exit({code})")
 
 
-PASSES = emitting("OK\n", 0)
+PASSES = emitting("Ran 1 test in 0.001s\n\nOK\n", 0)
 FAILS = emitting(REAL_FAILURE, 1)
 FAILS_TWICE = emitting(
-    "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\nFAILED (failures=2)\n", 1
+    "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n"
+    "Ran 2 tests in 0.001s\n\nFAILED (failures=2)\n",
+    1,
 )
 UNIMPORTABLE_OUTPUT = (
     "ERROR: test_demo (unittest.loader._FailedTest.test_demo)\n"
     "ImportError: Failed to import test module: test_demo\n"
+    "Ran 1 test in 0.001s\n"
 )
 UNIMPORTABLE = emitting(UNIMPORTABLE_OUTPUT, 1)
 
 # A suite that fails *because a test raised ImportError* — caught, not uncollectable.
 IMPORT_ERROR_OUTPUT = (
-    "ERROR: test_optional (m.C.test_optional)\nImportError: no such optional dependency\n"
+    "ERROR: test_optional (m.C.test_optional)\n"
+    "ImportError: no such optional dependency\n"
+    "Ran 1 test in 0.001s\n"
 )
 RAISES_IMPORT_ERROR = emitting(IMPORT_ERROR_OUTPUT, 1)
 
@@ -142,7 +151,7 @@ class ApplyMutationTests(SourceFileTestCase):
 
     def test_rejects_an_ambiguous_anchor(self):
         """Mutating the first would test a check the caller never named, and still report."""
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(Refusal) as raised:
             apply_mutation(self.path, ANCHOR, REPLACEMENT)
         self.assertIn("appears 2 times", str(raised.exception))
         self.assertIn("surrounding lines", str(raised.exception))
@@ -150,28 +159,35 @@ class ApplyMutationTests(SourceFileTestCase):
 
     def test_rejects_an_anchor_that_is_absent(self):
         """A mistyped anchor would otherwise run the suite unmutated and report CAUGHT."""
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(Refusal) as raised:
             apply_mutation(self.path, "if missing:", REPLACEMENT)
         self.assertIn("does not contain the anchor", str(raised.exception))
         self.assertEqual(self.source(), SOURCE)
 
     def test_rejects_an_empty_anchor(self):
         """An empty needle matches at every position and would insert at the file's head."""
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(Refusal) as raised:
             apply_mutation(self.path, "", REPLACEMENT)
         self.assertIn("--anchor is empty", str(raised.exception))
 
     def test_rejects_a_replacement_identical_to_the_anchor(self):
         """A no-op mutation always reports MISSED, sending someone after a test that exists."""
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(Refusal) as raised:
             apply_mutation(self.path, ANCHOR, ANCHOR)
         self.assertIn("identical", str(raised.exception))
 
     def test_rejects_a_path_that_is_not_a_file(self):
         """A mistyped path should read like the other refusals, not a bare traceback."""
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(Refusal) as raised:
             apply_mutation(self.path.parent / "absent.py", ANCHOR, REPLACEMENT)
         self.assertIn("is not a file", str(raised.exception))
+
+    def test_refuses_a_file_that_is_not_utf8(self):
+        """Decoding would raise a bare traceback, and the mutated bytes must stay as found."""
+        self.path.write_bytes(b"\xff\xfe")
+        with self.assertRaises(Refusal):
+            apply_mutation(self.path, ANCHOR, REPLACEMENT)
+        self.assertEqual(self.path.read_bytes(), b"\xff\xfe")
 
     def test_says_nothing_when_the_anchor_is_unique(self):
         """A unique anchor is the ordinary case and must not print advice nobody needs."""
@@ -242,12 +258,27 @@ class RunTestsTests(unittest.TestCase):
         os.kill(grandchild, signal.SIGKILL)
         self.fail(f"the suite's own child {grandchild} outlived the timeout")
 
-    def test_marks_the_child_as_being_inside_a_run(self):
-        """Without the flag reaching the child, the recursion guard can never fire."""
-        _, output = run_tests(
-            ("python3", "-c", f"import os; print(os.environ.get({RECURSION_FLAG!r}))")
+    def test_turns_colour_off_in_the_child(self):
+        """Colour codes on the `FAIL:` line would make the parser miss a real catch."""
+        with unittest.mock.patch.dict(os.environ, {"FORCE_COLOR": "1"}):
+            _, output = run_tests(
+                (
+                    "python3",
+                    "-c",
+                    "import os; print(os.environ.get('PYTHON_COLORS'), os.environ.get('NO_COLOR'))",
+                )
+            )
+        self.assertIn("0 1", output)
+
+    def test_marks_the_child_with_the_command_it_is_running(self):
+        """The guard compares against this value, so it must be the command itself."""
+        command = (
+            "python3",
+            "-c",
+            f"import os; print(os.environ.get({RECURSION_FLAG!r}))",
         )
-        self.assertIn("1", output)
+        _, output = run_tests(command)
+        self.assertIn(json.dumps(list(command)), output)
 
     def test_caps_the_memory_the_suite_may_take(self):
         """Unbounded, a runaway mutation ends in an OOM kill — the one signal restore misses.
@@ -270,36 +301,55 @@ class GuardAgainstRecursionTests(unittest.TestCase):
     """Unit tests for ``guard_against_recursion()``.
 
     Tested here rather than through ``run_tests``, because a test that reaches the
-    subprocess to prove the guard would, with the guard mutated away, run the whole
-    suite from inside the suite — the fork bomb the guard exists to prevent.
+    subprocess to prove the guard would, with the guard mutated away, run the suite
+    from inside the suite: the fork bomb the guard exists to prevent.
     """
 
-    def test_refuses_the_default_command_inside_a_run(self):
-        """The default is this suite, so a nested one spawns copies without end."""
+    def test_refuses_the_command_already_running(self):
+        """The same command nested inside its own run spawns copies without end."""
         with (
-            unittest.mock.patch.dict(os.environ, {RECURSION_FLAG: "1"}),
-            self.assertRaises(SystemExit) as raised,
+            unittest.mock.patch.dict(os.environ, {RECURSION_FLAG: json.dumps(list(PASSES))}),
+            self.assertRaises(Refusal) as raised,
         ):
-            guard_against_recursion(DEFAULT_TEST_COMMAND)
-        self.assertIn("refusing to run the whole suite", str(raised.exception))
+            guard_against_recursion(PASSES)
+        self.assertIn("already running", str(raised.exception))
 
-    def test_allows_the_default_command_outside_a_run(self):
-        """The ordinary invocation is the default command, and must not be refused."""
+    def test_allows_the_command_outside_a_run(self):
+        """The ordinary invocation sets no flag, and must not be refused."""
         with unittest.mock.patch.dict(os.environ, {}, clear=True):
-            self.assertIsNone(guard_against_recursion(DEFAULT_TEST_COMMAND))
-
-    def test_allows_an_explicit_command_inside_a_run(self):
-        """These tests pass harmless commands from inside exactly this situation."""
-        with unittest.mock.patch.dict(os.environ, {RECURSION_FLAG: "1"}):
             self.assertIsNone(guard_against_recursion(PASSES))
+
+    def test_allows_a_different_command_inside_a_run(self):
+        """These tests pass harmless commands from inside exactly this situation."""
+        with unittest.mock.patch.dict(os.environ, {RECURSION_FLAG: json.dumps(list(PASSES))}):
+            self.assertIsNone(guard_against_recursion(FAILS))
+
+
+class RequirePythonTests(unittest.TestCase):
+    """Unit tests for ``require_python()``."""
+
+    def test_refuses_a_python_below_the_floor(self):
+        """An older interpreter must reach a message naming the floor, not a TypeError."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+            require_python((3, 11))
+        self.assertEqual(raised.exception.code, EXIT_REFUSED)
+        self.assertIn("3.12", err.getvalue())
+
+    def test_accepts_the_floor(self):
+        """The floor itself is supported, so refusing it would lock out the tested version."""
+        self.assertIsNone(require_python(MINIMUM_PYTHON))
 
 
 class ResolveCommandTests(unittest.TestCase):
     """Unit tests for ``resolve_command()``."""
 
-    def test_falls_back_to_the_whole_suite(self):
-        """The documented invocation names no command, so the default must survive parsing."""
-        self.assertEqual(resolve_command([]), DEFAULT_TEST_COMMAND)
+    def test_refuses_a_missing_command(self):
+        """With no default to fall back on, a bare `--` or nothing must say what to pass."""
+        for words in ([], ["--"]):
+            with self.subTest(words=words), self.assertRaises(Refusal) as raised:
+                resolve_command(words)
+            self.assertIn("-- <test command>", str(raised.exception))
 
     def test_drops_the_separator_argparse_leaves_in_front(self):
         """REMAINDER keeps the `--`, which would reach the shell as a command name."""
@@ -324,7 +374,7 @@ class ReportTests(unittest.TestCase):
 
     def test_calls_a_passing_suite_missed(self):
         """Nothing failed without the check, so nothing was testing it."""
-        result, printed = self.verdict(0, "OK")
+        result, printed = self.verdict(0, "Ran 1 test in 0.001s\n\nOK\n")
         self.assertEqual(result, 1)
         self.assertIn("MISSED", printed)
 
@@ -341,14 +391,29 @@ class ReportTests(unittest.TestCase):
 
     def test_names_every_failing_test(self):
         """One name would hide the rest, and a count disagreeing with the list is worse."""
-        _, printed = self.verdict(1, "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n")
+        _, printed = self.verdict(
+            1,
+            "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\nRan 2 tests in 0.001s\n",
+        )
         self.assertIn("2 failing test(s)", printed)
         self.assertIn("test_a (m.C.test_a)", printed)
         self.assertIn("test_b (m.C.test_b)", printed)
 
     def test_will_not_call_an_unattributable_failure_caught(self):
         """A killed or crashed suite would otherwise report the check as covered by nothing."""
-        result, printed = self.verdict(1, "Killed\n")
+        result, printed = self.verdict(1, "Ran 1 test in 0.001s\n\nKilled\n")
+        self.assertEqual(result, 1)
+        self.assertIn("UNKNOWN", printed)
+
+    def test_will_not_call_a_pytest_usage_error_caught(self):
+        """Pytest's exit 4 names no `unittest` run, so it proves nothing about the check."""
+        result, printed = self.verdict(4, "ERROR: file or directory not found: x\n")
+        self.assertEqual(result, 1)
+        self.assertIn("UNKNOWN", printed)
+
+    def test_will_not_call_a_pass_missed_without_proof_unittest_ran(self):
+        """An exit 0 with no `Ran N tests` line may be a command that ran nothing."""
+        result, printed = self.verdict(0, "OK\n")
         self.assertEqual(result, 1)
         self.assertIn("UNKNOWN", printed)
 
@@ -418,7 +483,7 @@ class MutateTests(SourceFileTestCase):
 
     def test_leaves_the_source_alone_when_the_anchor_is_absent(self):
         """The fixture that every other case mutates must be recoverable untouched."""
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(Refusal):
             mutate(self.path, "if missing:", REPLACEMENT, PASSES)
         self.assertEqual(self.source(), SOURCE)
 
@@ -450,25 +515,17 @@ class MainTests(SourceFileTestCase):
         self.assertIn("2 failing test(s)", printed)
         self.assertEqual(self.source(), SOURCE)
 
-    def test_refuses_an_ambiguous_anchor_from_the_command_line(self):
-        """The refusal must reach the caller, not just the function it guards.
-
-        The harmless command is not decoration. Without it this test relies on the guard
-        raising before the command is chosen, so breaking that guard sends the run to
-        `DEFAULT_TEST_COMMAND` — the whole suite, which contains this test, which spawns
-        the suite again. A test must not fork-bomb the machine when its subject breaks.
-        """
-        out = io.StringIO()
-        with (
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(io.StringIO()),
-            self.assertRaises(SystemExit) as raised,
-        ):
-            main(
+    def test_returns_the_refusal_exit_code(self):
+        """A refusal must exit 2, which a scripted sequence cannot confuse with MISSED."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(
                 ["--file", str(self.path), "--anchor", ANCHOR, "--with", REPLACEMENT, "--"]
                 + list(PASSES)
             )
-        self.assertIn("appears 2 times", str(raised.exception))
+        self.assertEqual(code, EXIT_REFUSED)
+        self.assertIn("Error:", err.getvalue())
+        self.assertIn("appears 2 times", err.getvalue())
 
 
 if __name__ == "__main__":
