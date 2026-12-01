@@ -3,7 +3,7 @@
 `unittest` rather than pytest, so the suite needs no dependency beyond the declared ones
 (ADR 035). Run from the repo root:
 
-    uv run python -m unittest discover -s scripts -t . -p 'test_*.py'
+    uv run --directory skills/mutation-testing python -m unittest discover -s tests -t .
 
 `mutate()` takes the file to mutate as an argument and the suite to run as another, so
 these tests never chdir and never let it reach the real command: an argumentless run
@@ -26,7 +26,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.dev.mutate import (
+from mutate import (
     DEFAULT_TEST_COMMAND,
     MEMORY_LIMIT_BYTES,
     RECURSION_FLAG,
