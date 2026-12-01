@@ -190,4 +190,4 @@ name exist.
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
-[`mutate.py`]: ../../scripts/dev/mutate.py
+[`mutate.py`]: ../../skills/mutation-testing/mutate.py
