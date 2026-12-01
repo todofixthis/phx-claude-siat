@@ -51,7 +51,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import FrameType
 
@@ -107,6 +107,14 @@ RESTORE_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 # handler installed from outside Python.
 SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
+# Added to the original's modification time while the file is mutated. CPython trusts a
+# cached `.pyc` while the source's size and whole-second time match it, so a same-length
+# mutation written within the original's second would otherwise run as the original.
+MUTATED_MTIME_OFFSET_NS = 2_000_000_000
+
+# The caches of the mutated code the tool keeps from running stale, for the skill to name.
+HANDLED_CACHES = ("CPython bytecode (__pycache__)",)
+
 # Under the user's state directory, which a restart does not clear: the copy must outlive
 # a kill of the tool and of the machine.
 STATE_DIR_NAME = "phx-mutation-testing"
@@ -142,7 +150,11 @@ class Refusal(Exception):
 
 
 class NotRestored(Exception):
-    """The file may still hold the mutation and the copy is kept; `str()` says what to do."""
+    """Putting things back did not finish; `str()` says what is left and what to run.
+
+    Either the file may still hold the mutation and the copy is kept, or the file was put
+    back and only the copy could not be removed.
+    """
 
 
 def find_occurrences(haystack: str, needle: str) -> list[int]:
@@ -491,6 +503,7 @@ def run_tests(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
     started: Callable[[subprocess.Popen], None] | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> tuple[int | None, str]:
     """Run the suite, returning its exit code (None on a timeout) and both streams joined.
 
@@ -509,6 +522,9 @@ def run_tests(
     `started` receives the child once it exists, so a signal handler can stop it. However
     this exits, a child still running is killed with its group: an interrupt must not
     leave the suite running in a session of its own.
+
+    `extra_env` adds variables to the child's environment; it cannot override the ones
+    this function sets itself.
     """
     guard_against_recursion(command)
     # Its own session, so a timeout can kill the whole group: `uv run` spawns the
@@ -524,6 +540,7 @@ def run_tests(
         # Colour codes on the `FAIL:` line would hide a real catch from RE_FAILING_TEST,
         # and Python 3.14 colours it where FORCE_COLOR is set.
         env=os.environ
+        | dict(extra_env or {})
         | {RECURSION_FLAG: json.dumps(list(command)), "PYTHON_COLORS": "0", "NO_COLOR": "1"},
     )
     try:
@@ -737,7 +754,13 @@ def mutate(
         try:
             print(f"original saved to {copy}", file=sys.stderr)
             path.write_bytes(mutated)
-            code, output = run_tests(command, started=suite.append)
+            # Inside the `try`, so a failure to set the time still puts the file back.
+            set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
+            # Bytecode compiled from the mutation is not written, so no later run can find
+            # it; the restored modification time covers a cache written all the same.
+            code, output = run_tests(
+                command, started=suite.append, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
+            )
         finally:
             # The file first, the handlers after. Restoring the handlers first opens a
             # window where the source is still mutated and a SIGTERM would take the
