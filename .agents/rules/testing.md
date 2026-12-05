@@ -156,8 +156,9 @@ limits — the address-space and CPU caps, the recursion flag, the colour switch
 inside `mutate.py` itself. It is not a general property of environment variables or
 resource limits: a module elsewhere setting one of its own is caught normally. So MISSED
 means what it says everywhere except there, and the question to ask is "does the runner
-set this too?", not "is it inheritable?". Where it does apply, verify by hand — mutate the check, run its module
-directly (`uv run --directory skills/mutation-testing python -m unittest tests.test_mutate`),
+set this too?", not "is it inheritable?". Where it does apply, verify by hand — mutate the
+check, run its module directly
+(`uv run --directory skills/mutation-testing python -m unittest tests.test_mutate`),
 confirm the named case fails, then undo that one edit — and say so in the pull request, or
 the next reader takes MISSED for untested.
 
