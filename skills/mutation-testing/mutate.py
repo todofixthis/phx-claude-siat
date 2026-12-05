@@ -86,8 +86,8 @@ def print_stderr(text: str) -> None:
             print(text, file=sys.stderr)
 
 
-# Called before any other function definition, and written without `X | Y` annotations, so
-# an older Python reaches the message and not a TypeError.
+# Called before any function definition but `print_stderr`'s, and written without `X | Y`
+# annotations, so an older Python reaches the message and not a TypeError.
 def require_python(found: tuple) -> None:
     """Exit 2 with a message where `found` is older than the supported floor."""
     if found < MINIMUM_PYTHON:
@@ -303,7 +303,10 @@ def unnamed_copy_message(copy: Path) -> str:
     return (
         f"the copy at {copy} does not record which file it was saved for, so a run on "
         "some file did not finish and that file may still hold its mutation. Run this tool "
-        f"with `--file <path> {RESTORE_FLAG}`, where <path> is the file that run mutated"
+        f"with `--file <path> {RESTORE_FLAG}`, where <path> is the file that run mutated. "
+        f"The file named `{COPY_ORIGINAL}` in that directory, where there is one, holds the "
+        "bytes of the file it was saved for, to identify it by. Where no file still holds "
+        "a mutation, delete that directory"
     )
 
 
@@ -739,8 +742,9 @@ def check_baseline(
     runs nothing reports MISSED for a check that is covered, so neither can be judged
     against a mutation.
 
-    Where the command failed, or printed no `Ran N tests` line, the end of its output goes
-    to stderr first: the refusal says that it failed, and only the output says why.
+    Where the command failed, was killed by `SIGKILL`, or printed no `Ran N tests` line,
+    the end of its output goes to stderr first: the refusal says that it failed, and only
+    the output says why.
     """
     try:
         code, output = run_tests(command, timeout, started=started)
@@ -753,6 +757,14 @@ def check_baseline(
         raise Refusal(
             f"the test command did not finish within {timeout:g} seconds on the unmutated "
             "file; nothing was mutated. Narrow it to the tests that cover the check"
+        )
+    # Before the summary line is looked for: a suite killed mid-run has not printed one.
+    if code == -signal.SIGKILL:
+        show_tail(output)
+        raise Refusal(
+            f"the test command {how_it_ended(code)} on the unmutated file; nothing was "
+            f"mutated. The tool's cap of {CPU_LIMIT_SECONDS} seconds of CPU time is the "
+            "likely cause. Narrow it to the tests that cover the check"
         )
     ran = RE_RAN.search(output)
     if not ran:
@@ -769,12 +781,18 @@ def check_baseline(
         )
     if code != 0:
         show_tail(output)
-        raise Refusal(
+        message = (
             f"the test command {how_it_ended(code)} on the unmutated file, so it fails "
-            "without the mutation; nothing was mutated. Narrow it to tests that pass. Where "
-            "the tests pass when run by hand, the tool's "
-            f"{MEMORY_LIMIT_BYTES // 2**30} GiB cap on address space is the likely cause"
+            "without the mutation; nothing was mutated. Narrow it to tests that pass"
         )
+        # Only for an exit code: under the address-space cap Python raises MemoryError,
+        # which fails tests, and never ends the suite by a signal.
+        if code > 0:
+            message += (
+                ". Where the tests pass when run by hand, the tool's "
+                f"{MEMORY_LIMIT_BYTES // 2**30} GiB cap on address space is the likely cause"
+            )
+        raise Refusal(message)
 
 
 def show_tail(output: str) -> None:

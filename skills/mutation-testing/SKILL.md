@@ -51,10 +51,11 @@ Pick a mutation that still parses: `if False:` in place of a condition, `pass` i
 of a statement, never a deleted line.
 
 The verdict is the first word of the first line of stdout; exit 1 covers three verdicts,
-so a script reads that word as well as the exit code. To check several mutations, run
-them one after another, never in parallel: the tool refuses a second run while one is in
-progress. Stop the script at the first exit 2 or 3. Allow 660 seconds for each, and split
-a long list so that each script fits inside the shell tool's time limit.
+so a script reads that word as well as the exit code. To check several mutations, write a
+script that runs them one after another, never in parallel: the tool refuses a second run
+while one is in progress. Stop the script at the first exit 2 or 3. Run the script in the
+background, allow 660 seconds for each mutation in it, and split a long list so that each
+script fits inside the shell tool's limit on a background command.
 
 ## Read the exit code
 
@@ -64,17 +65,19 @@ a long list so that each script fits inside the shell tool's time limit.
   verdict below; never read exit 1 as a pass.
 - `2` — a refusal: this run left nothing mutated. The message says why and what to do; do
   that. Where the test command failed on the unmutated file, or printed no `Ran N tests`
-  line, the end of its output is on stderr above the message. Where the message names a
-  saved copy, go to "After a run that did not finish". Never fix unrelated failing tests
-  to get a run.
+  line, the end of its output is on stderr above the message. Where the test command
+  fails under the tool but passes when you run it by hand, follow the last paragraph of
+  "Limits". Where the message names a saved copy, go to "After a run that did not
+  finish". Never fix unrelated failing tests to get a run.
 - `3` — the tool could not finish putting things back, or failed unexpectedly. Act on
   what the message says:
   - the file may still hold the mutation: fix the cause it names, then run `--restore`;
   - the file was put back and only the copy is left: fix the cause, then run `--discard`;
   - the copy cannot be trusted: undo the mutation by hand, replacing the `--with` text
     with the `--anchor` text, then run `--discard`;
-  - the tool failed unexpectedly: read the traceback, then follow "After a run that did
-    not finish".
+  - the tool failed unexpectedly: run the `--restore` command in "After a run that did
+    not finish" for that file. A refusal saying there is nothing to restore means the
+    file is as it was. Then report the traceback, and stop.
 
 **MISSED**: every test passed without the check. Where the test command was narrower than
 the whole suite, run again with the whole suite before believing MISSED: a narrow command
@@ -97,8 +100,10 @@ verdict line says how it ended: timed out, killed by a named signal, or its exit
 tool prints the end of the test command's output to stderr, as for INVALID, or says it
 printed none. Act on the first of these that applies:
 
-- It timed out: the mutation removed a loop guard or an exit condition. The output shows
-  where the suite was when it stopped. Pick another mutation for that check.
+- It timed out, and the same test command takes most of the 300 seconds on the unmutated
+  file: the mutated run was only slow. Narrow the test command and run again.
+- It timed out otherwise: the mutation removed a loop guard or an exit condition. The
+  output shows where the suite was when it stopped. Pick another mutation for that check.
 - The output ends in a `SyntaxError`, or another exception raised while importing the
   mutated file: the mutation does not import. A test command that names a module rather
   than discovering tests reports this as UNKNOWN; an `ImportError` still reports INVALID.
@@ -172,9 +177,11 @@ same tests. Stop only the lines that are the killed run's test command.
 - Putting the file back overwrites anything else written to it during the run, so leave it
   alone until the tool exits.
 
-A suite that passes when you run it by hand but fails under the tool is most likely
-reaching the 2 GiB cap on address space. The tool does not support such a suite: report
-that and stop.
+A test command that passes when you run it by hand but fails under the tool is most
+likely reaching the 2 GiB cap on address space. Narrow the test command first, because a
+narrower one may fit under the cap. Where the narrowest test command that still covers the
+check also fails only under the tool, report that the suite needs more address space than
+the tool allows, and stop.
 
 ## Report
 

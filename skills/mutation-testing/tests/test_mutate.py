@@ -629,6 +629,52 @@ class CheckBaselineTests(unittest.TestCase):
             message,
         )
 
+    def killed_by(self, number: signal.Signals) -> tuple[str, ...]:
+        """A command that prints a passing unittest summary, then dies by signal `number`.
+
+        The signal goes to the command's own process, never to the test runner. Its
+        disposition is reset first, bar SIGKILL's, which cannot be set.
+        """
+        reset = "" if number == signal.SIGKILL else f"signal.signal({int(number)}, 0)\n"
+        script = (
+            "import os, signal, sys\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r})\n"
+            "sys.stderr.flush()\n"
+            f"{reset}"
+            f"os.kill(os.getpid(), {int(number)})\n"
+        )
+        return ("python3", "-c", script)
+
+    def test_does_not_name_the_memory_cap_for_a_suite_killed_by_a_signal(self):
+        """Reaching the address-space cap fails tests; it never ends the suite by a signal."""
+        message = self.refusal(self.killed_by(signal.SIGTERM))
+        self.assertEqual(
+            ("was killed by SIGTERM" in message, "address space" in message), (True, False)
+        )
+
+    def test_names_the_cpu_cap_for_a_suite_killed_by_sigkill(self):
+        """SIGKILL is what the CPU-time cap sends, and nothing else in the message says so."""
+        message = self.refusal(self.killed_by(signal.SIGKILL))
+        self.assertEqual(
+            (
+                f"cap of {CPU_LIMIT_SECONDS} seconds of CPU time is the likely cause"
+                in message,
+                "address space" in message,
+            ),
+            (True, False),
+        )
+
+    def test_names_the_cpu_cap_for_a_suite_killed_by_sigkill_before_it_reported(self):
+        """A suite killed mid-run prints no summary, and the kill is still the cause to name."""
+        script = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        message = self.refusal(("python3", "-c", script))
+        self.assertIn("CPU time is the likely cause", message)
+
+    def test_shows_why_a_suite_killed_by_sigkill_stopped(self):
+        """What the suite printed before the kill says how far it had got."""
+        _, err = self.refusal_and_stderr(self.killed_by(signal.SIGKILL))
+        self.assertIn("Ran 1 test", err)
+
     def test_shows_what_a_command_that_is_not_unittest_printed(self):
         """A narrow command that crashed at import says so only in its output."""
         _, err = self.refusal_and_stderr(("python3", "-c", "print('1 passed')"))
@@ -1658,6 +1704,20 @@ class MutateTests(StateDirTestCase):
             ),
             (True, True, False),
         )
+
+    def test_says_how_to_identify_or_remove_a_copy_that_names_no_file(self):
+        """The way out by `--restore` needs a path, which the user may not know."""
+        copy = self.leave_mutated()
+        (copy / COPY_META).unlink()
+        with self.assertRaises(Refusal) as raised:
+            mutate(self.other_file(), TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        message = str(raised.exception)
+        for named in (
+            f"`{COPY_ORIGINAL}` in that directory, where there is one, holds the bytes",
+            "Where no file still holds a mutation, delete that directory",
+        ):
+            with self.subTest(named=named):
+                self.assertIn(named, message)
 
     def test_runs_beside_directories_an_interrupted_save_or_delete_left(self):
         """Nothing removes those directories, so refusing on them would refuse every run."""
