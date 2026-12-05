@@ -15,9 +15,11 @@ a signal sent to the test runner would stop the suite. Every wait they make is b
 a tool that never exits fails its test rather than hanging the run.
 
 The stand-in commands below write to **stderr** in the shape unittest really produces —
-qualified case names, a docstring line, a traceback. unittest puts its whole result block
-on stderr and leaves stdout empty, so a fixture that prints to stdout exercises none of
-the parsing this module exists to do.
+the progress line, a rule of `=` before each failing case's header, qualified case names, a
+docstring line, a traceback, and a rule of `-` before the summary. unittest puts its whole
+result block on stderr and leaves stdout empty, so a fixture that prints to stdout
+exercises none of the parsing this module exists to do. The shape was read from
+`python -m unittest` on Python 3.12, 3.13 and 3.14, which print it alike.
 """
 
 import contextlib
@@ -45,12 +47,16 @@ from mutate import (
     CPU_LIMIT_SECONDS,
     DELETING_PREFIX,
     DISCARD_FLAG,
+    DRAIN_GRACE_SECONDS,
+    DROPPED_HEAD_NOTE,
+    EXIT_CAUGHT,
     EXIT_NOT_RESTORED,
     EXIT_REFUSED,
     LOCK_FILE_NAME,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     MUTATED_MTIME_OFFSET_NS,
+    OUTPUT_CAPTURE_BYTES,
     OUTPUT_TAIL_BYTES,
     OUTPUT_TAIL_LINES,
     RECURSION_FLAG,
@@ -58,10 +64,14 @@ from mutate import (
     STAGING_PREFIX,
     STATE_DIR_NAME,
     VERDICT_CAUGHT,
+    VERDICT_MISSED,
+    VERDICT_UNKNOWN,
     NotRestored,
+    OutputTail,
     Refusal,
     capped_limit,
     check_baseline,
+    child_has_exited,
     copy_dir,
     default_state_dir,
     discard_copy,
@@ -72,6 +82,7 @@ from mutate import (
     plan_mutation,
     print_stderr,
     put_back,
+    read_until_exit,
     refuse_unowned,
     reinstate_handlers,
     report,
@@ -81,6 +92,7 @@ from mutate import (
     restore_from_copy,
     run_tests,
     save_copy,
+    summary_counts,
 )
 
 # A source file small enough to assert whole, carrying the anchor twice so a test can
@@ -89,17 +101,25 @@ SOURCE = "if guard:\n    raise ValueError\nif guard:\n    pass\n"
 ANCHOR = "if guard:"
 REPLACEMENT = "if False:"
 
-# What unittest actually emits: the case name qualified by module and class, the
-# docstring beneath it, and a traceback. All on stderr.
+# The rules unittest prints: one of `=` above each failing case's header, one of `-`
+# beneath the header and above the summary.
+HEADER_RULE = "=" * 70 + "\n"
+SUMMARY_RULE = "-" * 70 + "\n"
+
+# What unittest actually emits: the progress line, the case name qualified by module and
+# class under a rule, the docstring beneath it, and a traceback. All on stderr.
 REAL_FAILURE = (
+    "F\n"
+    f"{HEADER_RULE}"
     "FAIL: test_thing_fails (test_demo.DemoTests.test_thing_fails)\n"
     "A scenario.\n"
-    "----------------------------------------------------------------------\n"
+    f"{SUMMARY_RULE}"
     "Traceback (most recent call last):\n"
     '  File "test_demo.py", line 5, in test_thing_fails\n'
     "    self.assertEqual(1, 2)\n"
     "AssertionError: 1 != 2\n"
     "\n"
+    f"{SUMMARY_RULE}"
     "Ran 1 test in 0.001s\n"
     "\n"
     "FAILED (failures=1)\n"
@@ -112,13 +132,17 @@ def emitting(text: str, code: int) -> tuple[str, ...]:
     return ("python3", "-c", f"import sys; sys.stderr.write({text!r}); sys.exit({code})")
 
 
-PASSES_OUTPUT = "Ran 1 test in 0.001s\n\nOK\n"
+PASSES_OUTPUT = f".\n{SUMMARY_RULE}Ran 1 test in 0.001s\n\nOK\n"
 PASSES = emitting(PASSES_OUTPUT, 0)
 FAILS = emitting(REAL_FAILURE, 1)
 FAILS_TWICE_OUTPUT = (
-    "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n"
-    "Ran 2 tests in 0.001s\n\nFAILED (failures=2)\n"
+    f"FE\n{HEADER_RULE}ERROR: test_b (m.C.test_b)\n{SUMMARY_RULE}Traceback\n\n"
+    f"{HEADER_RULE}FAIL: test_a (m.C.test_a)\n{SUMMARY_RULE}Traceback\n\n"
+    f"{SUMMARY_RULE}Ran 2 tests in 0.001s\n\nFAILED (failures=1, errors=1)\n"
 )
+
+# What the unmutated run of `PASSES` reports: one test run, none skipped.
+ONE_TEST_RAN = (1, 0)
 
 
 def reacting(path: Path, mutated_output: str, mutated_code: int) -> tuple[str, ...]:
@@ -167,35 +191,61 @@ def counting(log: Path, command: tuple[str, ...]) -> tuple[str, ...]:
 # at the start of the output.
 UNIMPORTABLE_OUTPUT = (
     "E\n"
-    "======================================================================\n"
+    f"{HEADER_RULE}"
     "ERROR: test_demo (unittest.loader._FailedTest.test_demo)\n"
+    f"{SUMMARY_RULE}"
     "ImportError: Failed to import test module: test_demo\n"
+    "\n"
+    f"{SUMMARY_RULE}"
     "Ran 1 test in 0.001s\n"
+    "\n"
+    "FAILED (errors=1)\n"
 )
 UNIMPORTABLE = emitting(UNIMPORTABLE_OUTPUT, 1)
 
 # A suite that fails *because a test raised ImportError* — caught, not uncollectable.
 IMPORT_ERROR_OUTPUT = (
+    "E\n"
+    f"{HEADER_RULE}"
     "ERROR: test_optional (m.C.test_optional)\n"
+    f"{SUMMARY_RULE}"
     "ImportError: no such optional dependency\n"
+    "\n"
+    f"{SUMMARY_RULE}"
     "Ran 1 test in 0.001s\n"
+    "\n"
+    "FAILED (errors=1)\n"
 )
 RAISES_IMPORT_ERROR = emitting(IMPORT_ERROR_OUTPUT, 1)
 
 # A real catch whose assertion message quotes unittest's import-failure wording, as an
 # `assertIn` on that wording does when it fails. Caught, not uncollectable.
 QUOTES_IMPORT_FAILURE_OUTPUT = (
+    "F\n"
+    f"{HEADER_RULE}"
     "FAIL: test_reports_it (m.C.test_reports_it)\n"
+    f"{SUMMARY_RULE}"
     "AssertionError: 'Failed to import test module' not found in ''\n"
+    "\n"
+    f"{SUMMARY_RULE}"
     "Ran 1 test in 0.001s\n"
+    "\n"
+    "FAILED (failures=1)\n"
 )
 
 # A real catch whose assertion message quotes unittest's ERROR line for a module it could
 # not load, mid-line as a failure message puts it. Caught, not uncollectable.
 QUOTES_COLLECTION_LINE_OUTPUT = (
+    "F\n"
+    f"{HEADER_RULE}"
     "FAIL: test_reports_it (m.C.test_reports_it)\n"
+    f"{SUMMARY_RULE}"
     "AssertionError: 'ERROR: test_demo (unittest.loader._FailedTest.test_demo)' not found\n"
+    "\n"
+    f"{SUMMARY_RULE}"
     "Ran 1 test in 0.001s\n"
+    "\n"
+    "FAILED (failures=1)\n"
 )
 
 # The mutation most tests make, and the file it leaves while the mutated run is going.
@@ -483,9 +533,9 @@ class FindOccurrencesTests(unittest.TestCase):
         """The caller indexes into this list, so the positions must be the real ones."""
         self.assertEqual(find_occurrences("abcabc", "abc"), [0, 3])
 
-    def test_does_not_count_overlaps(self):
-        """`count()` skips overlaps, and a disagreement would misnumber the occurrences."""
-        self.assertEqual(find_occurrences("aaaa", "aa"), [0, 2])
+    def test_counts_overlapping_matches(self):
+        """An anchor that overlaps itself names more than one place, and each must be counted."""
+        self.assertEqual(find_occurrences("aaaa", "aa"), [0, 1, 2])
 
     def test_returns_nothing_when_absent(self):
         """The empty list is what the caller turns into its mistyped-anchor error."""
@@ -540,6 +590,25 @@ class PlanMutationTests(SourceFileTestCase):
         self.assertIn("appears 2 times", str(raised.exception))
         self.assertIn("surrounding lines", str(raised.exception))
         self.assertEqual(self.source(), SOURCE)
+
+    def test_rejects_an_anchor_that_overlaps_itself(self):
+        """Two overlapping matches are two places, so mutating the first is a guess."""
+        self.path.write_bytes(b"grid = [[0], [0], [0]]\n")
+        with self.assertRaises(Refusal) as raised:
+            plan_mutation(self.path, "[0], [0]", "[1], [1]")
+        self.assertIn("appears 2 times", str(raised.exception))
+
+    def test_refuses_a_replacement_that_is_not_utf8(self):
+        """A byte that is not UTF-8 arrives as a lone surrogate, which no UTF-8 file can hold."""
+        with self.assertRaises(Refusal) as raised:
+            plan_mutation(self.path, TARGET, "pass  # \udcff")
+        self.assertIn("--with is not valid UTF-8", str(raised.exception))
+
+    def test_refuses_an_anchor_that_is_not_utf8(self):
+        """The anchor is refused for what it is, not as text the file happens not to hold."""
+        with self.assertRaises(Refusal) as raised:
+            plan_mutation(self.path, "raise \udcff", TARGET_REPLACEMENT)
+        self.assertIn("--anchor is not valid UTF-8", str(raised.exception))
 
     def test_rejects_an_anchor_that_is_absent(self):
         """A mistyped anchor would otherwise run the suite unmutated and report CAUGHT."""
@@ -608,8 +677,46 @@ class CheckBaselineTests(unittest.TestCase):
         return self.refusal_and_stderr(command, **kwargs)[0]
 
     def test_accepts_a_passing_unittest_run(self):
-        """The ordinary case: a suite that passes is the one a mutation can be judged against."""
-        self.assertIsNone(check_baseline(PASSES))
+        """The ordinary case: a passing suite is accepted, and its counts returned to compare."""
+        self.assertEqual(check_baseline(PASSES), ONE_TEST_RAN)
+
+    def test_returns_how_many_tests_ran_and_were_skipped(self):
+        """The mutated run is compared with these, so they must be the summary's own."""
+        output = f"..s\n{SUMMARY_RULE}Ran 3 tests in 0.001s\n\nOK (skipped=1)\n"
+        self.assertEqual(check_baseline(emitting(output, 0)), (3, 1))
+
+    def test_refuses_a_run_whose_every_test_was_skipped(self):
+        """Skipped tests pass whatever the source holds, so every mutation would be MISSED."""
+        output = f"ss\n{SUMMARY_RULE}Ran 2 tests in 0.000s\n\nOK (skipped=2)\n"
+        self.assertIn("was skipped", self.refusal(emitting(output, 0)))
+
+    def test_reads_the_summary_from_stderr_alone(self):
+        """A test that prints a `Ran 0 tests` line to stdout has not replaced unittest's own."""
+        script = (
+            "import sys\n"
+            "print('Ran 0 tests in 0.000s')\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r})\n"
+        )
+        self.assertEqual(check_baseline(("python3", "-c", script)), ONE_TEST_RAN)
+
+    def test_refuses_a_summary_line_on_stdout_alone(self):
+        """unittest writes its summary to stderr, so one on stdout alone is not unittest's."""
+        script = f"import sys; sys.stdout.write({PASSES_OUTPUT!r})"
+        self.assertIn(
+            "printed no `Ran N tests` line on stderr", self.refusal(("python3", "-c", script))
+        )
+
+    def test_reads_the_last_summary_line(self):
+        """A test that writes a `Ran 0 tests` line to stderr does so before unittest's own."""
+        output = "Ran 0 tests in 0.000s\n" + PASSES_OUTPUT
+        self.assertEqual(check_baseline(emitting(output, 0)), ONE_TEST_RAN)
+
+    def test_names_the_cpu_cap_for_a_suite_a_wrapper_reports_as_killed(self):
+        """`uv run` and `sh -c` turn a child's SIGKILL into exit 137, which is the same kill."""
+        message = self.refusal(("sh", "-c", "sh -c 'kill -9 $$'; exit $?"))
+        self.assertEqual(
+            ("exited 137" in message, "CPU time is the likely cause" in message), (True, True)
+        )
 
     def test_refuses_a_suite_that_already_fails(self):
         """A suite failing before the mutation reports CAUGHT for a check no test covers."""
@@ -739,40 +846,169 @@ class CheckBaselineTests(unittest.TestCase):
 class RunTestsTests(unittest.TestCase):
     """Unit tests for ``run_tests()``."""
 
+    def holding_the_pipes(self, pid_file: Path, then: str) -> tuple[str, ...]:
+        """A command that leaves a process in a session of its own holding both pipes.
+
+        The process sleeps for `SLEEP_SECONDS` and its PID goes to `pid_file`; killing the
+        command's process group does not reach it. `then` is what the command itself does
+        next, as Python source.
+        """
+        script = (
+            "import subprocess, sys, time\n"
+            f"holder = subprocess.Popen(['sleep', '{SLEEP_SECONDS}'], start_new_session=True)\n"
+            f"open({str(pid_file)!r}, 'w').write(str(holder.pid))\n"
+            f"{then}\n"
+        )
+        return ("python3", "-c", script)
+
+    def kill_recorded(self, pid_file: Path) -> None:
+        """Kill the process whose PID `pid_file` holds, where the command got that far."""
+        if pid_file.exists():
+            kill_quietly(int(pid_file.read_text(encoding="utf-8")))
+
     def test_returns_the_exit_code(self):
         """The verdict turns on this code, so a swallowed failure reads as a pass."""
-        code, _ = run_tests(PASSES)
+        code, _, _ = run_tests(PASSES)
         self.assertEqual(code, 0)
 
     def test_captures_stderr_where_unittest_writes_its_results(self):
         """unittest leaves stdout empty; reading it alone reports every run as catching none."""
-        _, output = run_tests(FAILS)
-        self.assertIn(QUALIFIED_NAME, output)
+        _, _, stderr = run_tests(FAILS)
+        self.assertIn(QUALIFIED_NAME, stderr)
 
     def test_captures_stdout_as_well(self):
-        """A runner that reports on stdout must not be invisible to the parsing."""
-        _, output = run_tests(("python3", "-c", "print('on stdout')"))
-        self.assertIn("on stdout", output)
+        """A runner that reports on stdout must still have its output shown."""
+        _, stdout, _ = run_tests(("python3", "-c", "print('on stdout')"))
+        self.assertIn("on stdout", stdout)
+
+    def test_keeps_the_two_streams_apart(self):
+        """The verdict reads stderr alone, so what a test prints to stdout must not join it."""
+        script = "import sys; print('on stdout'); sys.stderr.write('on stderr\\n')"
+        _, stdout, stderr = run_tests(("python3", "-c", script))
+        self.assertEqual((stdout, stderr), ("on stdout\n", "on stderr\n"))
+
+    def test_holds_no_more_of_the_output_than_the_cap(self):
+        """A mutated loop can print without end, and holding it all ends in an OOM kill."""
+        script = (
+            "import sys\n"
+            "line = b'x' * 65535 + b'\\n'\n"
+            "for _ in range(1024):\n"
+            "    sys.stdout.buffer.write(line)\n"
+            "sys.stdout.flush()\n"
+            f"sys.stderr.write({REAL_FAILURE!r})\n"
+            "sys.exit(1)\n"
+        )
+        code, stdout, stderr = run_tests(("python3", "-c", script))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            result = report(code, stdout, stderr, ONE_TEST_RAN)
+        self.assertEqual(
+            (
+                result,
+                out.getvalue().split()[:1],
+                len(stdout.encode("utf-8")) <= OUTPUT_CAPTURE_BYTES,
+            ),
+            (EXIT_CAUGHT, [VERDICT_CAUGHT], True),
+        )
+
+    def test_keeps_the_end_of_output_past_the_cap(self):
+        """The end is where the summary and the crash are, so the head is what goes."""
+        script = (
+            "import sys\n"
+            "sys.stdout.write('the-first-line\\n')\n"
+            "line = 'x' * 65535 + '\\n'\n"
+            f"for _ in range({OUTPUT_CAPTURE_BYTES // 65536 + 2}):\n"
+            "    sys.stdout.write(line)\n"
+            "sys.stdout.write('the-last-line\\n')\n"
+        )
+        _, stdout, _ = run_tests(("python3", "-c", script))
+        self.assertEqual(
+            ("the-first-line" in stdout, stdout.endswith("the-last-line\n")), (False, True)
+        )
+
+    def test_says_when_the_start_of_the_output_was_dropped(self):
+        """A reader shown a tail must be told it is one, or the missing head reads as absent."""
+        script = (
+            "import sys\n"
+            "line = 'x' * 65535 + '\\n'\n"
+            f"for _ in range({OUTPUT_CAPTURE_BYTES // 65536 + 2}):\n"
+            "    sys.stdout.write(line)\n"
+        )
+        _, stdout, _ = run_tests(("python3", "-c", script))
+        self.assertTrue(stdout.startswith(DROPPED_HEAD_NOTE), stdout[:200])
+
+    def test_does_not_say_so_where_nothing_was_dropped(self):
+        """The fixture passes: output under the cap comes back whole, with no note."""
+        _, stdout, _ = run_tests(("python3", "-c", "print('on stdout')"))
+        self.assertNotIn(DROPPED_HEAD_NOTE, stdout)
+
+    def test_starts_the_kept_output_at_a_whole_line(self):
+        """A line cut in two could start with text the verdict would read as unittest's own."""
+        script = (
+            "import sys\n"
+            "line = 'y' * 1000 + 'end-of-a-line\\n'\n"
+            f"for _ in range({OUTPUT_CAPTURE_BYTES // 1000 + 100}):\n"
+            "    sys.stdout.write(line)\n"
+        )
+        _, stdout, _ = run_tests(("python3", "-c", script))
+        self.assertTrue(stdout.removeprefix(DROPPED_HEAD_NOTE).startswith("y" * 1000))
+
+    def test_gives_the_suite_no_stdin(self):
+        """A mutated path that reaches `input()` must read end-of-file, not wait out the timeout.
+
+        Run in a driver whose own stdin holds text, so a child that inherited it would
+        read that text.
+        """
+        child = ("python3", "-c", "import sys; print(repr(sys.stdin.read(6)))")
+        driver = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(SKILL_DIR)!r})\n"
+            "import mutate\n"
+            f"print(mutate.run_tests({child!r}, timeout=10)[1])\n"
+        )
+        driven = subprocess.run(
+            (sys.executable, "-c", driver),
+            capture_output=True,
+            check=False,
+            input="marker",
+            preexec_fn=default_signals,
+            text=True,
+            timeout=WAIT_SECONDS,
+        )
+        self.assertEqual(driven.stdout.strip(), "''", driven.stderr)
 
     def test_stops_a_suite_that_will_not_finish(self):
         """Disabling a loop guard is a normal mutation, and the suite then never returns."""
-        code, output = run_tests(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
+        code, _, stderr = run_tests(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
         self.assertIsNone(code)
-        self.assertIn("timed out", output)
+        self.assertIn("timed out", stderr)
+
+    def test_stops_a_suite_that_prints_without_end(self):
+        """A loop that prints for ever keeps the pipe busy, and the deadline must still fall."""
+        script = "import sys\nwhile True:\n    sys.stdout.write('x' * 4096 + '\\n')\n"
+        started = time.monotonic()
+        code, stdout, _ = run_tests(("python3", "-c", script), timeout=1)
+        self.assertEqual(
+            (
+                code,
+                len(stdout.encode("utf-8")) <= OUTPUT_CAPTURE_BYTES,
+                time.monotonic() - started < WAIT_SECONDS,
+            ),
+            (None, True, True),
+        )
 
     def test_keeps_what_the_suite_printed_before_the_timeout(self):
         """The output of a hung suite names the test that hung; it must not be thrown away."""
         script = "import time; print('marker-before-the-hang', flush=True); time.sleep(30)"
-        code, output = run_tests(("python3", "-c", script), timeout=1)
-        self.assertEqual((code, "marker-before-the-hang" in output), (None, True))
+        code, stdout, _ = run_tests(("python3", "-c", script), timeout=1)
+        self.assertEqual((code, "marker-before-the-hang" in stdout), (None, True))
 
     def test_shows_what_a_timed_out_suite_printed(self):
         """The tail after a timeout holds the suite's own output, not only the tool's line."""
         script = "import time; print('marker-before-the-hang', flush=True); time.sleep(30)"
-        code, output = run_tests(("python3", "-c", script), timeout=1)
+        code, stdout, stderr = run_tests(("python3", "-c", script), timeout=1)
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            report(code, output)
+            report(code, stdout, stderr, ONE_TEST_RAN)
         self.assertIn("marker-before-the-hang", err.getvalue())
 
     def test_replaces_output_that_is_not_utf8(self):
@@ -780,8 +1016,8 @@ class RunTestsTests(unittest.TestCase):
         script = (
             "import sys; sys.stderr.buffer.write(b'\\xff\\n' + " f"{PASSES_OUTPUT.encode()!r})"
         )
-        code, output = run_tests(("python3", "-c", script))
-        self.assertEqual((code, "\ufffd" in output), (0, True))
+        code, _, stderr = run_tests(("python3", "-c", script))
+        self.assertEqual((code, "\ufffd" in stderr), (0, True))
 
     def test_stops_the_whole_process_group_on_a_timeout(self):
         """`uv run` spawns the interpreter rather than exec'ing it, so killing only the
@@ -796,32 +1032,87 @@ class RunTestsTests(unittest.TestCase):
             stopped(grandchild), f"the suite's child {grandchild} outlived the timeout"
         )
 
+    def test_returns_when_the_suite_exits_though_a_process_it_left_holds_the_pipes(self):
+        """End-of-file never comes while a leftover process holds a pipe, and the suite is done."""
+        script = f'sleep {SLEEP_SECONDS} & exec "$@"'
+        started = time.monotonic()
+        code, _, stderr = run_tests(("sh", "-c", script, "sh", *PASSES))
+        self.assertEqual(
+            (code, "Ran 1 test" in stderr, time.monotonic() - started < WAIT_SECONDS),
+            (0, True, True),
+        )
+
+    def test_stops_what_a_finished_suite_left_in_its_group(self):
+        """A process the suite left behind would go on running the mutated code."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "leftover.pid"
+            script = f"sleep {SLEEP_SECONDS} & echo $! > '{pid_file}'; exec \"$@\""
+            run_tests(("sh", "-c", script, "sh", *PASSES))
+            leftover = int(pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, leftover)
+        self.assertTrue(stopped(leftover), f"the suite's leftover {leftover} outlived it")
+
+    def test_reports_a_finished_suite_though_another_session_holds_its_pipes(self):
+        """A pipe held from outside the group must not make a finished suite look timed out."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "holder.pid"
+            self.addCleanup(self.kill_recorded, pid_file)
+            command = self.holding_the_pipes(pid_file, f"sys.stderr.write({PASSES_OUTPUT!r})")
+            started = time.monotonic()
+            code, _, stderr = run_tests(command, timeout=WAIT_SECONDS)
+            elapsed = time.monotonic() - started
+            self.kill_recorded(pid_file)
+        self.assertEqual(
+            (code, "Ran 1 test" in stderr, elapsed < DRAIN_GRACE_SECONDS + 5), (0, True, True)
+        )
+
+    def test_a_pipe_held_from_another_session_cannot_hold_a_timed_out_run(self):
+        """Waiting for end-of-file after the kill would keep the file mutated as long as the
+        holder lives; the run ends at the timeout plus the drain grace."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "holder.pid"
+            self.addCleanup(self.kill_recorded, pid_file)
+            command = self.holding_the_pipes(pid_file, f"time.sleep({SLEEP_SECONDS})")
+            started = time.monotonic()
+            code, _, _ = run_tests(command, timeout=1)
+            elapsed = time.monotonic() - started
+            self.kill_recorded(pid_file)
+        self.assertEqual((code, elapsed < 1 + DRAIN_GRACE_SECONDS + 5), (None, True))
+
+    def test_runs_where_the_exit_cannot_be_seen_without_reaping(self):
+        """Python 3.12 on macOS has no `os.waitid`, and the run must still give its result."""
+        with unittest.mock.patch.object(mutate_module.os, "waitid", None):
+            code, _, stderr = run_tests(PASSES)
+        self.assertEqual((code, "Ran 1 test" in stderr), (0, True))
+
     def test_stops_the_suite_when_interrupted(self):
         """An interrupt while the suite runs must not leave it running in its own session."""
         started = []
         with (
-            unittest.mock.patch.object(
-                subprocess.Popen, "communicate", side_effect=KeyboardInterrupt
-            ),
+            unittest.mock.patch("mutate.child_has_exited", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt),
         ):
             run_tests(("sleep", str(SLEEP_SECONDS)), started=started.append)
-        self.addCleanup(started[0].stderr.close)
-        self.addCleanup(started[0].stdout.close)
         self.addCleanup(started[0].kill)
         self.assertEqual(started[0].wait(timeout=WAIT_SECONDS), -signal.SIGKILL)
+
+    def test_closes_its_ends_of_the_pipes(self):
+        """Two descriptors leaked per run would run a scripted sequence out of them."""
+        started = []
+        run_tests(PASSES, started=started.append)
+        self.assertEqual((started[0].stdout.closed, started[0].stderr.closed), (True, True))
 
     def test_turns_colour_off_in_the_child(self):
         """Colour codes on the `FAIL:` line would make the parser miss a real catch."""
         with unittest.mock.patch.dict(os.environ, {"FORCE_COLOR": "1"}):
-            _, output = run_tests(
+            _, stdout, _ = run_tests(
                 (
                     "python3",
                     "-c",
                     "import os; print(os.environ.get('PYTHON_COLORS'), os.environ.get('NO_COLOR'))",
                 )
             )
-        self.assertIn("0 1", output)
+        self.assertIn("0 1", stdout)
 
     def test_marks_the_child_with_the_command_it_is_running(self):
         """The guard compares against this value, so it must be the command itself."""
@@ -830,8 +1121,8 @@ class RunTestsTests(unittest.TestCase):
             "-c",
             f"import os; print(os.environ.get({RECURSION_FLAG!r}))",
         )
-        _, output = run_tests(command)
-        self.assertIn(json.dumps(list(command)), output)
+        _, stdout, _ = run_tests(command)
+        self.assertIn(json.dumps(list(command)), stdout)
 
     def test_caps_the_memory_the_suite_may_take(self):
         """Unbounded, a runaway mutation ends in an OOM kill — the one signal restore misses.
@@ -840,28 +1131,126 @@ class RunTestsTests(unittest.TestCase):
         by exhausting memory would, with the cap mutated away, do exactly the damage the
         cap prevents.
         """
-        _, output = run_tests(
+        _, stdout, _ = run_tests(
             (
                 "python3",
                 "-c",
                 "import resource; print(resource.getrlimit(resource.RLIMIT_AS)[0])",
             )
         )
-        self.assertIn(str(MEMORY_LIMIT_BYTES), output)
+        self.assertIn(str(MEMORY_LIMIT_BYTES), stdout)
 
     def test_caps_the_cpu_time_the_suite_may_take(self):
         """A suite orphaned by a kill the tool cannot catch has no timeout over it.
 
         The child reports its own limit rather than spinning until the cap stops it.
         """
-        _, output = run_tests(
+        _, stdout, _ = run_tests(
             (
                 "python3",
                 "-c",
                 "import resource; print(resource.getrlimit(resource.RLIMIT_CPU))",
             )
         )
-        self.assertIn(f"({CPU_LIMIT_SECONDS}, {CPU_LIMIT_SECONDS})", output)
+        self.assertIn(f"({CPU_LIMIT_SECONDS}, {CPU_LIMIT_SECONDS})", stdout)
+
+
+class ReadUntilExitTests(unittest.TestCase):
+    """Unit tests for ``read_until_exit()``: the cases `run_tests` cannot time exactly."""
+
+    def test_reports_the_exit_of_a_suite_that_finished_as_the_deadline_fell(self):
+        """A suite that has exited has a result, even where the deadline has also passed."""
+        process = subprocess.Popen(
+            PASSES, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait, WAIT_SECONDS)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not child_has_exited(process):
+            if time.monotonic() >= deadline:
+                self.fail("the stand-in suite never exited")
+            time.sleep(0.01)
+        timed_out, _, stderr = read_until_exit(process, 0)
+        self.assertEqual((timed_out, "Ran 1 test" in stderr), (False, True))
+
+
+class OutputTailTests(unittest.TestCase):
+    """Unit tests for ``OutputTail``: the end of a stream, within a limit."""
+
+    def test_returns_everything_under_the_limit(self):
+        """The fixture passes: output within the limit comes back whole and unmarked."""
+        tail = OutputTail(100)
+        tail.add(b"one\n")
+        tail.add(b"two\n")
+        self.assertEqual(tail.text(), "one\ntwo\n")
+
+    def test_holds_no_more_than_the_limit_and_one_chunk(self):
+        """What is held while reading is the bound that matters; trimming at the end is not."""
+        tail = OutputTail(100)
+        for _ in range(50):
+            tail.add(b"x" * 30)
+        self.assertEqual(
+            (tail.size <= 130, sum(map(len, tail.chunks)) == tail.size), (True, True)
+        )
+
+    def test_returns_no_more_than_the_limit_once_the_start_is_dropped(self):
+        """The note counts toward the limit, so a caller can rely on the limit alone."""
+        tail = OutputTail(200)
+        for _ in range(50):
+            tail.add(b"x" * 29 + b"\n")
+        self.assertLessEqual(len(tail.text().encode("utf-8")), 200)
+
+    def test_trims_one_chunk_larger_than_the_limit(self):
+        """A single read can exceed a small limit, and nothing was dropped before it."""
+        tail = OutputTail(200)
+        tail.add(b"first line\n" + b"x" * 300 + b"\nlast line\n")
+        self.assertEqual(
+            (tail.text().startswith(DROPPED_HEAD_NOTE), tail.text().endswith("\nlast line\n")),
+            (True, True),
+        )
+
+    def test_keeps_a_cut_line_where_the_kept_bytes_hold_no_other(self):
+        """One enormous line has no whole line to start at, and its end is still worth more
+        than nothing."""
+        tail = OutputTail(200)
+        tail.add(b"x" * 500 + b"the-end")
+        self.assertTrue(tail.text().endswith("the-end"))
+
+
+class SummaryCountsTests(unittest.TestCase):
+    """Unit tests for ``summary_counts()``."""
+
+    def test_returns_none_where_there_is_no_summary(self):
+        """No `Ran N tests` line means no unittest run finished, which the callers act on."""
+        self.assertIsNone(summary_counts("1 passed\n"))
+
+    def test_counts_no_skips_where_the_result_line_names_none(self):
+        """A bare `OK` skipped nothing."""
+        self.assertEqual(summary_counts(PASSES_OUTPUT), (1, 0))
+
+    def test_reads_the_skips_among_other_counts(self):
+        """The result line lists every count that is not zero, in an order unittest fixes."""
+        output = (
+            "Ran 5 tests in 0.001s\n\nFAILED (failures=1, skipped=2, expected failures=1)\n"
+        )
+        self.assertEqual(summary_counts(output), (5, 2))
+
+    def test_reads_the_skips_of_a_run_of_no_tests(self):
+        """A skip raised for a whole class runs no test, and unittest says so differently."""
+        output = "Ran 0 tests in 0.000s\n\nNO TESTS RAN (skipped=1)\n"
+        self.assertEqual(summary_counts(output), (0, 1))
+
+    def test_reads_the_last_summary(self):
+        """A test can write a summary of its own to stderr; unittest's comes after it."""
+        output = "Ran 7 tests in 0.001s\n\nOK\n" + PASSES_OUTPUT
+        self.assertEqual(summary_counts(output), (1, 0))
+
+    def test_reads_the_skips_from_after_the_last_summary(self):
+        """A result line a test wrote earlier says nothing of what unittest skipped."""
+        output = "OK (skipped=5)\n" + PASSES_OUTPUT
+        self.assertEqual(summary_counts(output), (1, 0))
 
 
 class CappedLimitTests(unittest.TestCase):
@@ -957,18 +1346,28 @@ class ResolveCommandTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     """Unit tests for ``report()``: the verdict a maintainer copies into a pull request."""
 
-    def verdict(self, code: int | None, output: str) -> tuple[int, str]:
-        """Return report()'s exit code with what it printed."""
+    def verdict(
+        self,
+        code: int | None,
+        output: str,
+        *,
+        baseline: tuple[int, int] = ONE_TEST_RAN,
+        stdout: str = "",
+    ) -> tuple[int, str]:
+        """Return report()'s exit code with what it printed.
+
+        `output` is the suite's stderr, where unittest writes; `stdout` is its stdout.
+        """
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            result = report(code, output)
+            result = report(code, stdout, output, baseline)
         return result, out.getvalue()
 
-    def streams(self, code: int | None, output: str) -> tuple[str, str]:
-        """Return what report() printed to stdout and to stderr."""
+    def streams(self, code: int | None, output: str, *, stdout: str = "") -> tuple[str, str]:
+        """Return what report() printed to stdout and to stderr, given the suite's stderr."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            report(code, output)
+            report(code, stdout, output, ONE_TEST_RAN)
         return out.getvalue(), err.getvalue()
 
     def test_shows_the_end_of_the_output_for_unknown(self):
@@ -1008,7 +1407,7 @@ class ReportTests(unittest.TestCase):
         """With stderr closed at startup the tail is dropped, never sent to stdout."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out), unittest.mock.patch("sys.stderr", None):
-            report(None, "the tail")
+            report(None, "", "the tail", ONE_TEST_RAN)
         self.assertEqual(len(out.getvalue().splitlines()), 1)
 
     def test_says_so_where_the_output_is_empty(self):
@@ -1067,9 +1466,100 @@ class ReportTests(unittest.TestCase):
 
     def test_calls_a_passing_suite_missed(self):
         """Nothing failed without the check, so nothing was testing it."""
-        result, printed = self.verdict(0, "Ran 1 test in 0.001s\n\nOK\n")
+        result, printed = self.verdict(0, PASSES_OUTPUT)
         self.assertEqual(result, 1)
         self.assertIn("MISSED", printed)
+
+    def test_shows_the_suites_stdout_as_well_as_its_stderr(self):
+        """A runner that reports on stdout says why it stopped there, so both are shown."""
+        _, err = self.streams(3, "on stderr\n", stdout="on stdout\n")
+        self.assertEqual(("on stdout" in err, "on stderr" in err), (True, True))
+
+    def test_does_not_read_a_summary_line_from_stdout(self):
+        """A test that prints a `Ran N tests` line proves nothing about what unittest ran."""
+        result, printed = self.verdict(0, "", stdout=PASSES_OUTPUT)
+        self.assertEqual((result, VERDICT_UNKNOWN in printed), (1, True))
+
+    def test_does_not_read_a_failing_test_from_stdout(self):
+        """A failure block a test printed is not unittest's, so it names no failing test."""
+        result, printed = self.verdict(
+            1, f"{SUMMARY_RULE}Ran 1 test in 0.001s\n\nKilled\n", stdout=REAL_FAILURE
+        )
+        self.assertEqual((result, VERDICT_UNKNOWN in printed), (1, True))
+
+    def test_does_not_count_a_log_line_as_a_failing_test(self):
+        """A logger formatted `LEVEL: message` starts lines `ERROR: `, under no rule of `=`."""
+        output = f"ERROR: could not reach the cache\n{REAL_FAILURE}"
+        _, printed = self.verdict(1, output)
+        self.assertEqual(
+            ("1 failing test(s)" in printed, "could not reach the cache" in printed),
+            (True, False),
+        )
+
+    def test_will_not_call_a_run_caught_on_a_log_line_alone(self):
+        """With no failing test named under a rule, a failed run was a crash, not a catch."""
+        output = (
+            "ERROR: could not reach the cache\n"
+            f"{SUMMARY_RULE}Ran 1 test in 0.001s\n\nKilled\n"
+        )
+        result, printed = self.verdict(1, output)
+        self.assertEqual((result, VERDICT_UNKNOWN in printed), (1, True))
+
+    def test_counts_an_unexpected_success_as_a_failing_test(self):
+        """A test marked `expectedFailure` that passes under the mutation has detected it."""
+        output = (
+            "u\n"
+            f"{HEADER_RULE}"
+            "UNEXPECTED SUCCESS: test_known_bug (m.C.test_known_bug)\n"
+            f"{SUMMARY_RULE}"
+            "Ran 1 test in 0.001s\n"
+            "\n"
+            "FAILED (unexpected successes=1)\n"
+        )
+        result, printed = self.verdict(1, output)
+        self.assertEqual(
+            (result, "test_known_bug (m.C.test_known_bug)" in printed), (EXIT_CAUGHT, True)
+        )
+
+    def test_calls_a_pass_that_ran_fewer_tests_unknown(self):
+        """Tests the mutation stopped from running cannot have failed, so a pass proves nothing."""
+        result, printed = self.verdict(0, PASSES_OUTPUT, baseline=(2, 0))
+        self.assertEqual(
+            (result, VERDICT_UNKNOWN in printed, "the counts differ" in printed),
+            (1, True, True),
+        )
+
+    def test_calls_a_pass_that_skipped_more_tests_unknown(self):
+        """A mutation that makes the covering test skip itself has not been tested by it."""
+        output = f"s.\n{SUMMARY_RULE}Ran 2 tests in 0.001s\n\nOK (skipped=1)\n"
+        result, printed = self.verdict(0, output, baseline=(2, 0))
+        self.assertEqual(
+            (result, VERDICT_UNKNOWN in printed, "the counts differ" in printed),
+            (1, True, True),
+        )
+
+    def test_calls_a_pass_with_the_baselines_skips_missed(self):
+        """The fixture passes: the same tests skipped in both runs leave the verdict alone."""
+        output = f"s.\n{SUMMARY_RULE}Ran 2 tests in 0.001s\n\nOK (skipped=1)\n"
+        result, printed = self.verdict(0, output, baseline=(2, 1))
+        self.assertEqual((result, VERDICT_MISSED in printed), (1, True))
+
+    def test_states_the_counts_of_both_runs_where_they_differ(self):
+        """The reader acts on which tests went missing, so both runs' counts are stated."""
+        _, printed = self.verdict(0, PASSES_OUTPUT, baseline=(3, 0))
+        self.assertEqual(
+            ("ran 1 and skipped 0" in printed, "ran 3 and skipped 0" in printed), (True, True)
+        )
+
+    def test_shows_the_end_of_the_output_where_the_counts_differ(self):
+        """Which tests were skipped, and why, is in the output and nowhere else."""
+        _, err = self.streams(0, f"s\n{SUMMARY_RULE}Ran 1 test in 0.001s\n\nOK (skipped=1)\n")
+        self.assertIn("OK (skipped=1)", err)
+
+    def test_says_that_exit_137_is_a_kill(self):
+        """`uv run` and `sh -c` report a child's SIGKILL as exit 137, which reads as a crash."""
+        out, _ = self.streams(137, "")
+        self.assertEqual(("exited 137" in out, "SIGKILL" in out), (True, True))
 
     def test_calls_a_failing_suite_caught(self):
         """The exit code is what a scripted sequence of mutations keys on."""
@@ -1084,10 +1574,7 @@ class ReportTests(unittest.TestCase):
 
     def test_names_every_failing_test(self):
         """One name would hide the rest, and a count disagreeing with the list is worse."""
-        _, printed = self.verdict(
-            1,
-            "FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\nRan 2 tests in 0.001s\n",
-        )
+        _, printed = self.verdict(1, FAILS_TWICE_OUTPUT)
         self.assertIn("2 failing test(s)", printed)
         self.assertIn("test_a (m.C.test_a)", printed)
         self.assertIn("test_b (m.C.test_b)", printed)
@@ -1133,6 +1620,15 @@ class ReportTests(unittest.TestCase):
         result, printed = self.verdict(1, QUOTES_COLLECTION_LINE_OUTPUT)
         self.assertEqual(result, 0)
         self.assertIn("CAUGHT", printed)
+
+    def test_calls_a_catch_quoting_the_collection_line_at_a_line_start_caught(self):
+        """A multi-line assertion message can start a line with that text, under no rule."""
+        output = QUOTES_COLLECTION_LINE_OUTPUT.replace(
+            "AssertionError: 'ERROR: test_demo",
+            "AssertionError: lines differ:\nERROR: test_demo",
+        )
+        result, printed = self.verdict(1, output)
+        self.assertEqual((result, VERDICT_CAUGHT in printed), (EXIT_CAUGHT, True))
 
     def test_does_not_call_a_test_raising_importerror_invalid(self):
         """Matching the bare exception would invert the exit code on a genuine catch."""
@@ -1523,7 +2019,7 @@ class MutateTests(StateDirTestCase):
         with (
             unittest.mock.patch(
                 "mutate.run_tests",
-                side_effect=[(0, "Ran 1 test in 0.001s\n\nOK\n"), RuntimeError()],
+                side_effect=[(0, "", PASSES_OUTPUT), RuntimeError()],
             ),
             self.assertRaises(RuntimeError),
             contextlib.redirect_stdout(io.StringIO()),

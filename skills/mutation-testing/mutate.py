@@ -40,19 +40,23 @@ command must be a `python -m unittest` run: the verdicts read its output alone.
 """
 
 import argparse
+import collections
 import contextlib
 import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import resource
+import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -118,6 +122,36 @@ MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 # catch, which would otherwise spin in the mutation's endless loop with nothing over it.
 CPU_LIMIT_SECONDS = int(2 * DEFAULT_TIMEOUT_SECONDS)
 
+# How long the tool goes on reading the test command's pipes once the command has exited
+# or been stopped. What the command wrote is already in the pipes by then; the wait is for
+# end-of-file, which never comes while a process in another session holds a pipe open.
+DRAIN_GRACE_SECONDS = 2.0
+
+# How often the tool looks for the test command's exit while its pipes are quiet.
+EXIT_POLL_SECONDS = 0.02
+
+# The most the tool asks a pipe for in one read.
+READ_CHUNK_BYTES = 65536
+
+# The most the tool holds of each of the test command's two streams: the end of it, where
+# unittest's summary and any crash are. A mutated loop can print without end, and holding
+# it all would end in the out-of-memory kill of the tool itself, with the file mutated.
+# Generous: a summary of several thousand failing tests fits.
+OUTPUT_CAPTURE_BYTES = 4 * 1024 * 1024
+
+# Put in front of a stream whose start was dropped to stay under that cap.
+DROPPED_HEAD_NOTE = "[the start of this output was dropped; the tool keeps only its end]\n"
+
+# What one invocation can take, for the skill to name: two runs of the test command, each
+# to the timeout and the drain grace, and half a minute for starting, stopping and the
+# writes between, rounded up to a whole minute.
+INVOCATION_ALLOWANCE_SECONDS = (
+    math.ceil((2 * (DEFAULT_TIMEOUT_SECONDS + DRAIN_GRACE_SECONDS) + 30) / 60) * 60
+)
+
+# The exit code a wrapper such as `uv run` or `sh -c` gives for a child killed by SIGKILL.
+WRAPPED_SIGKILL_EXIT = 128 + signal.SIGKILL
+
 # How much of the test command's output UNKNOWN and INVALID show: the end is where a
 # crash, an import error or the timeout says what happened. Bounded in bytes too, so one
 # enormous line cannot flood the reader.
@@ -173,10 +207,13 @@ COPY_META = "meta.json"
 STAGING_PREFIX = ".saving-"
 DELETING_PREFIX = ".deleting-"
 
-# unittest names each failing case on its own line. The whole identity is captured, not
-# the leading word: two failures can share a method name across classes, and the
-# maintainer pasting this into a pull request needs to know which one caught the change.
-RE_FAILING_TEST = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.MULTILINE)
+# unittest names each failing case on its own line, under a rule of `=`. The rule is
+# required: a logger formatted `LEVEL: message` starts lines with `ERROR: ` too, and those
+# name no test. An unexpected success is a failing case: a test marked as an expected
+# failure passed. The whole identity is captured, not the leading word: two failures can
+# share a method name across classes, and the maintainer pasting this into a pull request
+# needs to know which one caught the change.
+RE_FAILING_TEST = re.compile(r"^=+\n(?:ERROR|FAIL|UNEXPECTED SUCCESS): (.+)$", re.MULTILINE)
 
 # unittest's own ERROR line for a test module it could not load, which is what a mutation
 # breaking the syntax produces under discovery: the test id sits in
@@ -184,11 +221,18 @@ RE_FAILING_TEST = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.MULTILINE)
 # mutation invalid whenever a test legitimately raises ImportError, and matching unittest's
 # "Failed to import test module" wording anywhere would do the same to a real catch whose
 # assertion message quotes it.
-RE_COLLECTION_ERROR = re.compile(r"^ERROR: \S+ \(unittest\.loader\._FailedTest\.", re.MULTILINE)
+RE_COLLECTION_ERROR = re.compile(
+    r"^=+\nERROR: \S+ \(unittest\.loader\._FailedTest\.", re.MULTILINE
+)
 
 # unittest's summary line. Its absence means the command was not a unittest run that
 # finished (a pytest usage error, a typo that exits 0), so no verdict can rest on it.
 RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+
+# The count of skipped tests on unittest's result line, which follows the summary line.
+RE_SKIPPED = re.compile(
+    r"^(?:FAILED|NO TESTS RAN|OK) \((?:[^)\n]*, )?skipped=(\d+)", re.MULTILINE
+)
 
 
 class Refusal(Exception):
@@ -204,12 +248,13 @@ class NotRestored(Exception):
 
 
 def find_occurrences(haystack: str, needle: str) -> list[int]:
-    """Return the start index of each non-overlapping occurrence of `needle`.
+    """Return the start index of each occurrence of `needle`, overlapping ones included.
 
-    An empty needle returns nothing rather than looping: `find` matches it at every
-    position and advances by its length, so the search would never terminate. The
-    caller rejects one with a better message, and this keeps that guard from being the
-    only thing standing between a typo and a hang.
+    Overlapping matches count separately: an anchor that overlaps itself names more than
+    one place, and the caller must refuse it as it does any other ambiguous anchor.
+
+    An empty needle returns nothing: it matches at every position, and the caller rejects
+    one with a better message.
     """
     if not needle:
         return []
@@ -217,7 +262,7 @@ def find_occurrences(haystack: str, needle: str) -> list[int]:
     start = haystack.find(needle)
     while start != -1:
         positions.append(start)
-        start = haystack.find(needle, start + len(needle))
+        start = haystack.find(needle, start + 1)
     return positions
 
 
@@ -239,6 +284,15 @@ def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, byt
     """
     if not anchor:
         raise Refusal("--anchor is empty; give the exact text to replace")
+    # A byte on the command line that is not UTF-8 arrives as a lone surrogate.
+    for flag, value in (("--anchor", anchor), ("--with", replacement)):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise Refusal(
+                f"{flag} is not valid UTF-8, so it cannot be text in a UTF-8 file; nothing "
+                "was mutated"
+            ) from error
     if anchor == replacement:
         raise Refusal(
             "--anchor and --with are identical, so the run would report MISSED "
@@ -663,33 +717,140 @@ def stop_group(process: subprocess.Popen) -> None:
             os.killpg(process.pid, signal.SIGKILL)
 
 
+def child_has_exited(process: subprocess.Popen) -> bool:
+    """Return whether the child has exited, leaving it unreaped where the platform can.
+
+    Unreaped, the child still holds its process group ID, so `stop_group` can then stop
+    what the child left in its group. Python 3.12 on macOS has no `os.waitid`; there the
+    child is reaped here, and `stop_group` then leaves its group alone.
+    """
+    waitid = getattr(os, "waitid", None)
+    if waitid is None:
+        return process.poll() is not None
+    return waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+class OutputTail:
+    """The end of one stream of the test command's output, at most `limit` bytes of it."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.chunks: collections.deque[bytes] = collections.deque()
+        self.size = 0
+        self.dropped = False
+
+    def add(self, data: bytes) -> None:
+        """Take in `data`, dropping the oldest chunks no longer inside the last `limit` bytes."""
+        self.chunks.append(data)
+        self.size += len(data)
+        while self.size - len(self.chunks[0]) >= self.limit:
+            self.size -= len(self.chunks.popleft())
+            self.dropped = True
+
+    def text(self) -> str:
+        """Return what was kept as text, under a note where the start was dropped.
+
+        Bytes that are not UTF-8 are replaced, not refused: they must still give a verdict.
+        Where the start was dropped, the note and the kept bytes together stay within
+        `limit`, and the kept bytes start at a whole line: the remains of a line cut in two
+        could otherwise start with text the verdict takes for unittest's own.
+        """
+        data = b"".join(self.chunks)
+        if not self.dropped and len(data) <= self.limit:
+            return data.decode("utf-8", "replace")
+        data = data[len(data) - self.limit + len(DROPPED_HEAD_NOTE) :]
+        data = data[data.find(b"\n") + 1 :]
+        return DROPPED_HEAD_NOTE + data.decode("utf-8", "replace")
+
+
+def read_until_exit(process: subprocess.Popen, timeout: float) -> tuple[bool, str, str]:
+    """Read the child's two pipes until it exits or `timeout` passes; then stop its group.
+
+    Returns whether it timed out, and the end of what it wrote to stdout and to stderr.
+    The child is left for the caller to reap.
+
+    One thread, reading whichever pipe has data, and holding only the end of each stream.
+    The loop ends on the child's exit, not on end-of-file: a process the child left behind
+    can hold a pipe open long after, and waiting for it would report a finished suite as
+    timed out, or hold the tool, and the file mutated, for as long as that process lives.
+    Once the child has exited or the deadline has passed, its process group is stopped,
+    before the child is reaped and while the group ID is still its own. Reading then goes
+    on until end-of-file, and no longer than `DRAIN_GRACE_SECONDS`.
+    """
+    tails = {
+        process.stdout.fileno(): OutputTail(OUTPUT_CAPTURE_BYTES),
+        process.stderr.fileno(): OutputTail(OUTPUT_CAPTURE_BYTES),
+    }
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    # Set once the child has exited or been stopped: when to give up on end-of-file.
+    drain_until = None
+    with selectors.DefaultSelector() as selector:
+        for descriptor in tails:
+            selector.register(descriptor, selectors.EVENT_READ)
+        while True:
+            now = time.monotonic()
+            if drain_until is None:
+                exited = child_has_exited(process)
+                # Only where it has not exited: a suite that finished as the deadline fell
+                # has a result.
+                timed_out = not exited and now >= deadline
+                if exited or timed_out:
+                    stop_group(process)
+                    drain_until = now + DRAIN_GRACE_SECONDS
+            if drain_until is None:
+                wait = min(EXIT_POLL_SECONDS, deadline - now)
+            elif selector.get_map() and now < drain_until:
+                wait = drain_until - now
+            else:
+                break
+            if not selector.get_map():
+                # Both pipes are closed and the child runs on; a selector with nothing
+                # registered does not wait on every platform.
+                time.sleep(wait)
+                continue
+            for key, _ in selector.select(wait):
+                data = os.read(key.fd, READ_CHUNK_BYTES)
+                if data:
+                    tails[key.fd].add(data)
+                else:
+                    selector.unregister(key.fd)
+    stdout, stderr = (tail.text() for tail in tails.values())
+    return timed_out, stdout, stderr
+
+
 def run_tests(
     command: tuple[str, ...],
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
     started: Callable[[subprocess.Popen], None] | None = None,
     extra_env: Mapping[str, str] | None = None,
-) -> tuple[int | None, str]:
-    """Run the suite, returning its exit code (None on a timeout) and both streams joined.
+) -> tuple[int | None, str, str]:
+    """Run the suite, returning its exit code (None on a timeout), its stdout and its stderr.
 
-    On a timeout the output is what the suite printed before it was stopped, followed by a
-    line saying it timed out.
+    The two streams come back apart, because the verdict reads stderr alone: unittest
+    writes its whole result block there, and what a test prints to stdout must not be
+    read as part of it. Each is the end of the stream, at most `OUTPUT_CAPTURE_BYTES`,
+    under `DROPPED_HEAD_NOTE` where its start was dropped. On a timeout, stderr ends with
+    a line saying so, after what the suite wrote before it was stopped.
 
     None rather than a number marks the timeout, since every negative number is already
     the code of a child killed by that signal.
 
-    unittest writes its whole result block to stderr, so a caller reading stdout alone
-    sees nothing and reports every run as having caught no tests.
+    Bounded in time, in the memory the suite may take and in the output the tool holds,
+    because the mutation being tested is by definition a deliberate breakage: disabling a
+    loop guard is a normal thing to try, and the result is a suite that never returns, or
+    never stops printing. Unbounded, either ends as an out-of-memory kill — which is a
+    SIGKILL, the one signal the restore cannot catch, so the run that most needs the
+    source put back is the one that leaves it mutated.
 
-    Bounded in both time and memory, because the mutation being tested is by definition
-    a deliberate breakage: disabling a loop guard is a normal thing to try, and the
-    result is a suite that never returns. Unbounded, that ends as an out-of-memory kill
-    — which is a SIGKILL, the one signal the restore cannot catch, so the run that most
-    needs the source put back is the one that leaves it mutated.
+    The suite's stdin is at end-of-file: a mutated path that reaches `input()` must fail
+    at once, not wait out the timeout on the tool's own stdin.
 
     `started` receives the child once it exists, so a signal handler can stop it. However
-    this exits, a child still running is killed with its group: an interrupt must not
-    leave the suite running in a session of its own.
+    this exits, the child's process group is stopped: an interrupt must not leave the
+    suite running in a session of its own, and a suite that has finished must not leave a
+    process running the mutated code.
 
     `extra_env` adds variables to the child's environment; it cannot override the ones
     this function sets itself.
@@ -700,11 +861,9 @@ def run_tests(
     # preexec_fn is unsafe only alongside threads, and this process starts none.
     process = subprocess.Popen(
         command,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        # Replaced rather than strict: a byte that is not UTF-8 must still give a verdict.
-        encoding="utf-8",
-        errors="replace",
         preexec_fn=bound_child,  # noqa: PLW1509
         start_new_session=True,
         # Colour codes on the `FAIL:` line would hide a real catch from RE_FAILING_TEST,
@@ -716,16 +875,38 @@ def run_tests(
     try:
         if started is not None:
             started(process)
-        try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            stop_group(process)
-            # Kept: what the suite printed before it was stopped names the test that hung.
-            stdout, stderr = process.communicate()
-            return None, f"{stdout}{stderr}\ntimed out after {timeout:g}s without finishing\n"
-        return process.returncode, stdout + stderr
+        timed_out, stdout, stderr = read_until_exit(process, timeout)
+        # After its group was stopped, so the group ID was the child's own until here.
+        code = process.wait()
     finally:
         stop_group(process)
+        process.stdout.close()
+        process.stderr.close()
+    if timed_out:
+        return None, stdout, f"{stderr}\ntimed out after {timeout:g}s without finishing\n"
+    return code, stdout, stderr
+
+
+def killed_by_sigkill(code: int) -> bool:
+    """Return whether `code` is a kill by SIGKILL, seen directly or through a wrapper.
+
+    A wrapper such as `uv run` or `sh -c` exits 128 plus the signal's number where the
+    process it ran was killed.
+    """
+    return code in (-signal.SIGKILL, WRAPPED_SIGKILL_EXIT)
+
+
+def summary_counts(stderr: str) -> tuple[int, int] | None:
+    """Return how many tests unittest ran and skipped, or None where it printed no summary.
+
+    Read from the last `Ran N tests` line and the result line after it: a test can write
+    such a line of its own to stderr, and unittest's comes after everything a test wrote.
+    """
+    summaries = list(RE_RAN.finditer(stderr))
+    if not summaries:
+        return None
+    skipped = RE_SKIPPED.search(stderr, summaries[-1].end())
+    return int(summaries[-1].group(1)), int(skipped.group(1)) if skipped else 0
 
 
 def check_baseline(
@@ -733,21 +914,24 @@ def check_baseline(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
     started: Callable[[subprocess.Popen], None] | None = None,
-) -> None:
+) -> tuple[int, int]:
     """Run the command once on the unmutated source, refusing where it does not pass.
+
+    Returns how many tests it ran and how many of those it skipped, for the mutated run
+    to be compared with.
 
     `started` receives the child, as `run_tests` gives it, so a signal handler can stop it.
 
     A suite that already fails reports CAUGHT for a check no test covers, and one that
-    runs nothing reports MISSED for a check that is covered, so neither can be judged
-    against a mutation.
+    runs nothing, or skips everything it runs, reports MISSED for a check that is covered,
+    so none of them can be judged against a mutation.
 
     Where the command failed, was killed by `SIGKILL`, or printed no `Ran N tests` line,
     the end of its output goes to stderr first: the refusal says that it failed, and only
     the output says why.
     """
     try:
-        code, output = run_tests(command, timeout, started=started)
+        code, stdout, stderr = run_tests(command, timeout, started=started)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refusal(
             f"the test command could not be started ({error}); nothing was mutated. Check "
@@ -759,28 +943,30 @@ def check_baseline(
             "file; nothing was mutated. Narrow it to the tests that cover the check"
         )
     # Before the summary line is looked for: a suite killed mid-run has not printed one.
-    if code == -signal.SIGKILL:
-        show_tail(output)
+    if killed_by_sigkill(code):
+        show_tail(stdout, stderr)
         raise Refusal(
             f"the test command {how_it_ended(code)} on the unmutated file; nothing was "
             f"mutated. The tool's cap of {CPU_LIMIT_SECONDS} seconds of CPU time is the "
             "likely cause. Narrow it to the tests that cover the check"
         )
-    ran = RE_RAN.search(output)
-    if not ran:
-        show_tail(output)
+    counts = summary_counts(stderr)
+    if counts is None:
+        show_tail(stdout, stderr)
         raise Refusal(
-            "the test command printed no `Ran N tests` line; nothing was mutated. The tool "
-            "reads `python -m unittest` output only, so run the tests with it"
+            "the test command printed no `Ran N tests` line on stderr; nothing was mutated. "
+            "The tool reads `python -m unittest` output only, which unittest writes to "
+            "stderr, so run the tests with it and leave its stderr where it is"
         )
+    ran, skipped = counts
     # Before the exit code: Python 3.12 and newer exit 5 when no tests ran.
-    if int(ran.group(1)) == 0:
+    if ran == 0:
         raise Refusal(
             "the test command ran 0 tests; nothing was mutated. Fix the command so that it "
             "selects tests that cover the check"
         )
     if code != 0:
-        show_tail(output)
+        show_tail(stdout, stderr)
         message = (
             f"the test command {how_it_ended(code)} on the unmutated file, so it fails "
             "without the mutation; nothing was mutated. Narrow it to tests that pass"
@@ -793,16 +979,24 @@ def check_baseline(
                 f"{MEMORY_LIMIT_BYTES // 2**30} GiB cap on address space is the likely cause"
             )
         raise Refusal(message)
+    # At least, not exactly: a skip raised for a whole class or module counts no test run.
+    if skipped >= ran:
+        raise Refusal(
+            f"every test the command ran was skipped ({skipped} skipped, {ran} run), so "
+            "nothing ran that could catch a mutation; nothing was mutated. Fix the command "
+            "so that it selects tests that run"
+        )
+    return ran, skipped
 
 
-def show_tail(output: str) -> None:
+def show_tail(stdout: str, stderr: str) -> None:
     """Print the end of the test command's output to stderr, under a header saying so.
 
-    At most the last `OUTPUT_TAIL_LINES` lines, and at most `OUTPUT_TAIL_BYTES` of them.
-    Where there is no output, the header says that instead, so the reader is not sent to
-    read an empty block.
+    Its stdout, then its stderr: at most the last `OUTPUT_TAIL_LINES` lines of the two
+    together, and at most `OUTPUT_TAIL_BYTES` of them. Where there is no output, the
+    header says that instead, so the reader is not sent to read an empty block.
     """
-    tail = output.splitlines()[-OUTPUT_TAIL_LINES:]
+    tail = (stdout + stderr).splitlines()[-OUTPUT_TAIL_LINES:]
     if not tail:
         print_stderr("--- the test command printed no output ---")
         return
@@ -819,43 +1013,65 @@ def how_it_ended(code: int | None) -> str:
     if code < 0:
         with contextlib.suppress(ValueError):
             return f"was killed by {signal.Signals(-code).name}"
+    if code == WRAPPED_SIGKILL_EXIT:
+        return (
+            f"exited {code}, which is how a wrapper such as `uv run` or `sh -c` reports "
+            "that the process it ran was killed by SIGKILL,"
+        )
     return f"exited {code}"
 
 
-def report(code: int | None, output: str) -> int:
+def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]) -> int:
     """Print the verdict and return the exit code the caller should use.
 
+    The verdict reads the suite's stderr alone, where unittest writes its result block;
+    its stdout is only shown. `baseline` is how many tests the unmutated run ran and
+    skipped.
+
     A timed-out run (`code` None) is UNKNOWN whatever it printed before it was stopped: a
-    failure it had already named was not the run's result. INVALID and UNKNOWN show the end of
-    the output on stderr, since what to do next depends on it; the verdict line stays the
-    only thing on stdout.
+    failure it had already named was not the run's result. A run that passed is MISSED
+    only where it ran as many tests as the unmutated run and skipped no more: a test the
+    mutation kept from running, or made skip itself, did not test the mutation. INVALID
+    and UNKNOWN show the end of the output on stderr, since what to do next depends on it;
+    the verdict line stays the only thing on stdout.
     """
     if code is None:
         print(
             f"{VERDICT_UNKNOWN}  the test command timed out, so it proves nothing either "
             "way; read its output"
         )
-        show_tail(output)
+        show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
-    if RE_COLLECTION_ERROR.search(output):
+    if RE_COLLECTION_ERROR.search(stderr):
         print(
             f"{VERDICT_INVALID}  the mutated source does not import; the mutation is not a check"
         )
-        show_tail(output)
+        show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
-    if not RE_RAN.search(output):
+    counts = summary_counts(stderr)
+    if counts is None:
         # No `Ran N tests` line: the command was not a unittest run that finished, so a
         # pass proves nothing was tested and a failure proves nothing was caught.
         print(
             f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} with no `Ran N tests` "
             "line, so it did not run `python -m unittest` to the end; read its output"
         )
-        show_tail(output)
+        show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
     if code == 0:
+        ran, skipped = counts
+        if ran < baseline[0] or skipped > baseline[1]:
+            print(
+                f"{VERDICT_UNKNOWN}  every test passed, but the counts differ: the mutated "
+                f"run ran {ran} and skipped {skipped}, where the unmutated run ran "
+                f"{baseline[0]} and skipped {baseline[1]}. A test that did not run did not "
+                "test the mutation; read its output"
+            )
+            show_tail(stdout, stderr)
+            return EXIT_NOT_CAUGHT
         print(f"{VERDICT_MISSED}   every test passed without the check, so no test covers it")
         return EXIT_NOT_CAUGHT
-    caught = RE_FAILING_TEST.findall(output)
+    caught = RE_FAILING_TEST.findall(stderr)
     if not caught:
         # The suite failed without naming a case: it was killed or it crashed. Calling
         # that CAUGHT would report the check as covered on the strength of a timeout.
@@ -863,7 +1079,7 @@ def report(code: int | None, output: str) -> int:
             f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} but named no failing "
             "test; read its output"
         )
-        show_tail(output)
+        show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
     print(f"{VERDICT_CAUGHT}   {len(caught)} failing test(s)")
     for name in caught:
@@ -1030,7 +1246,7 @@ def mutate_locked(
     # long before the write, so the file can be put back from the moment it changes.
     install_handlers(restore_and_resume, previous)
     try:
-        check_baseline(command, started=suite.append)
+        baseline = check_baseline(command, started=suite.append)
         try:
             unchanged = path.read_bytes() == original
         except FileNotFoundError:
@@ -1058,7 +1274,7 @@ def mutate_locked(
                 ) from error
             # Bytecode compiled from the mutation is not written, so no later run can find
             # it; the restored modification time covers a cache written all the same.
-            code, output = run_tests(
+            code, stdout, stderr = run_tests(
                 command, started=suite.append, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
             )
         finally:
@@ -1070,7 +1286,7 @@ def mutate_locked(
             restore_and_delete_copy(path, original, mtime_ns, copy, warn=tested)
     finally:
         reinstate_handlers(previous)
-    return report(code, output)
+    return report(code, stdout, stderr, baseline)
 
 
 def refuse_flags_beside_recovery(args: argparse.Namespace) -> None:

@@ -264,6 +264,127 @@ class VerdictTests(ProjectTestCase):
         )
 
 
+class SummaryShapeTests(ProjectTestCase):
+    """Shapes of unittest's summary a stand-in could get wrong, read from a real run.
+
+    Each test writes one more test module into the project and names it alone in the test
+    command, so the fixture's own tests play no part in the verdict.
+    """
+
+    def mutate_under(self, name: str, source: str) -> subprocess.CompletedProcess:
+        """Write test module `name`, then disable `clamp`'s check with it as the only suite."""
+        (self.project / name).write_text(source, encoding="utf-8")
+        return self.run_tool(
+            "--file",
+            str(self.calc),
+            "--anchor",
+            COVERED_ANCHOR,
+            "--with",
+            DISABLED,
+            "--",
+            *self.suite,
+            "-p",
+            name,
+        )
+
+    def test_refuses_a_suite_whose_every_test_is_skipped(self):
+        """A skipped test passes whatever the file holds, so the run could only report MISSED."""
+        result = self.mutate_under(
+            "test_skipped.py",
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class SkippedTests(unittest.TestCase):\n"
+            "    @unittest.skip('not today')\n"
+            "    def test_clamps(self):\n"
+            "        pass\n",
+        )
+        self.assertEqual(
+            (result.returncode, "was skipped" in result.stderr, self.calc_bytes()),
+            (mutate.EXIT_REFUSED, True, CALC_SOURCE.encode()),
+        )
+
+    def test_calls_a_mutation_that_makes_its_test_skip_unknown(self):
+        """The covering test skipped itself under the mutation, so nothing tested it."""
+        result = self.mutate_under(
+            "test_skips_itself.py",
+            "import unittest\n"
+            "\n"
+            "from calc import clamp\n"
+            "\n"
+            "\n"
+            "class SkipsItselfTests(unittest.TestCase):\n"
+            "    def test_clamps(self):\n"
+            "        if clamp(-1) != 0:\n"
+            "            self.skipTest('clamp is broken')\n",
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout.split()[:1], "counts differ" in result.stdout),
+            (mutate.EXIT_NOT_CAUGHT, [mutate.VERDICT_UNKNOWN], True),
+        )
+
+    def test_calls_an_unexpected_success_caught(self):
+        """A test marked as an expected failure that passes under the mutation detected it."""
+        result = self.mutate_under(
+            "test_expected_failure.py",
+            "import unittest\n"
+            "\n"
+            "from calc import clamp\n"
+            "\n"
+            "\n"
+            "class ExpectedFailureTests(unittest.TestCase):\n"
+            "    @unittest.expectedFailure\n"
+            "    def test_keeps_a_negative_value(self):\n"
+            "        self.assertEqual(clamp(-1), -1)\n",
+        )
+        self.assertEqual(
+            (result.returncode, "test_keeps_a_negative_value" in result.stdout),
+            (mutate.EXIT_CAUGHT, True),
+        )
+
+    def test_does_not_count_a_logged_error_as_a_failing_test(self):
+        """A log line starting `ERROR: ` sits under no rule of `=`, so it names no test."""
+        result = self.mutate_under(
+            "test_logs.py",
+            "import logging\n"
+            "import unittest\n"
+            "\n"
+            "from calc import clamp\n"
+            "\n"
+            "\n"
+            "class LoggingTests(unittest.TestCase):\n"
+            "    def test_clamps(self):\n"
+            "        logging.basicConfig(format='%(levelname)s: %(message)s')\n"
+            "        logging.error('first line of the log')\n"
+            "        logging.error('second line of the log')\n"
+            "        self.assertEqual(clamp(-1), 0)\n",
+        )
+        self.assertEqual(
+            (
+                result.returncode,
+                "1 failing test(s)" in result.stdout,
+                result.stdout.count("\n"),
+            ),
+            (mutate.EXIT_CAUGHT, True, 2),
+        )
+
+    def test_reads_the_summary_unittest_wrote_not_one_a_test_printed(self):
+        """A test that prints a `Ran 0 tests` line to stdout has run, and so has the suite."""
+        result = self.mutate_under(
+            "test_prints.py",
+            "import unittest\n"
+            "\n"
+            "from calc import clamp\n"
+            "\n"
+            "\n"
+            "class PrintingTests(unittest.TestCase):\n"
+            "    def test_clamps(self):\n"
+            "        print('Ran 0 tests in 0.000s')\n"
+            "        self.assertEqual(clamp(-1), 0)\n",
+        )
+        self.assertEqual(result.returncode, mutate.EXIT_CAUGHT, result.stderr)
+
+
 class BytecodeTests(ProjectTestCase):
     """A same-length mutation against a project with cached bytecode."""
 
