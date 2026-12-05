@@ -77,6 +77,10 @@ class LimitTests(unittest.TestCase):
         """SKILL.md states how many lines of the test command's output the tool shows."""
         self.assertIn(f"last {mutate.OUTPUT_TAIL_LINES} lines", skill_text())
 
+    def test_states_the_byte_bound_on_the_output(self):
+        """SKILL.md states the most of the test command's output the tool shows, in bytes."""
+        self.assertIn(f"{mutate.OUTPUT_TAIL_BYTES} bytes", skill_text())
+
     def test_names_each_handled_cache(self):
         """SKILL.md names every cache the tool keeps from running stale."""
         for cache in mutate.HANDLED_CACHES:

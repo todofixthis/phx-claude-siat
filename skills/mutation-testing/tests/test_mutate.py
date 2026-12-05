@@ -21,10 +21,12 @@ the parsing this module exists to do.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -40,16 +42,21 @@ from mutate import (
     COPY_MUTATED,
     COPY_ORIGINAL,
     CPU_LIMIT_SECONDS,
+    DISCARD_FLAG,
     EXIT_NOT_RESTORED,
     EXIT_REFUSED,
+    LOCK_FILE_NAME,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     MUTATED_MTIME_OFFSET_NS,
+    OUTPUT_TAIL_BYTES,
     OUTPUT_TAIL_LINES,
     RECURSION_FLAG,
+    RESTORE_FLAG,
     STATE_DIR_NAME,
     NotRestored,
     Refusal,
+    capped_limit,
     check_baseline,
     copy_dir,
     default_state_dir,
@@ -59,6 +66,7 @@ from mutate import (
     main,
     mutate,
     plan_mutation,
+    put_back,
     refuse_unowned,
     reinstate_handlers,
     report,
@@ -268,6 +276,33 @@ class BrokenStream(io.StringIO):
         raise BrokenPipeError(32, "Broken pipe")
 
 
+def copies(state_dir: Path) -> list[str]:
+    """Name the copies under `state_dir`, leaving out the lock file every run creates."""
+    if not state_dir.exists():
+        return []
+    return sorted(entry.name for entry in state_dir.iterdir() if entry.name != LOCK_FILE_NAME)
+
+
+def hold_lock(test: unittest.TestCase, state_dir: Path) -> None:
+    """Hold the run lock under `state_dir` for the rest of `test`, as a running tool does."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    test.addCleanup(os.close, descriptor)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def lock_is_free(state_dir: Path) -> bool:
+    """Return whether the run lock under `state_dir` can be taken now."""
+    descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
+
+
 class SourceFileTestCase(unittest.TestCase):
     """A throwaway source file for a mutation to be applied to and restored."""
 
@@ -377,9 +412,7 @@ class ToolProcessTestCase(StateDirTestCase):
 
     def state_entries(self) -> list[str]:
         """Name what the tool's state directory holds; nothing, where it was never made."""
-        if not self.tool_state_dir.exists():
-            return []
-        return sorted(entry.name for entry in self.tool_state_dir.iterdir())
+        return copies(self.tool_state_dir)
 
 
 class FindOccurrencesTests(unittest.TestCase):
@@ -514,12 +547,17 @@ class CheckBaselineTests(unittest.TestCase):
 
     def test_refuses_a_suite_that_already_fails(self):
         """A suite failing before the mutation reports CAUGHT for a check no test covers."""
-        self.assertIn("exited 1 on the unmutated source", self.refusal(FAILS))
+        self.assertIn("Narrow it to tests that pass", self.refusal(FAILS))
 
     def test_refuses_output_that_is_not_unittest(self):
         """A pytest summary has no `Ran N tests` line, so no verdict could rest on it."""
         message = self.refusal(("python3", "-c", "print('1 passed')"))
         self.assertIn("printed no `Ran N tests` line", message)
+
+    def test_names_the_runner_it_reads(self):
+        """A runner the tool cannot read is fixed by running unittest, not by narrowing."""
+        message = self.refusal(("python3", "-c", "print('1 passed')"))
+        self.assertIn("reads `python -m unittest` output only", message)
 
     def test_does_not_mistake_a_hangup_for_a_timeout(self):
         """A child killed by SIGHUP exits -1, which must not read as the timeout's marker."""
@@ -533,17 +571,33 @@ class CheckBaselineTests(unittest.TestCase):
 
     def test_refuses_a_run_of_no_tests(self):
         """A run of nothing passes whatever the source holds, so every mutation is MISSED."""
-        self.assertIn("must pass", self.refusal(emitting("Ran 0 tests in 0.000s\n\nOK\n", 0)))
+        self.assertIn("ran 0 tests", self.refusal(emitting("Ran 0 tests in 0.000s\n\nOK\n", 0)))
+
+    def test_says_no_tests_ran_before_reading_the_exit_code(self):
+        """Python 3.12 and newer exit 5 when no tests ran, which is not a failing suite."""
+        message = self.refusal(emitting("Ran 0 tests in 0.000s\n\nNO TESTS RAN\n", 5))
+        self.assertIn("so that it selects tests", message)
 
     def test_refuses_a_command_that_will_not_finish(self):
         """A baseline that hangs would hold the tool for the whole bound before any mutation."""
         message = self.refusal(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
-        self.assertIn("did not finish within the time limit", message)
+        self.assertIn("Narrow it", message)
 
     def test_refuses_a_command_that_cannot_start(self):
         """A missing program is a refusal with a message, not a traceback."""
         message = self.refusal(("definitely-not-a-command",))
-        self.assertIn("must pass", message)
+        self.assertIn("Check the command", message)
+
+    def test_refuses_a_command_that_cannot_be_set_up(self):
+        """A limit that cannot be set in the child is a refusal, not a traceback and exit 1."""
+        with (
+            unittest.mock.patch(
+                "mutate.run_tests", side_effect=subprocess.SubprocessError("preexec_fn failed")
+            ),
+            self.assertRaises(Refusal) as raised,
+        ):
+            check_baseline(PASSES)
+        self.assertIn("could not be started", str(raised.exception))
 
 
 class RunTestsTests(unittest.TestCase):
@@ -569,6 +623,29 @@ class RunTestsTests(unittest.TestCase):
         code, output = run_tests(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
         self.assertIsNone(code)
         self.assertIn("timed out", output)
+
+    def test_keeps_what_the_suite_printed_before_the_timeout(self):
+        """The output of a hung suite names the test that hung; it must not be thrown away."""
+        script = "import time; print('marker-before-the-hang', flush=True); time.sleep(30)"
+        code, output = run_tests(("python3", "-c", script), timeout=1)
+        self.assertEqual((code, "marker-before-the-hang" in output), (None, True))
+
+    def test_shows_what_a_timed_out_suite_printed(self):
+        """The tail after a timeout holds the suite's own output, not only the tool's line."""
+        script = "import time; print('marker-before-the-hang', flush=True); time.sleep(30)"
+        code, output = run_tests(("python3", "-c", script), timeout=1)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            report(code, output)
+        self.assertIn("marker-before-the-hang", err.getvalue())
+
+    def test_replaces_output_that_is_not_utf8(self):
+        """A byte that is not UTF-8 must give a verdict, not a decoding crash."""
+        script = (
+            "import sys; sys.stderr.buffer.write(b'\\xff\\n' + " f"{PASSES_OUTPUT.encode()!r})"
+        )
+        code, output = run_tests(("python3", "-c", script))
+        self.assertEqual((code, "\ufffd" in output), (0, True))
 
     def test_stops_the_whole_process_group_on_a_timeout(self):
         """`uv run` spawns the interpreter rather than exec'ing it, so killing only the
@@ -645,10 +722,26 @@ class RunTestsTests(unittest.TestCase):
             (
                 "python3",
                 "-c",
-                "import resource; print(resource.getrlimit(resource.RLIMIT_CPU)[0])",
+                "import resource; print(resource.getrlimit(resource.RLIMIT_CPU))",
             )
         )
-        self.assertIn(str(CPU_LIMIT_SECONDS), output)
+        self.assertIn(f"({CPU_LIMIT_SECONDS}, {CPU_LIMIT_SECONDS})", output)
+
+
+class CappedLimitTests(unittest.TestCase):
+    """Unit tests for ``capped_limit()``: a limit the child may set under its hard limit."""
+
+    def test_keeps_the_wanted_limit_under_no_hard_limit(self):
+        """With no hard limit, the cap is the tool's own."""
+        self.assertEqual(capped_limit(600, resource.RLIM_INFINITY), 600)
+
+    def test_keeps_the_wanted_limit_under_a_higher_hard_limit(self):
+        """A hard limit above the cap leaves the cap as it is."""
+        self.assertEqual(capped_limit(600, 1000), 600)
+
+    def test_lowers_the_limit_to_a_lower_hard_limit(self):
+        """Raising a limit past the hard limit fails, which would stop the suite starting."""
+        self.assertEqual(capped_limit(600, 100), 100)
 
 
 class GuardAgainstRecursionTests(unittest.TestCase):
@@ -742,6 +835,36 @@ class ReportTests(unittest.TestCase):
         """The import error is what says which replacement to pick instead."""
         _, err = self.streams(1, UNIMPORTABLE_OUTPUT)
         self.assertIn("Failed to import test module", err)
+
+    def test_calls_a_timed_out_run_unknown_whatever_it_printed(self):
+        """A suite stopped mid-run proves nothing, even where it had already named failures."""
+        result, printed = self.verdict(None, REAL_FAILURE)
+        self.assertEqual((result, "UNKNOWN" in printed), (1, True))
+
+    def test_bounds_the_tail_in_bytes(self):
+        """One enormous line must not print whole; its end is kept."""
+        line = "start-of-the-line" + "x" * (OUTPUT_TAIL_BYTES * 4) + "end-of-the-line"
+        _, err = self.streams(None, line)
+        self.assertEqual(
+            (
+                "end-of-the-line" in err,
+                "start-of-the-line" in err,
+                len(err.encode()) <= OUTPUT_TAIL_BYTES + 200,
+            ),
+            (True, False, True),
+        )
+
+    def test_says_the_tail_is_the_end_of_the_output(self):
+        """The header must be true when fewer lines than the bound are shown."""
+        _, err = self.streams(None, "one line")
+        self.assertIn("the end of the test command's output", err)
+
+    def test_prints_nothing_where_stderr_is_closed(self):
+        """With stderr closed at startup the tail is dropped, never sent to stdout."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), unittest.mock.patch("sys.stderr", None):
+            report(None, "the tail")
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
 
     def test_says_so_where_the_output_is_empty(self):
         """A suite that died silently must not point the reader at an empty block."""
@@ -1033,9 +1156,22 @@ class RestoreFromCopyTests(StateDirTestCase):
         with self.assertRaises(NotRestored) as raised:
             restore_from_copy(self.state_dir, self.path)
         message = str(raised.exception)
-        for named in ("cannot be trusted", str(copy), "by hand", "--discard"):
+        for named in (
+            "cannot be trusted",
+            str(copy),
+            "replace the `--with` text with the `--anchor` text",
+            DISCARD_FLAG,
+        ):
             with self.subTest(named=named):
                 self.assertIn(named, message)
+
+    def test_does_not_point_at_the_damaged_original(self):
+        """The original is the file that failed its check, so it is no guide to the text."""
+        copy = self.leave_mutated()
+        (copy / COPY_ORIGINAL).write_bytes(SOURCE.encode("utf-8")[:5])
+        with self.assertRaises(NotRestored) as raised:
+            restore_from_copy(self.state_dir, self.path)
+        self.assertNotIn(f"`{COPY_ORIGINAL}`", str(raised.exception))
 
     def test_names_the_way_out_of_an_unreadable_copy(self):
         """A copy missing a file fails every retry, so the message must not say retry."""
@@ -1044,9 +1180,24 @@ class RestoreFromCopyTests(StateDirTestCase):
         with self.assertRaises(NotRestored) as raised:
             restore_from_copy(self.state_dir, self.path)
         message = str(raised.exception)
-        for named in ("cannot be trusted", str(copy), "by hand", "--discard"):
+        for named in (
+            "cannot be trusted",
+            str(copy),
+            "replace the `--with` text with the `--anchor` text",
+            DISCARD_FLAG,
+        ):
             with self.subTest(named=named):
                 self.assertIn(named, message)
+
+    def test_tells_the_user_to_clear_the_bytecode_where_the_time_cannot_be_set(self):
+        """With the original time lost, mutated bytecode could match the restored file."""
+        self.leave_mutated()
+        with (
+            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+        ):
+            restore_from_copy(self.state_dir, self.path)
+        self.assertIn("__pycache__", str(warned.call_args))
 
     def test_warns_rather_than_fails_where_only_the_time_cannot_be_set_on_a_restore(self):
         """The bytes are back, so exit 3 would send the user round the same failure for ever."""
@@ -1121,6 +1272,18 @@ class RestoreAndDeleteCopyTests(StateDirTestCase):
             (self.source(), copy.exists(), "modification time" in str(warned.call_args)),
             (SOURCE, False, True),
         )
+
+
+class PutBackTests(SourceFileTestCase):
+    """Unit tests for ``put_back()``."""
+
+    def test_flushes_the_file_to_disk(self):
+        """The copy is deleted next, so a power loss must not leave a truncated file alone."""
+        with unittest.mock.patch(
+            "mutate.write_durably", wraps=mutate_module.write_durably
+        ) as durable:
+            put_back(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS)
+        durable.assert_called_once_with(self.path, SOURCE.encode("utf-8"))
 
 
 class RefuseUnownedTests(SourceFileTestCase):
@@ -1273,7 +1436,7 @@ class MutateTests(StateDirTestCase):
         for command in (reacting(self.path, REAL_FAILURE, 1), PASSES):
             with self.subTest(command=command):
                 self.run_mutate(command)
-                self.assertEqual(list(self.state_dir.iterdir()), [])
+                self.assertEqual(copies(self.state_dir), [])
 
     def test_says_where_the_copy_is_before_it_mutates(self):
         """A kill during the run leaves only this line to say where the original is."""
@@ -1334,7 +1497,7 @@ class MutateTests(StateDirTestCase):
             contextlib.redirect_stderr(BrokenStream()),
         ):
             mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertEqual(list(self.state_dir.iterdir()), [])
+        self.assertEqual(copies(self.state_dir), [])
 
     def test_leaves_the_source_alone_when_the_baseline_fails(self):
         """A baseline that fails stops the run before any write, after exactly one run."""
@@ -1377,7 +1540,7 @@ class MutateTests(StateDirTestCase):
             mutate(
                 self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
             )
-        self.assertEqual(list(self.state_dir.iterdir()), [])
+        self.assertEqual(copies(self.state_dir), [])
 
     def test_reports_an_unimportable_mutation_as_invalid(self):
         """Told apart from MISSED, which would send someone hunting for a missing test."""
@@ -1423,9 +1586,64 @@ class MutateTests(StateDirTestCase):
         ):
             code, _ = self.run_mutate(PASSES)
         self.assertEqual(
-            (code, self.source(), list(self.state_dir.iterdir()), warned.called),
+            (code, self.source(), copies(self.state_dir), warned.called),
             (1, SOURCE, [], True),
         )
+
+    def test_refuses_where_the_mutated_time_cannot_be_set(self):
+        """Without the mutated time stale bytecode could run, so the run stops, cleanly."""
+        original_mtime_ns = self.path.stat().st_mtime_ns
+        real_utime = os.utime
+
+        def fail_on_mutating(path: Path, *, ns: tuple[int, int]) -> None:
+            """Fail only when setting the mutated file's time."""
+            if ns[1] == original_mtime_ns + MUTATED_MTIME_OFFSET_NS:
+                raise PermissionError("operation not permitted")
+            real_utime(path, ns=ns)
+
+        with (
+            unittest.mock.patch("mutate.os.utime", side_effect=fail_on_mutating),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+            self.assertRaises(Refusal) as raised,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        self.assertEqual(
+            (
+                "cannot set the modification time" in str(raised.exception),
+                self.source(),
+                copies(self.state_dir),
+                warned.called,
+            ),
+            (True, SOURCE, [], False),
+        )
+
+    def test_refuses_a_second_run_while_one_is_in_progress(self):
+        """One file holding a mutation corrupts every other run's baseline and verdict."""
+        hold_lock(self, self.state_dir)
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal) as raised:
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        self.assertEqual(
+            (
+                "another mutation run" in str(raised.exception),
+                log.exists(),
+                self.source(),
+                copies(self.state_dir),
+            ),
+            (True, False, SOURCE, []),
+        )
+
+    def test_frees_the_lock_after_a_run(self):
+        """A lock kept after the run would refuse every later one."""
+        self.run_mutate(PASSES)
+        self.assertTrue(lock_is_free(self.state_dir))
+
+    def test_frees_the_lock_after_a_refusal(self):
+        """A refusal is an exit like any other, and must not keep the lock."""
+        with self.assertRaises(Refusal):
+            mutate(self.path, "if missing:", REPLACEMENT, PASSES, self.state_dir)
+        self.assertTrue(lock_is_free(self.state_dir))
 
     def test_leaves_the_source_alone_when_the_anchor_is_absent(self):
         """The fixture that every other case mutates must be recoverable untouched."""
@@ -1676,6 +1894,39 @@ class MainTests(ToolProcessTestCase):
             (EXIT_NOT_RESTORED, True, SOURCE),
         )
 
+    def test_exits_not_restored_on_an_unexpected_failure(self):
+        """Exit 1 means a verdict, so a crash must exit 3 with the traceback and the way back."""
+        err = io.StringIO()
+        with (
+            unittest.mock.patch("mutate.mutate", side_effect=RuntimeError("boom")),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            code = main(
+                ["--file", str(self.path), "--anchor", TARGET, "--with", "x", "--", "y"]
+            )
+        message = err.getvalue()
+        self.assertEqual(
+            (
+                code,
+                "RuntimeError: boom" in message,
+                "failed unexpectedly" in message,
+                RESTORE_FLAG in message,
+            ),
+            (EXIT_NOT_RESTORED, True, True, True),
+        )
+
+    def test_restores_while_another_run_holds_the_lock(self):
+        """Recovery must never wait on, or be refused by, a run in progress."""
+        self.leave_mutated(self.tool_state_dir)
+        hold_lock(self, self.tool_state_dir)
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = main(["--file", str(self.path), RESTORE_FLAG])
+        self.assertEqual((code, self.source()), (0, SOURCE))
+
     def test_refuses_an_anchor_without_a_replacement(self):
         """Without `--with` there is nothing to put in the anchor's place."""
         err = io.StringIO()
@@ -1702,7 +1953,10 @@ class MainTests(ToolProcessTestCase):
         )
 
     def test_restore_puts_the_file_back_after_a_kill(self):
-        """SIGKILL cannot be caught, so `--restore` is the way back, and it reopens the file."""
+        """SIGKILL cannot be caught, so `--restore` is the way back, and it reopens the file.
+
+        The new run also shows that a killed run leaves no lock behind.
+        """
         tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
         grandchild = self.wait_for_grandchild(tool)
         tool.kill()

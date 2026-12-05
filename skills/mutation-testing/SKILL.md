@@ -45,13 +45,16 @@ covers the check, usually one test module.
 Each run stops at 300 seconds, so one invocation can take just over 600 seconds. Run the
 tool in the background and wait for it to exit. Run it in the foreground only where two
 runs of the test command are known to fit inside the shell tool's time limit. The test
-command's address space is capped at 2 GiB.
+command's address space is capped at 2 GiB, and its CPU time at 600 seconds.
 
 Pick a mutation that still parses: `if False:` in place of a condition, `pass` in place
 of a statement, never a deleted line.
 
-The verdict is the first word of the only line on stdout, and everything else goes to
-stderr; exit 1 covers three verdicts, so a script reads that word as well as the code.
+The verdict is the first word of the first line of stdout; exit 1 covers three verdicts,
+so a script reads that word as well as the exit code. To check several mutations, run
+them one after another, never in parallel: the tool refuses a second run while one is in
+progress. Stop the script at the first exit 2 or 3. Allow 600 seconds for each, and split
+a long list so that each script fits inside the shell tool's time limit.
 
 ## Read the exit code
 
@@ -59,41 +62,49 @@ stderr; exit 1 covers three verdicts, so a script reads that word as well as the
   second run is needed.
 - `1` — MISSED, INVALID or UNKNOWN. The check is not shown to be covered. Act on the
   verdict below; never read exit 1 as a pass.
-- `2` — a refusal: this run mutated nothing. Read the message. Where it names a saved
-  copy, go to "After a run that did not finish". Where it says the test command must pass
-  first, narrow the test command to tests that pass on the unmutated file; where that
-  cannot be done, report it and stop. Never fix unrelated failing tests to get a run.
-  Otherwise fix what the message names.
-- `3` — the tool could not finish putting things back. Act on what the message says:
+- `2` — a refusal: this run mutated nothing. The message says why and what to do; do
+  that. Where it names a saved copy, go to "After a run that did not finish". Never fix
+  unrelated failing tests to get a run.
+- `3` — the tool could not finish putting things back, or failed unexpectedly. Act on
+  what the message says:
   - the file may still hold the mutation: fix the cause it names, then run `--restore`;
   - the file was put back and only the copy is left: fix the cause, then run `--discard`;
-  - the copy cannot be trusted: put the mutated text back by hand, then run `--discard`.
+  - the copy cannot be trusted: undo the mutation by hand, replacing the `--with` text
+    with the `--anchor` text, then run `--discard`;
+  - the tool failed unexpectedly: read the traceback, then follow "After a run that did
+    not finish".
 
 **MISSED**: every test passed without the check. Where the test command was narrower than
 the whole suite, run again with the whole suite before believing MISSED: a narrow command
-shows only that it does not cover the check. Where the whole suite cannot finish inside
-300 seconds, the tool refuses with exit 2; report that the narrower command does not cover
-the check and that the whole suite could not run under the limit, and leave the suite as
-it is. Once the whole suite reports MISSED, suspect the test before the check: the usual
-cause is an assertion that holds for the correct and the mutated code alike. Read it again
-and ask what value it takes under both, rather than adding a second test beside it.
+shows only that it does not cover the check. Where you already know the whole suite takes
+longer than 300 seconds, don't run it to prove that: widen the test command to the test
+modules that import the file instead. Where the wider run is refused because it did not
+finish in time, report the check as "not covered by <the narrower command>; the whole
+suite could not run inside the limit", and stop. Once the widest run you could make
+reports MISSED, suspect the test before the check: the usual cause is an assertion that
+holds for the correct and the mutated code alike. Read it again and ask what value it
+takes under both, rather than adding a second test beside it.
 
-**INVALID**: the mutated source does not import, so it tested nothing. The tool prints the
-last 40 lines of the test command's output to stderr, under a header, and the import error
-is there. Choose a replacement that parses and run again.
+**INVALID**: the mutated source does not import, so it tested nothing. The tool prints up
+to the last 40 lines of the test command's output, and at most 8192 bytes, to stderr under
+a header, and the import error is there. Choose a replacement that parses and run again.
 
 **UNKNOWN**: the test command named no failing test, or printed no `Ran N tests` line. The
 verdict line says how it ended: timed out, killed by a named signal, or its exit code. The
-tool prints the last 40 lines of the test command's output to stderr, or says it printed
-none. Act on the first of these that applies:
+tool prints the end of the test command's output to stderr, as for INVALID, or says it
+printed none. Act on the first of these that applies:
 
-- It timed out: the mutation removed a loop guard or an exit condition. Pick another
-  mutation for that check.
-- The output ends in a `SyntaxError` or `ImportError` raised from the mutated file: the
-  mutation does not import, as for INVALID. A test command that names a module, rather
-  than discovering tests, reports this as UNKNOWN. Choose a replacement that parses.
-- Anything else is a crash. Read the output, or with none, the exit code or signal,
-  before deciding anything.
+- It timed out: the mutation removed a loop guard or an exit condition. The output shows
+  where the suite was when it stopped. Pick another mutation for that check.
+- The output ends in a `SyntaxError`, or another exception raised while importing the
+  mutated file: the mutation does not import. A test command that names a module rather
+  than discovering tests reports this as UNKNOWN; an `ImportError` still reports INVALID.
+  Choose a replacement that parses.
+- It was killed by `SIGKILL` with no output: most likely one of the tool's two caps, on
+  memory or on CPU time. A suite that keeps several cores busy reaches the CPU cap sooner.
+- Anything else is a crash. Run the same command once more. If it reports UNKNOWN again,
+  pick a different mutation of the same check, and say in your report that the first one
+  crashed the suite.
 
 ## After a run that did not finish
 
@@ -110,9 +121,10 @@ run this from the same directory, with the same `--file`, as the run:
 python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --restore
 ```
 
-Exit 0 means the file is back. A refusal saying there is nothing to restore means only
-that no copy is recorded for that path as given from that directory, not that the file is
-clean; check that the path and directory match the run.
+Exit 0 means the file is back. A refusal saying there is nothing to restore means that no
+copy is recorded for that path as given from that directory. Where the directory and
+`--file` do match the run, the tool had already put the file back. Where they don't, run
+`--restore` again with the ones the run used.
 
 Never use `git restore` on the file: the check under test is usually uncommitted, and
 `git restore` discards it with the mutation. Never move the copy into place by hand:
@@ -129,16 +141,27 @@ python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --discard
 ```
 
 After a kill, the test command may still be running on the mutated code, in a session of
-its own. It stops by itself after 600 seconds of CPU time. To stop it sooner, find it by
-its command line, for example with `pgrep -af`, and kill it.
+its own. A suite using CPU stops by itself after 600 seconds of CPU time; one that is
+waiting never stops. Find it by its command line and stop it:
+
+```
+pgrep -af 'unittest tests.test_module'
+kill <pid>
+```
+
+The pattern can also match other processes, such as another run of the tool or of the
+same tests. Stop only the lines that are the killed run's test command.
 
 ## Limits
 
+- One mutation run at a time. The tool refuses a second run while one is in progress,
+  because while one file holds a mutation, every other run's baseline and verdict would
+  test it.
 - The tool keeps one cache of the mutated code from running stale:
   CPython bytecode (`__pycache__`). Coverage data, snapshot files and other output a
   mutated run writes stay as written; delete or regenerate them yourself.
-- One mutation of a file at a time. Putting the file back overwrites anything else
-  written to it during the run, so leave it alone until the tool exits.
+- Putting the file back overwrites anything else written to it during the run, so leave it
+  alone until the tool exits.
 
 ## Report
 

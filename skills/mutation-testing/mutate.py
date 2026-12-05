@@ -41,6 +41,7 @@ command must be a `python -m unittest` run: the verdicts read its output alone.
 import argparse
 import contextlib
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -51,7 +52,8 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import traceback
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from types import FrameType
 
@@ -100,8 +102,10 @@ MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 CPU_LIMIT_SECONDS = int(2 * DEFAULT_TIMEOUT_SECONDS)
 
 # How much of the test command's output UNKNOWN and INVALID show: the end is where a
-# crash, an import error or the timeout says what happened.
+# crash, an import error or the timeout says what happened. Bounded in bytes too, so one
+# enormous line cannot flood the reader.
 OUTPUT_TAIL_LINES = 40
+OUTPUT_TAIL_BYTES = 8192
 
 # The flags that recover a file after a run that did not finish, for the parser, the
 # messages and the skill to spell alike.
@@ -135,6 +139,12 @@ HANDLED_CACHES = ("CPython bytecode (`__pycache__`)",)
 # a kill of the tool and of the machine.
 STATE_DIR_NAME = "phx-mutation-testing"
 
+# Held with `flock` for the whole of a mutation run, so only one runs at a time: while one
+# file holds a mutation, every other run's baseline and verdict would test it. The kernel
+# releases it when the process dies, so a kill cannot leave it held. Its name cannot be a
+# copy's, which is a hash in hex.
+LOCK_FILE_NAME = ".lock"
+
 # The files in a copy directory: the original bytes, the mutated bytes a restore compares
 # the file against, and the modification time and path.
 COPY_ORIGINAL = "original"
@@ -162,6 +172,15 @@ RE_COLLECTION_ERROR = re.compile(r"^ERROR: \S+ \(unittest\.loader\._FailedTest\.
 # unittest's summary line. Its absence means the command was not a unittest run that
 # finished (a pytest usage error, a typo that exits 0), so no verdict can rest on it.
 RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+
+
+def print_stderr(text: str) -> None:
+    """Print `text` to stderr, or nothing where stderr was closed at startup.
+
+    `print(file=None)` writes to stdout, where a script reads the verdict.
+    """
+    if sys.stderr is not None:
+        print(text, file=sys.stderr)
 
 
 class Refusal(Exception):
@@ -379,13 +398,18 @@ def set_mtime_or_warn(path: Path, mtime_ns: int) -> None:
     except OSError as error:
         write_stderr(
             f"Warning: {path} holds its original bytes, but its modification time could "
-            f"not be set back ({error})\n"
+            f"not be set back ({error}). Delete the `__pycache__` entry for this module, "
+            "or stale bytecode from the mutation could run\n"
         )
 
 
 def put_back(path: Path, original: bytes, mtime_ns: int) -> None:
-    """Write the original bytes back to `path`, then its modification time."""
-    path.write_bytes(original)
+    """Write the original bytes back to `path`, then its modification time.
+
+    Flushed to the disk, because the copy is deleted next: a power loss must not leave a
+    truncated file with nothing to restore it from.
+    """
+    write_durably(path, original)
     set_mtime_or_warn(path, mtime_ns)
 
 
@@ -410,8 +434,9 @@ def untrusted_copy_message(path: Path, copy: Path, reason: str) -> str:
     """Say that the copy of `path` cannot be used, and the way out that does not need it."""
     return (
         f"the copy at {copy} cannot be trusted ({reason}), so it was not written over "
-        f"{path}, which may still hold the mutation. Put the mutated text back by hand, "
-        f"then run this tool with `--file {path} {DISCARD_FLAG}`"
+        f"{path}, which may still hold the mutation. Undo the mutation by hand: replace "
+        "the `--with` text with the `--anchor` text. Then run this tool with "
+        f"`--file {path} {DISCARD_FLAG}`"
     )
 
 
@@ -528,6 +553,23 @@ def guard_against_recursion(command: tuple[str, ...]) -> None:
         )
 
 
+def capped_limit(wanted: int, hard: int) -> int:
+    """Return `wanted`, or the hard limit where that is lower.
+
+    Raising a limit above the hard limit fails in the child, which stops the test command
+    starting at all; a sandbox may already hold the tool under a lower one.
+    """
+    if hard == resource.RLIM_INFINITY or wanted <= hard:
+        return wanted
+    return hard
+
+
+def set_capped_limit(kind: int, wanted: int) -> None:
+    """Set both limits of `kind` to `wanted`, capped by the current hard limit."""
+    limit = capped_limit(wanted, resource.getrlimit(kind)[1])
+    resource.setrlimit(kind, (limit, limit))
+
+
 def bound_child() -> None:
     """Cap the child's address space and CPU time, so a runaway mutation cannot take the
     machine, nor spin for ever once a kill the tool cannot catch has orphaned it.
@@ -538,8 +580,8 @@ def bound_child() -> None:
     capped process. Run standalone the test does catch removal, and the cap was verified
     directly: a child asking for 3 GiB raises MemoryError instead of taking the host.
     """
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
-    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
+    set_capped_limit(resource.RLIMIT_AS, MEMORY_LIMIT_BYTES)
+    set_capped_limit(resource.RLIMIT_CPU, CPU_LIMIT_SECONDS)
 
 
 def stop_group(process: subprocess.Popen) -> None:
@@ -562,6 +604,9 @@ def run_tests(
     extra_env: Mapping[str, str] | None = None,
 ) -> tuple[int | None, str]:
     """Run the suite, returning its exit code (None on a timeout) and both streams joined.
+
+    On a timeout the output is what the suite printed before it was stopped, followed by a
+    line saying it timed out.
 
     None rather than a number marks the timeout, since every negative number is already
     the code of a child killed by that signal.
@@ -590,7 +635,9 @@ def run_tests(
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        # Replaced rather than strict: a byte that is not UTF-8 must still give a verdict.
+        encoding="utf-8",
+        errors="replace",
         preexec_fn=bound_child,  # noqa: PLW1509
         start_new_session=True,
         # Colour codes on the `FAIL:` line would hide a real catch from RE_FAILING_TEST,
@@ -606,8 +653,9 @@ def run_tests(
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             stop_group(process)
-            process.communicate()
-            return None, f"timed out after {timeout:g}s without finishing"
+            # Kept: what the suite printed before it was stopped names the test that hung.
+            stdout, stderr = process.communicate()
+            return None, f"{stdout}{stderr}\ntimed out after {timeout:g}s without finishing\n"
         return process.returncode, stdout + stderr
     finally:
         stop_group(process)
@@ -627,43 +675,52 @@ def check_baseline(
     runs nothing reports MISSED for a check that is covered, so neither can be judged
     against a mutation.
     """
-    must_pass = "the test command must pass on the unmutated source first"
     try:
         code, output = run_tests(command, timeout, started=started)
-    except OSError as error:
+    except (OSError, subprocess.SubprocessError) as error:
         raise Refusal(
-            f"the test command could not be started ({error}); {must_pass}"
+            f"the test command could not be started ({error}); nothing was mutated. Check "
+            "the command: its program must exist and run from this directory"
         ) from error
     if code is None:
-        raise Refusal(f"the test command did not finish within the time limit; {must_pass}")
+        raise Refusal(
+            f"the test command did not finish within {timeout:g} seconds on the unmutated "
+            "file; nothing was mutated. Narrow it to the tests that cover the check"
+        )
     ran = RE_RAN.search(output)
     if not ran:
         raise Refusal(
-            f"the test command printed no `Ran N tests` line; {must_pass}, and the tool "
-            "reads `python -m unittest` output only"
+            "the test command printed no `Ran N tests` line; nothing was mutated. The tool "
+            "reads `python -m unittest` output only, so run the tests with it"
+        )
+    # Before the exit code: Python 3.12 and newer exit 5 when no tests ran.
+    if int(ran.group(1)) == 0:
+        raise Refusal(
+            "the test command ran 0 tests; nothing was mutated. Fix the command so that it "
+            "selects tests that cover the check"
         )
     if code != 0:
-        raise Refusal(f"the test command exited {code} on the unmutated source; {must_pass}")
-    if int(ran.group(1)) == 0:
-        raise Refusal(f"the test command ran 0 tests; {must_pass}")
+        raise Refusal(
+            f"the test command {how_it_ended(code)} on the unmutated file, so it fails "
+            "without the mutation; nothing was mutated. Narrow it to tests that pass"
+        )
 
 
 def show_tail(output: str) -> None:
     """Print the end of the test command's output to stderr, under a header saying so.
 
+    At most the last `OUTPUT_TAIL_LINES` lines, and at most `OUTPUT_TAIL_BYTES` of them.
     Where there is no output, the header says that instead, so the reader is not sent to
     read an empty block.
     """
     tail = output.splitlines()[-OUTPUT_TAIL_LINES:]
     if not tail:
-        print("--- the test command printed no output ---", file=sys.stderr)
+        print_stderr("--- the test command printed no output ---")
         return
-    print(
-        f"--- the last {OUTPUT_TAIL_LINES} lines of the test command's output ---",
-        file=sys.stderr,
-    )
-    for line in tail:
-        print(line, file=sys.stderr)
+    data = "\n".join(tail).encode("utf-8")
+    text = data[-OUTPUT_TAIL_BYTES:].decode("utf-8", "replace")
+    print_stderr("--- the end of the test command's output ---")
+    print_stderr(text)
 
 
 def how_it_ended(code: int | None) -> str:
@@ -679,11 +736,18 @@ def how_it_ended(code: int | None) -> str:
 def report(code: int | None, output: str) -> int:
     """Print the verdict and return the exit code the caller should use.
 
-    A timed-out run (`code` None) carries only the timeout message, which has no `Ran N
-    tests` line, so it reports UNKNOWN with the rest. INVALID and UNKNOWN show the end of
+    A timed-out run (`code` None) is UNKNOWN whatever it printed before it was stopped: a
+    failure it had already named was not the run's result. INVALID and UNKNOWN show the end of
     the output on stderr, since what to do next depends on it; the verdict line stays the
     only thing on stdout.
     """
+    if code is None:
+        print(
+            f"{VERDICT_UNKNOWN}  the test command timed out, so it proves nothing either "
+            "way; read its output"
+        )
+        show_tail(output)
+        return EXIT_NOT_CAUGHT
     if RE_COLLECTION_ERROR.search(output):
         print(
             f"{VERDICT_INVALID}  the mutated source does not import; the mutation is not a check"
@@ -800,7 +864,44 @@ def mutate(
     mutation, so the anchor lookup or the baseline would otherwise refuse for the wrong
     reason and never say how to recover. Raises `NotRestored` where putting the file
     back fails.
+
+    Holds the state directory's run lock throughout, so a second run is refused rather
+    than tested against this one's mutation.
     """
+    with run_lock(state_dir):
+        return mutate_locked(path, anchor, replacement, command, state_dir)
+
+
+@contextlib.contextmanager
+def run_lock(state_dir: Path) -> Iterator[None]:
+    """Hold the state directory's run lock, refusing where another run holds it."""
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        raise Refusal(cannot_save_message(state_dir, error)) from error
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise Refusal(
+                f"another mutation run is in progress (it holds {state_dir / LOCK_FILE_NAME});"
+                " only one runs at a time, because while one file holds a mutation every other"
+                " run's baseline and verdict would test it. Run this one after it exits"
+            ) from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def mutate_locked(
+    path: Path,
+    anchor: str,
+    replacement: str,
+    command: tuple[str, ...],
+    state_dir: Path,
+) -> int:
+    """The body of `mutate`, run while the run lock is held."""
     refuse_existing_copy(state_dir, path)
     original, mutated, mtime_ns = plan_mutation(path, anchor, replacement)
     refuse_unowned(path, path.stat().st_uid, os.geteuid())
@@ -843,10 +944,17 @@ def mutate(
         copy = save_copy(state_dir, path, original, mutated, mtime_ns)
         saved.append(copy)
         try:
-            print(f"original saved to {copy}", file=sys.stderr)
+            print_stderr(f"original saved to {copy}")
             path.write_bytes(mutated)
             # Inside the `try`, so a failure to set the time still puts the file back.
-            set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
+            try:
+                set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
+            except OSError as error:
+                raise Refusal(
+                    f"cannot set the modification time of {path} ({error}), which the tool "
+                    "needs to keep stale bytecode from running; the file was put back and "
+                    "nothing was tested"
+                ) from error
             # Bytecode compiled from the mutation is not written, so no later run can find
             # it; the restored modification time covers a cache written all the same.
             code, output = run_tests(
@@ -921,10 +1029,20 @@ def main(argv: list[str]) -> int:
             state_dir,
         )
     except Refusal as refusal:
-        print(f"Error: {refusal}", file=sys.stderr)
+        print_stderr(f"Error: {refusal}")
         return EXIT_REFUSED
     except NotRestored as failure:
-        print(f"Error: {failure}", file=sys.stderr)
+        print_stderr(f"Error: {failure}")
+        return EXIT_NOT_RESTORED
+    # Exit 1 means a verdict, so any other failure exits 3 with the way back named.
+    except Exception:  # noqa: BLE001
+        if sys.stderr is not None:
+            traceback.print_exc()
+        print_stderr(
+            "Error: the tool failed unexpectedly; the file may still hold the mutation. If a "
+            f"later run names a saved copy, run this tool with `--file {args.file} "
+            f"{RESTORE_FLAG}` to put the file back"
+        )
         return EXIT_NOT_RESTORED
 
 
