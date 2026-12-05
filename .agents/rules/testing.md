@@ -126,30 +126,37 @@ skipped item goes unnoticed.
 
 ## Mutation-test each check you add
 
-After adding a check to the code under test, disable it in place, confirm a test
-fails, and restore it before committing:
+After adding a check to the code under test, and before committing it, run the
+mutation tool to confirm a test fails without the check. The tool disables the check in
+place, runs the test command, and puts the file back itself. For a skill, and for a module
+under `scripts/`:
 
 ```
 uv run python skills/mutation-testing/mutate.py --file skills/writing-adrs/adr.py \
     --anchor 'if not target.exists():' --with 'if False:' \
     -- uv run --directory skills/writing-adrs python -m unittest discover -s tests -t .
+
+uv run python skills/mutation-testing/mutate.py --file scripts/ci/release_notes.py \
+    --anchor 'if not RE_VERSION.match(version):' --with 'if False:' \
+    -- uv run python -m unittest discover -s scripts -t . -p 'test_*.py'
 ```
 
 Only **CAUGHT** exits 0. What each verdict and exit code asks of you, and how to recover
 after a run that did not finish, is in
 [`skills/mutation-testing/SKILL.md`](../../skills/mutation-testing/SKILL.md).
 
-Say in the pull request which checks you mutated and what caught each; the run itself
-leaves nothing behind.
+Say in the pull request which checks you mutated and what caught each. A run that exits
+leaves nothing behind; after a kill the tool could not catch, recover as `SKILL.md` says.
 
 **When MISSED is masking rather than a gap.** Masking needs the runner to set the *same*
 state the check does, so the child inherits it either way and the effect is unobservable.
-In practice that is the two things `run_tests` sets — the address-space cap and the
-recursion flag — which confines the exception to checks inside `mutate.py` itself. It is
-not a general property of environment variables or resource limits: a module elsewhere
-setting one of its own is caught normally. So MISSED means what it says everywhere except
-there, and the question to ask is "does the runner set this too?", not "is it
-inheritable?". Where it does apply, verify by hand — mutate the check, run its module
+In practice that is anything `run_tests` or `mutate` puts in the child's environment or
+limits — the address-space and CPU caps, the recursion flag, the colour switches, and
+`PYTHONDONTWRITEBYTECODE` on the mutated run — which confines the exception to checks
+inside `mutate.py` itself. It is not a general property of environment variables or
+resource limits: a module elsewhere setting one of its own is caught normally. So MISSED
+means what it says everywhere except there, and the question to ask is "does the runner
+set this too?", not "is it inheritable?". Where it does apply, verify by hand — mutate the check, run its module
 directly (`uv run --directory skills/mutation-testing python -m unittest tests.test_mutate`),
 confirm the named case fails, then undo that one edit — and say so in the pull request, or
 the next reader takes MISSED for untested.

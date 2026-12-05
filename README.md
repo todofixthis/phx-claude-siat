@@ -19,7 +19,7 @@ See [notes on specific skills](#notes-on-specific-skills) below._
 | `accessibility-review`   | Auditing a React codebase for WCAG AA issues                    |
 | `creative-commits`*      | Creating Git commits with distinctive emoji-adorned messages    |
 | `domain-breakdown`       | Writing or updating a project's architecture or domain map      |
-| `mutation-testing`*      | Checking that a test fails without the check you added          |
+| `mutation-testing`*      | Checking that a Python test fails without the check you added   |
 | `nz-english`*            | Scanning for and correcting US English spellings                |
 | `receiving-code-review`* | Responding to review feedback on a pull request                 |
 | `reflection`             | Reviewing a session for friction and improving ecosystem files  |
@@ -53,15 +53,23 @@ Python package that generates a random emoji seed, which needs
 
 #### mutation-testing
 
-`mutation-testing` ships a tool that runs one mutation, so the skill needs **`python3`
-(3.12 or newer)** on your `PATH`. It also needs a POSIX system, and a test suite that runs
-with `python -m unittest`. You install nothing else. The tool uses only the standard
-library and builds no virtualenv.
+`mutation-testing` shows whether a test would fail if a check you added were removed. It
+is for Python code tested with `python -m unittest`. The tool refuses a suite that runs
+only under pytest.
 
-The tool edits the file you name in place, runs your tests, and writes the original bytes
-back before it exits. Before the edit, it saves a copy of the file outside your project.
-If something kills the tool before it can put the file back, the skill tells the agent to
-restore the file from that copy with the tool.
+The skill ships a tool, so it needs **`python3` (3.12 or newer)** on your `PATH` and a
+POSIX system. You install nothing else, because the tool uses only the standard library.
+The tool runs your test command twice and stops each run at 300 seconds. The file it
+edits must be owned by the user who runs the tool, because the tool sets the file's
+modification time.
+
+The tool edits the file in place and keeps the edit for the whole test run, so nothing
+else should write to that file until the tool exits. Before the edit, the tool saves a
+copy of the file under `$XDG_STATE_HOME/phx-mutation-testing`, or
+`~/.local/state/phx-mutation-testing` where `XDG_STATE_HOME` is unset. The tool puts the
+file back when it exits. If something kills the tool first, the next run on that file
+refuses until you run the tool with `--restore`. Don't recover with `git restore`. The
+check under test is usually uncommitted, and `git restore` discards it with the edit.
 
 #### nz-english
 
