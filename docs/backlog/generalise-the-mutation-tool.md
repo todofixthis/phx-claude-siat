@@ -79,17 +79,22 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05:
     session, so a hung suite outlives the failed test.
 17. The CPU cap, twice the timeout in CPU seconds, kills a suite that keeps more than two
     cores busy for the whole 300 seconds, since CPU time counts every thread. The verdict
-    then reads "killed by SIGKILL" with little output, the same as a kill for memory, so
-    the agent cannot tell which cap it reached.
+    then reads "killed by SIGKILL", and nothing in it says that the CPU cap was the cause.
+    The memory cap does not kill: under it Python raises `MemoryError`, which shows as
+    failing tests.
 18. One run at a time per state directory is a lock (`.lock`, held with `flock`). Running
     several mutations safely at once needs each run isolated from the others, so that one
     run's mutation is not loaded by another's suite.
+19. `--restore` takes no lock, so that it can recover a file whatever else is running.
+    Run on a file while a live run is mutating that file, it puts the original back
+    mid-run: that run's tests then execute the original, and its verdict is about no
+    mutation. `SKILL.md` sends the agent to `--restore` only after a run has ended.
 
 ## Why it is still worth doing
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 18 are cases where the tool's verdict, its clean-up or its report is
+stops. Items 9 to 19 are cases where the tool's verdict, its clean-up or its report is
 wrong or thin on the stack it does support. Item 9 can produce a wrong verdict; the rest
 leave a process, a directory or a message to deal with.
 
@@ -138,10 +143,12 @@ An item marked "decision first" starts with a decision recorded against
     kept another way, or the refusal stays and this item is deleted as decided.
 16. The end-to-end tests stop the suite's session as well as the tool when they time out.
 17. A suite that uses several cores is not killed before the wall-clock timeout, and a
-    kill at either cap says which cap it was, shown by a test.
+    kill at the CPU cap says that the cap was the cause, shown by a test.
 18. Decision first: the ADR's revisit condition on more than one edit in progress. Then
     two runs at once, on one file or two, each report a verdict about their own mutation
     only, shown by a test.
+19. `--restore` on a file that a live run is mutating refuses and says that the run is in
+    progress, and still recovers a file once no run holds it, shown by a test.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
