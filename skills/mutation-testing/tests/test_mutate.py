@@ -150,7 +150,11 @@ def counting(log: Path, command: tuple[str, ...]) -> tuple[str, ...]:
     return ("sh", "-c", 'echo ran >> "$1"; shift; exec "$@"', "sh", str(log), *command)
 
 
+# As unittest prints it: the progress line and a rule come first, so the ERROR line is not
+# at the start of the output.
 UNIMPORTABLE_OUTPUT = (
+    "E\n"
+    "======================================================================\n"
     "ERROR: test_demo (unittest.loader._FailedTest.test_demo)\n"
     "ImportError: Failed to import test module: test_demo\n"
     "Ran 1 test in 0.001s\n"
@@ -164,6 +168,22 @@ IMPORT_ERROR_OUTPUT = (
     "Ran 1 test in 0.001s\n"
 )
 RAISES_IMPORT_ERROR = emitting(IMPORT_ERROR_OUTPUT, 1)
+
+# A real catch whose assertion message quotes unittest's import-failure wording, as an
+# `assertIn` on that wording does when it fails. Caught, not uncollectable.
+QUOTES_IMPORT_FAILURE_OUTPUT = (
+    "FAIL: test_reports_it (m.C.test_reports_it)\n"
+    "AssertionError: 'Failed to import test module' not found in ''\n"
+    "Ran 1 test in 0.001s\n"
+)
+
+# A real catch whose assertion message quotes unittest's ERROR line for a module it could
+# not load, mid-line as a failure message puts it. Caught, not uncollectable.
+QUOTES_COLLECTION_LINE_OUTPUT = (
+    "FAIL: test_reports_it (m.C.test_reports_it)\n"
+    "AssertionError: 'ERROR: test_demo (unittest.loader._FailedTest.test_demo)' not found\n"
+    "Ran 1 test in 0.001s\n"
+)
 
 # The mutation most tests make, and the file it leaves while the mutated run is going.
 TARGET = "raise ValueError"
@@ -719,14 +739,34 @@ class ReportTests(unittest.TestCase):
         self.assertIn("timed out after 300s without finishing", err)
 
     def test_shows_the_end_of_the_output_for_invalid(self):
-        """The import error is what says which replacement to pick instead.
-
-        `assertTrue` rather than `assertIn`: a failure message quoting unittest's
-        import-failure wording would make a mutation run read this test's failure as
-        INVALID instead of CAUGHT.
-        """
+        """The import error is what says which replacement to pick instead."""
         _, err = self.streams(1, UNIMPORTABLE_OUTPUT)
-        self.assertTrue(UNIMPORTABLE_OUTPUT.splitlines()[1] in err.splitlines())
+        self.assertIn("Failed to import test module", err)
+
+    def test_says_so_where_the_output_is_empty(self):
+        """A suite that died silently must not point the reader at an empty block."""
+        _, err = self.streams(3, "")
+        self.assertIn("printed no output", err)
+
+    def test_states_the_exit_code_where_no_run_finished(self):
+        """With no `Ran N tests` line, the exit code is all there is to go on."""
+        out, _ = self.streams(3, "")
+        self.assertIn("exited 3", out)
+
+    def test_states_the_signal_that_killed_the_suite(self):
+        """A negative code is a signal, which says more by name than by number."""
+        out, _ = self.streams(-signal.SIGSEGV, "")
+        self.assertIn("SIGSEGV", out)
+
+    def test_states_a_timeout_on_the_verdict_line(self):
+        """A timed-out run has no exit code, so the verdict line says it timed out."""
+        out, _ = self.streams(None, "timed out after 300s without finishing")
+        self.assertIn("timed out", out)
+
+    def test_states_the_exit_code_of_an_unnamed_failure(self):
+        """A suite that failed without naming a test still has a code worth reading."""
+        out, _ = self.streams(1, "Ran 1 test in 0.001s\n\nKilled\n")
+        self.assertIn("exited 1", out)
 
     def test_shows_the_end_of_the_output_for_an_unnamed_failure(self):
         """A suite that failed without naming a test crashed, and the crash is in the tail."""
@@ -813,6 +853,18 @@ class ReportTests(unittest.TestCase):
         result, printed = self.verdict(1, UNIMPORTABLE_OUTPUT)
         self.assertEqual(result, 1)
         self.assertIn("INVALID", printed)
+
+    def test_calls_a_catch_quoting_the_import_failure_wording_caught(self):
+        """Only unittest's own ERROR line for a module it could not load marks INVALID."""
+        result, printed = self.verdict(1, QUOTES_IMPORT_FAILURE_OUTPUT)
+        self.assertEqual(result, 0)
+        self.assertIn("CAUGHT", printed)
+
+    def test_calls_a_catch_quoting_the_collection_line_mid_line_caught(self):
+        """The ERROR line marks INVALID only at the start of a line, where unittest puts it."""
+        result, printed = self.verdict(1, QUOTES_COLLECTION_LINE_OUTPUT)
+        self.assertEqual(result, 0)
+        self.assertIn("CAUGHT", printed)
 
     def test_does_not_call_a_test_raising_importerror_invalid(self):
         """Matching the bare exception would invert the exit code on a genuine catch."""

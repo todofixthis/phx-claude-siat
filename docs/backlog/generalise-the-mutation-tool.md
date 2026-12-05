@@ -19,8 +19,10 @@ Known when the skill was designed:
 1. The verdicts parse `python -m unittest` output only. Under any other runner, the
    tool's first run of the test command prints no `Ran N tests` line, so the tool refuses
    with exit 2 before mutating anything.
-2. INVALID relies on the wording `unittest` uses for an import failure,
-   `Failed to import test module`.
+2. INVALID relies on the ERROR line `unittest` prints for a test module it could not
+   load, whose test id sits in `unittest.loader._FailedTest`. A test command that names a
+   module rather than discovering tests prints a bare traceback instead, which reports
+   UNKNOWN.
 3. The tool is POSIX-only. It sets the suite's limits through `preexec_fn`, and Windows
    has no `resource` module, so the import fails there.
 4. The 300-second timeout for each run is fixed.
@@ -69,15 +71,9 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05:
     file's modification time, which needs ownership, so it refuses such a file before the
     baseline unless it runs as root. Where only setting the time fails during a restore,
     the tool warns and finishes rather than exiting 3. What stays open is a way to mutate
-    such a file at all.
-16. INVALID matches `Failed to import test module` anywhere in the output. A test whose
-    failure message quotes that wording, as an `assertIn` on it does, makes a real catch
-    read as INVALID. The tool's own suite met this in the first review round and rewrote
-    the test.
-17. UNKNOWN for a run with no `Ran N tests` line does not report the test command's exit
-    code or signal. A suite that dies without printing, such as through `os._exit`, shows
-    an empty tail.
-18. The end-to-end tests in [`test_end_to_end.py`][] bound each run of the tool with a
+    such a file at all. Both paths are tested only with mocks, because the build container
+    ran as root.
+16. The end-to-end tests in [`test_end_to_end.py`][] bound each run of the tool with a
     timeout. That timeout stops the tool, but not a suite the tool started in its own
     session, so a hung suite outlives the failed test.
 
@@ -85,9 +81,9 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05:
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 18 are cases where the tool's verdict, its clean-up or its report is
-wrong or thin on the stack it does support. Items 9 and 16 can produce a wrong verdict;
-the rest leave a process, a directory or a message to deal with.
+stops. Items 9 to 16 are cases where the tool's verdict, its clean-up or its report is
+wrong or thin on the stack it does support. Item 9 can produce a wrong verdict; the rest
+leave a process, a directory or a message to deal with.
 
 ## Complications
 
@@ -108,8 +104,9 @@ An item marked "decision first" starts with a decision recorded against
 1. Decision first: whether another runner, pytest included, is a new stack under that
    ADR, and whether `.pytest_cache` is a cache its revisit condition names. Then the tool
    parses that runner's output, and an end-to-end test runs a real suite under it.
-2. INVALID rests on a signal other than the wording, or a test pins the wording to each
-   supported Python version.
+2. A mutation that will not import reports INVALID whether the test command names a
+   module or discovers tests, and a test pins unittest's ERROR line to each supported
+   Python version.
 3. Decision first, as item 1. Then the tool runs on Windows, or refuses there with a
    message rather than an import error, shown by a test.
 4. The timeout can be set per run, and `SKILL.md` and the drift test name the flag.
@@ -132,10 +129,7 @@ An item marked "decision first" starts with a decision recorded against
 15. A file the user does not own can be mutated without setting its time, with the
     bytecode guarantee kept another way, or the refusal stays and this item is deleted as
     decided.
-16. A failing test whose message quotes the import-failure wording reports CAUGHT, shown
-    by a test.
-17. UNKNOWN reports the test command's exit code or signal, shown by a test.
-18. The end-to-end tests stop the suite's session as well as the tool when they time out.
+16. The end-to-end tests stop the suite's session as well as the tool when they time out.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
