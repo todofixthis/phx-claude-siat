@@ -83,9 +83,17 @@ last 40 lines of the test command's output to stderr, under a header, and the im
 is there. Choose a replacement that parses and run again.
 
 **UNKNOWN**: the test command named no failing test, or printed no `Ran N tests` line. The
-tool prints the last 40 lines of the test command's output to stderr. Where they say the
-run timed out, the mutation removed a loop guard or an exit condition: pick another
-mutation for that check. Anything else is a crash: read it before deciding anything.
+verdict line says how it ended: timed out, killed by a named signal, or its exit code. The
+tool prints the last 40 lines of the test command's output to stderr, or says it printed
+none. Act on the first of these that applies:
+
+- It timed out: the mutation removed a loop guard or an exit condition. Pick another
+  mutation for that check.
+- The output ends in a `SyntaxError` or `ImportError` raised from the mutated file: the
+  mutation does not import, as for INVALID. A test command that names a module, rather
+  than discovering tests, reports this as UNKNOWN. Choose a replacement that parses.
+- Anything else is a crash. Read the output, or with none, the exit code or signal,
+  before deciding anything.
 
 ## After a run that did not finish
 

@@ -151,10 +151,13 @@ DELETING_PREFIX = ".deleting-"
 # maintainer pasting this into a pull request needs to know which one caught the change.
 RE_FAILING_TEST = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.MULTILINE)
 
-# unittest's own wording when a module will not import, which is what a mutation breaking
-# the syntax produces. Matching the bare exception name instead would call a *passing*
-# mutation invalid whenever a test legitimately raises ImportError.
-RE_COLLECTION_ERROR = re.compile(r"Failed to import test module")
+# unittest's own ERROR line for a test module it could not load, which is what a mutation
+# breaking the syntax produces under discovery: the test id sits in
+# `unittest.loader._FailedTest`. Matching the bare exception name would call a *passing*
+# mutation invalid whenever a test legitimately raises ImportError, and matching unittest's
+# "Failed to import test module" wording anywhere would do the same to a real catch whose
+# assertion message quotes it.
+RE_COLLECTION_ERROR = re.compile(r"^ERROR: \S+ \(unittest\.loader\._FailedTest\.", re.MULTILINE)
 
 # unittest's summary line. Its absence means the command was not a unittest run that
 # finished (a pytest usage error, a typo that exits 0), so no verdict can rest on it.
@@ -646,14 +649,31 @@ def check_baseline(
 
 
 def show_tail(output: str) -> None:
-    """Print the end of the test command's output to stderr, under a header saying so."""
+    """Print the end of the test command's output to stderr, under a header saying so.
+
+    Where there is no output, the header says that instead, so the reader is not sent to
+    read an empty block.
+    """
     tail = output.splitlines()[-OUTPUT_TAIL_LINES:]
+    if not tail:
+        print("--- the test command printed no output ---", file=sys.stderr)
+        return
     print(
         f"--- the last {OUTPUT_TAIL_LINES} lines of the test command's output ---",
         file=sys.stderr,
     )
     for line in tail:
         print(line, file=sys.stderr)
+
+
+def how_it_ended(code: int | None) -> str:
+    """Say how the test command ended: timed out, killed by a named signal, or its code."""
+    if code is None:
+        return "timed out"
+    if code < 0:
+        with contextlib.suppress(ValueError):
+            return f"was killed by {signal.Signals(-code).name}"
+    return f"exited {code}"
 
 
 def report(code: int | None, output: str) -> int:
@@ -674,8 +694,8 @@ def report(code: int | None, output: str) -> int:
         # No `Ran N tests` line: the command was not a unittest run that finished, so a
         # pass proves nothing was tested and a failure proves nothing was caught.
         print(
-            f"{VERDICT_UNKNOWN}  the output has no `Ran N tests` line, so the command "
-            "did not run `python -m unittest` to the end; read its output"
+            f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} with no `Ran N tests` "
+            "line, so it did not run `python -m unittest` to the end; read its output"
         )
         show_tail(output)
         return EXIT_NOT_CAUGHT
@@ -687,7 +707,8 @@ def report(code: int | None, output: str) -> int:
         # The suite failed without naming a case: it was killed or it crashed. Calling
         # that CAUGHT would report the check as covered on the strength of a timeout.
         print(
-            f"{VERDICT_UNKNOWN}  the suite exited {code} but named no failing test; read its output"
+            f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} but named no failing "
+            "test; read its output"
         )
         show_tail(output)
         return EXIT_NOT_CAUGHT
