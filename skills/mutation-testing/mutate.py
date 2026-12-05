@@ -94,6 +94,20 @@ DEFAULT_TIMEOUT_SECONDS = 300.0
 # Generous for a unit-test suite, and far below what it takes to trouble the machine.
 MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 
+# CPU seconds after which the suite is stopped by the kernel, not by the tool. The timeout
+# covers a suite the tool is watching; this covers one orphaned by a kill the tool cannot
+# catch, which would otherwise spin in the mutation's endless loop with nothing over it.
+CPU_LIMIT_SECONDS = int(2 * DEFAULT_TIMEOUT_SECONDS)
+
+# How much of the test command's output UNKNOWN and INVALID show: the end is where a
+# crash, an import error or the timeout says what happened.
+OUTPUT_TAIL_LINES = 40
+
+# The flags that recover a file after a run that did not finish, for the parser, the
+# messages and the skill to spell alike.
+RESTORE_FLAG = "--restore"
+DISCARD_FLAG = "--discard"
+
 # Set in the child's environment to the command it is running, as JSON; seeing the same
 # command again means a nested run of the suite already in progress, which would spawn
 # itself without end.
@@ -115,7 +129,7 @@ SignalHandler = Callable[[int, FrameType | None], object] | int | None
 MUTATED_MTIME_OFFSET_NS = 2_000_000_000
 
 # The caches of the mutated code the tool keeps from running stale, for the skill to name.
-HANDLED_CACHES = ("CPython bytecode (__pycache__)",)
+HANDLED_CACHES = ("CPython bytecode (`__pycache__`)",)
 
 # Under the user's state directory, which a restart does not clear: the copy must outlive
 # a kill of the tool and of the machine.
@@ -248,8 +262,8 @@ def copy_exists_message(path: Path, copy: Path) -> str:
     return (
         f"{path} has a saved original at {copy}, so a run on it did not finish and the "
         "file may still hold its mutation. Run this tool with "
-        f"`--file {path} --restore` to put the original back (it refuses where the file "
-        f"changed since), or `--file {path} --discard` to delete the copy and keep the "
+        f"`--file {path} {RESTORE_FLAG}` to put the original back (it refuses where the file "
+        f"changed since), or `--file {path} {DISCARD_FLAG}` to delete the copy and keep the "
         "file as it is"
     )
 
@@ -351,10 +365,25 @@ def set_mtime(path: Path, mtime_ns: int) -> None:
     os.utime(path, ns=(path.stat().st_atime_ns, mtime_ns))
 
 
+def set_mtime_or_warn(path: Path, mtime_ns: int) -> None:
+    """Set the original modification time back, warning rather than raising where it fails.
+
+    Called once the original bytes are back. Failing the restore for the time alone would
+    keep the copy, and every `--restore` after would fail the same way.
+    """
+    try:
+        set_mtime(path, mtime_ns)
+    except OSError as error:
+        write_stderr(
+            f"Warning: {path} holds its original bytes, but its modification time could "
+            f"not be set back ({error})\n"
+        )
+
+
 def put_back(path: Path, original: bytes, mtime_ns: int) -> None:
-    """Write the original bytes and modification time back to `path`."""
+    """Write the original bytes back to `path`, then its modification time."""
     path.write_bytes(original)
-    set_mtime(path, mtime_ns)
+    set_mtime_or_warn(path, mtime_ns)
 
 
 def not_restored_message(path: Path, copy: Path, error: OSError) -> str:
@@ -362,7 +391,7 @@ def not_restored_message(path: Path, copy: Path, error: OSError) -> str:
     return (
         f"could not put {path} back ({error}), so it may still hold the mutation; the "
         f"original is kept at {copy}. Once the cause is fixed, run this tool with "
-        f"`--file {path} --restore`"
+        f"`--file {path} {RESTORE_FLAG}`"
     )
 
 
@@ -370,15 +399,25 @@ def copy_not_removed_message(path: Path, copy: Path, error: OSError) -> str:
     """Say that `path` was put back but its copy is left over, and how to remove it."""
     return (
         f"{path} was put back, but its copy at {copy} could not be removed ({error}). "
-        f"Once the cause is fixed, run this tool with `--file {path} --discard`"
+        f"Once the cause is fixed, run this tool with `--file {path} {DISCARD_FLAG}`"
     )
 
 
-def read_copy(copy: Path) -> tuple[bytes, bytes, int]:
-    """Return a copy's original bytes, mutated bytes and modification time.
+def untrusted_copy_message(path: Path, copy: Path, reason: str) -> str:
+    """Say that the copy of `path` cannot be used, and the way out that does not need it."""
+    return (
+        f"the copy at {copy} cannot be trusted ({reason}), so it was not written over "
+        f"{path}, which may still hold the mutation. Put the mutated text back by hand, "
+        f"then run this tool with `--file {path} {DISCARD_FLAG}`"
+    )
+
+
+def read_copy(path: Path, copy: Path) -> tuple[bytes, bytes, int]:
+    """Return the original bytes, mutated bytes and modification time in `path`'s copy.
 
     The original is checked against the hash saved beside it, so a copy a crash damaged
-    is never written over the file.
+    is never written over the file. Neither fault clears on a retry, so the message names
+    the way out by hand.
     """
     try:
         original = (copy / COPY_ORIGINAL).read_bytes()
@@ -388,14 +427,11 @@ def read_copy(copy: Path) -> tuple[bytes, bytes, int]:
         expected = meta["original_sha256"]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise NotRestored(
-            f"the copy at {copy} cannot be read ({error}); the file, which may still hold "
-            "the mutation, was left as it is, and the copy is kept"
+            untrusted_copy_message(path, copy, f"it cannot be read: {error}")
         ) from error
     if hashlib.sha256(original).hexdigest() != expected:
         raise NotRestored(
-            f"the original saved at {copy} does not match the hash saved with it, so it "
-            "was not written over the file; the file, which may still hold the mutation, "
-            "was left as it is, and the copy is kept"
+            untrusted_copy_message(path, copy, "the original does not match its saved hash")
         )
     return original, mutated, mtime_ns
 
@@ -412,14 +448,14 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
         raise Refusal(f"{path} has no saved original under {state_dir}; nothing to restore")
-    original, mutated, mtime_ns = read_copy(copy)
+    original, mutated, mtime_ns = read_copy(path, copy)
     try:
         try:
             current = path.read_bytes()
         except FileNotFoundError:
             current = None
         if current == original:
-            set_mtime(path, mtime_ns)
+            set_mtime_or_warn(path, mtime_ns)
             done = f"{path} already held the original; set its modification time back"
         # `startswith` takes in the whole mutation as well as its prefixes; the original
         # itself was handled above, so only its proper prefixes reach here.
@@ -430,7 +466,7 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
             raise Refusal(
                 f"{path} changed after the mutation, so restoring would overwrite that "
                 f"change; the original is kept at {copy}. Once the file is as you want it, "
-                f"`--file {path} --discard` removes the copy"
+                f"`--file {path} {DISCARD_FLAG}` removes the copy"
             )
     except OSError as error:
         raise NotRestored(not_restored_message(path, copy, error)) from error
@@ -452,10 +488,23 @@ def discard_copy(state_dir: Path, path: Path) -> str:
         raise NotRestored(
             f"could not delete the copy at {copy} ({error}); the copy is kept and {path} "
             "was left as it is. Once the cause is fixed, run this tool with "
-            f"`--file {path} --discard` again, or with `--file {path} --restore` if the "
+            f"`--file {path} {DISCARD_FLAG}` again, or with `--file {path} {RESTORE_FLAG}` if the "
             "file still holds the mutation"
         ) from error
     return f"deleted the copy at {copy}; {path} is as it was"
+
+
+def refuse_unowned(path: Path, owner: int, euid: int) -> None:
+    """Refuse a file whose owner is not the effective user, unless that user is root.
+
+    The tool sets the file's modification time on the way in and out, and only the owner
+    or root may set it. Refused before the baseline, so nothing runs or changes.
+    """
+    if euid != 0 and owner != euid:
+        raise Refusal(
+            f"{path} is owned by user {owner}, not by you (user {euid}); the tool must set "
+            "the file's modification time, which only its owner can, so nothing was mutated"
+        )
 
 
 def guard_against_recursion(command: tuple[str, ...]) -> None:
@@ -477,7 +526,8 @@ def guard_against_recursion(command: tuple[str, ...]) -> None:
 
 
 def bound_child() -> None:
-    """Cap the child's address space, so a runaway mutation cannot take the machine.
+    """Cap the child's address space and CPU time, so a runaway mutation cannot take the
+    machine, nor spin for ever once a kill the tool cannot catch has orphaned it.
 
     Mutating this away reports MISSED rather than CAUGHT, and the test is still worth
     keeping. A mutation run is itself capped, so its child inherits the same limit and a
@@ -486,6 +536,7 @@ def bound_child() -> None:
     directly: a child asking for 3 GiB raises MemoryError instead of taking the host.
     """
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
 
 
 def stop_group(process: subprocess.Popen) -> None:
@@ -594,16 +645,30 @@ def check_baseline(
         raise Refusal(f"the test command ran 0 tests; {must_pass}")
 
 
+def show_tail(output: str) -> None:
+    """Print the end of the test command's output to stderr, under a header saying so."""
+    tail = output.splitlines()[-OUTPUT_TAIL_LINES:]
+    print(
+        f"--- the last {OUTPUT_TAIL_LINES} lines of the test command's output ---",
+        file=sys.stderr,
+    )
+    for line in tail:
+        print(line, file=sys.stderr)
+
+
 def report(code: int | None, output: str) -> int:
     """Print the verdict and return the exit code the caller should use.
 
     A timed-out run (`code` None) carries only the timeout message, which has no `Ran N
-    tests` line, so it reports UNKNOWN with the rest.
+    tests` line, so it reports UNKNOWN with the rest. INVALID and UNKNOWN show the end of
+    the output on stderr, since what to do next depends on it; the verdict line stays the
+    only thing on stdout.
     """
     if RE_COLLECTION_ERROR.search(output):
         print(
             f"{VERDICT_INVALID}  the mutated source does not import; the mutation is not a check"
         )
+        show_tail(output)
         return EXIT_NOT_CAUGHT
     if not RE_RAN.search(output):
         # No `Ran N tests` line: the command was not a unittest run that finished, so a
@@ -612,6 +677,7 @@ def report(code: int | None, output: str) -> int:
             f"{VERDICT_UNKNOWN}  the output has no `Ran N tests` line, so the command "
             "did not run `python -m unittest` to the end; read its output"
         )
+        show_tail(output)
         return EXIT_NOT_CAUGHT
     if code == 0:
         print(f"{VERDICT_MISSED}   every test passed without the check, so no test covers it")
@@ -623,6 +689,7 @@ def report(code: int | None, output: str) -> int:
         print(
             f"{VERDICT_UNKNOWN}  the suite exited {code} but named no failing test; read its output"
         )
+        show_tail(output)
         return EXIT_NOT_CAUGHT
     print(f"{VERDICT_CAUGHT}   {len(caught)} failing test(s)")
     for name in caught:
@@ -715,6 +782,7 @@ def mutate(
     """
     refuse_existing_copy(state_dir, path)
     original, mutated, mtime_ns = plan_mutation(path, anchor, replacement)
+    refuse_unowned(path, path.stat().st_uid, os.geteuid())
 
     suite: list[subprocess.Popen] = []
     # The copy, once saved; until then a signal has nothing to put back.
@@ -778,8 +846,8 @@ def mutate(
 def refuse_flags_beside_recovery(args: argparse.Namespace) -> None:
     """Refuse `--restore` or `--discard` beside each other or a mutation's flags."""
     if args.restore and args.discard:
-        raise Refusal("--restore and --discard cannot be combined; give one")
-    flag = "--restore" if args.restore else "--discard"
+        raise Refusal(f"{RESTORE_FLAG} and {DISCARD_FLAG} cannot be combined; give one")
+    flag = RESTORE_FLAG if args.restore else DISCARD_FLAG
     if args.anchor is not None or args.replacement is not None or args.test_command:
         raise Refusal(f"{flag} takes --file alone; drop --anchor, --with and the test command")
 
@@ -793,12 +861,12 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--with", dest="replacement", help="text to put in the anchor's place")
     parser.add_argument(
-        "--restore",
+        RESTORE_FLAG,
         action="store_true",
         help="put the file back from the copy a run that did not finish left behind",
     )
     parser.add_argument(
-        "--discard",
+        DISCARD_FLAG,
         action="store_true",
         help="delete the copy a run that did not finish left behind, and keep the file",
     )
@@ -819,8 +887,8 @@ def main(argv: list[str]) -> int:
             return 0
         if args.anchor is None:
             raise Refusal(
-                "--anchor is missing; give the exact text to replace, or --restore or "
-                "--discard to recover a file"
+                "--anchor is missing; give the exact text to replace, or "
+                f"{RESTORE_FLAG} or {DISCARD_FLAG} to recover a file"
             )
         if args.replacement is None:
             raise Refusal("--with is missing; give the text to put in the anchor's place")
