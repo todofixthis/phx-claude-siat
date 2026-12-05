@@ -21,7 +21,8 @@ behind is the input to whatever runs next, and that is usually a commit. So befo
 writes, the tool saves the original to a copy under `$XDG_STATE_HOME/phx-mutation-testing`
 (`~/.local/state/phx-mutation-testing` where that is unset), outside your tree, and says
 where. It puts the file back on a return, an exception, Ctrl-C, `SIGTERM` and `SIGHUP`,
-then deletes the copy. While a copy exists, the tool refuses to mutate that file again.
+then deletes the copy. While a copy exists for any file, the tool refuses to mutate: that
+file may still hold its mutation, which every later run's tests could load.
 
 After a kill the tool cannot catch, such as `SIGKILL` or an out-of-memory kill, the file
 may still hold the mutation. Put it back with the tool, not by hand:
@@ -69,15 +70,31 @@ EXIT_NOT_RESTORED = 3
 MINIMUM_PYTHON = (3, 12)
 
 
-# Called before any function definition, and written without `X | Y` annotations, so an older
-# Python reaches the message and not a TypeError.
+# Defined before `require_python`, which prints through it, and so written, like that
+# function, without `X | Y` annotations.
+def print_stderr(text: str) -> None:
+    """Print `text` to stderr, or nothing where stderr cannot take it.
+
+    Never raises for the stream's sake: an exception here would skip the step after the
+    message, or escape `main` and exit 1, which means a verdict. Where stderr was closed
+    at startup it is None, and `print(file=None)` would write to stdout, where a script
+    reads the verdict. Where it is a pipe whose reader has gone the write raises OSError,
+    and where it was closed since, ValueError.
+    """
+    if sys.stderr is not None:
+        with contextlib.suppress(OSError, ValueError):
+            print(text, file=sys.stderr)
+
+
+# Called before any other function definition, and written without `X | Y` annotations, so
+# an older Python reaches the message and not a TypeError.
 def require_python(found: tuple) -> None:
     """Exit 2 with a message where `found` is older than the supported floor."""
     if found < MINIMUM_PYTHON:
-        sys.stderr.write(
+        print_stderr(
             "Error: mutate.py needs Python "
             f"{'.'.join(map(str, MINIMUM_PYTHON))} or newer; this is "
-            f"{'.'.join(map(str, found[:3]))}\n"
+            f"{'.'.join(map(str, found[:3]))}"
         )
         raise SystemExit(EXIT_REFUSED)
 
@@ -172,15 +189,6 @@ RE_COLLECTION_ERROR = re.compile(r"^ERROR: \S+ \(unittest\.loader\._FailedTest\.
 # unittest's summary line. Its absence means the command was not a unittest run that
 # finished (a pytest usage error, a typo that exits 0), so no verdict can rest on it.
 RE_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
-
-
-def print_stderr(text: str) -> None:
-    """Print `text` to stderr, or nothing where stderr was closed at startup.
-
-    `print(file=None)` writes to stdout, where a script reads the verdict.
-    """
-    if sys.stderr is not None:
-        print(text, file=sys.stderr)
 
 
 class Refusal(Exception):
@@ -279,7 +287,7 @@ def copy_dir(state_dir: Path, path: Path) -> Path:
     return state_dir / hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
 
 
-def copy_exists_message(path: Path, copy: Path) -> str:
+def copy_exists_message(path: Path | str, copy: Path) -> str:
     """Say that `path` already has a copy, and how to recover or discard it."""
     return (
         f"{path} has a saved original at {copy}, so a run on it did not finish and the "
@@ -290,11 +298,60 @@ def copy_exists_message(path: Path, copy: Path) -> str:
     )
 
 
+def unnamed_copy_message(copy: Path) -> str:
+    """Say that a copy exists whose metadata does not name its file, and how to recover."""
+    return (
+        f"the copy at {copy} does not record which file it was saved for, so a run on "
+        "some file did not finish and that file may still hold its mutation. Run this tool "
+        f"with `--file <path> {RESTORE_FLAG}`, where <path> is the file that run mutated"
+    )
+
+
+def saved_copies(state_dir: Path) -> list[Path]:
+    """Return every copy directory under `state_dir`, in name order.
+
+    The lock is a file, and a directory an interrupted save or delete left is not a copy:
+    nothing removes those, so counting them would refuse every later run.
+    """
+    return sorted(
+        entry
+        for entry in state_dir.iterdir()
+        if not entry.name.startswith((STAGING_PREFIX, DELETING_PREFIX)) and entry.is_dir()
+    )
+
+
+def copy_owner(copy: Path) -> str | None:
+    """Return the path of the file `copy` was saved for, or None where it does not say."""
+    try:
+        owner = json.loads((copy / COPY_META).read_text(encoding="utf-8"))["path"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return owner if isinstance(owner, str) else None
+
+
 def refuse_existing_copy(state_dir: Path, path: Path) -> None:
-    """Refuse a file that already has a copy: an earlier run may have left it mutated."""
-    copy = copy_dir(state_dir, path)
-    if copy.exists():
-        raise Refusal(copy_exists_message(path, copy))
+    """Refuse while any file has a copy: an earlier run may have left that file mutated.
+
+    Any file, not only `path`: a file left mutated is loaded by every later run's tests,
+    whichever file that run mutates. The message names the file the copy belongs to, from
+    the copy's metadata, and this run's own file as it was given where the copy is its own.
+    """
+    try:
+        copies = saved_copies(state_dir)
+    except OSError as error:
+        raise Refusal(cannot_save_message(state_dir, error)) from error
+    if not copies:
+        return
+    own = copy_dir(state_dir, path)
+    if own in copies:
+        raise Refusal(copy_exists_message(path, own))
+    owner = copy_owner(copies[0])
+    if owner is None:
+        raise Refusal(unnamed_copy_message(copies[0]))
+    raise Refusal(
+        f"{copy_exists_message(owner, copies[0])}. No mutation run starts while any file "
+        f"has a saved original, so {path} was not mutated; run this one again afterwards"
+    )
 
 
 def cannot_save_message(state_dir: Path, error: OSError) -> str:
@@ -403,14 +460,21 @@ def set_mtime_or_warn(path: Path, mtime_ns: int) -> None:
         )
 
 
-def put_back(path: Path, original: bytes, mtime_ns: int) -> None:
+def put_back(path: Path, original: bytes, mtime_ns: int, *, warn: bool = True) -> None:
     """Write the original bytes back to `path`, then its modification time.
 
     Flushed to the disk, because the copy is deleted next: a power loss must not leave a
     truncated file with nothing to restore it from.
+
+    `warn` is False only where nothing ran against the mutation: a time that cannot be set
+    back then leaves no stale bytecode to warn of.
     """
     write_durably(path, original)
-    set_mtime_or_warn(path, mtime_ns)
+    if warn:
+        set_mtime_or_warn(path, mtime_ns)
+    else:
+        with contextlib.suppress(OSError):
+            set_mtime(path, mtime_ns)
 
 
 def not_restored_message(path: Path, copy: Path, error: OSError) -> str:
@@ -674,6 +738,9 @@ def check_baseline(
     A suite that already fails reports CAUGHT for a check no test covers, and one that
     runs nothing reports MISSED for a check that is covered, so neither can be judged
     against a mutation.
+
+    Where the command failed, or printed no `Ran N tests` line, the end of its output goes
+    to stderr first: the refusal says that it failed, and only the output says why.
     """
     try:
         code, output = run_tests(command, timeout, started=started)
@@ -689,6 +756,7 @@ def check_baseline(
         )
     ran = RE_RAN.search(output)
     if not ran:
+        show_tail(output)
         raise Refusal(
             "the test command printed no `Ran N tests` line; nothing was mutated. The tool "
             "reads `python -m unittest` output only, so run the tests with it"
@@ -700,9 +768,12 @@ def check_baseline(
             "selects tests that cover the check"
         )
     if code != 0:
+        show_tail(output)
         raise Refusal(
             f"the test command {how_it_ended(code)} on the unmutated file, so it fails "
-            "without the mutation; nothing was mutated. Narrow it to tests that pass"
+            "without the mutation; nothing was mutated. Narrow it to tests that pass. Where "
+            "the tests pass when run by hand, the tool's "
+            f"{MEMORY_LIMIT_BYTES // 2**30} GiB cap on address space is the likely cause"
         )
 
 
@@ -835,14 +906,17 @@ def write_stderr(text: str) -> None:
         os.write(2, text.encode("utf-8", "backslashreplace"))
 
 
-def restore_and_delete_copy(path: Path, original: bytes, mtime_ns: int, copy: Path) -> None:
+def restore_and_delete_copy(
+    path: Path, original: bytes, mtime_ns: int, copy: Path, *, warn: bool = True
+) -> None:
     """Put the file back, then delete its copy; where the write fails, the copy stays.
 
     Raises `NotRestored` saying which step failed: a failed write leaves the file perhaps
-    still mutated, while a failed delete leaves only the copy over a restored file.
+    still mutated, while a failed delete leaves only the copy over a restored file. `warn`
+    is passed to `put_back`.
     """
     try:
-        put_back(path, original, mtime_ns)
+        put_back(path, original, mtime_ns, warn=warn)
     except OSError as error:
         raise NotRestored(not_restored_message(path, copy, error)) from error
     try:
@@ -860,10 +934,10 @@ def mutate(
 ) -> int:
     """Mutate, test, restore, report. The source is restored however this exits.
 
-    An existing copy is refused before the file is read: after a kill the file holds the
-    mutation, so the anchor lookup or the baseline would otherwise refuse for the wrong
-    reason and never say how to recover. Raises `NotRestored` where putting the file
-    back fails.
+    A copy that exists, for any file, is refused before the file is read: after a kill
+    this file may hold the mutation, so the anchor lookup or the baseline would otherwise
+    refuse for the wrong reason and never say how to recover. Raises `NotRestored` where
+    putting the file back fails.
 
     Holds the state directory's run lock throughout, so a second run is refused rather
     than tested against this one's mutation.
@@ -888,6 +962,12 @@ def run_lock(state_dir: Path) -> Iterator[None]:
                 f"another mutation run is in progress (it holds {state_dir / LOCK_FILE_NAME});"
                 " only one runs at a time, because while one file holds a mutation every other"
                 " run's baseline and verdict would test it. Run this one after it exits"
+            ) from error
+        except OSError as error:
+            raise Refusal(
+                f"cannot lock {state_dir / LOCK_FILE_NAME} ({error}): the state directory's "
+                "file system cannot take a lock, so nothing was mutated. Set `XDG_STATE_HOME` "
+                "to a directory on a file system that can"
             ) from error
         yield
     finally:
@@ -943,6 +1023,8 @@ def mutate_locked(
             )
         copy = save_copy(state_dir, path, original, mutated, mtime_ns)
         saved.append(copy)
+        # Whether the test command may have run against the mutation.
+        tested = True
         try:
             print_stderr(f"original saved to {copy}")
             path.write_bytes(mutated)
@@ -950,6 +1032,7 @@ def mutate_locked(
             try:
                 set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
             except OSError as error:
+                tested = False
                 raise Refusal(
                     f"cannot set the modification time of {path} ({error}), which the tool "
                     "needs to keep stale bytecode from running; the file was put back and "
@@ -966,7 +1049,7 @@ def mutate_locked(
             # default action; this way a signal arriving mid-restore is caught by
             # `restore_and_resume`, which writes the same bytes again and tolerates the
             # copy being gone. Before the write, this puts back what is already there.
-            restore_and_delete_copy(path, original, mtime_ns, copy)
+            restore_and_delete_copy(path, original, mtime_ns, copy, warn=tested)
     finally:
         reinstate_handlers(previous)
     return report(code, output)
@@ -1036,8 +1119,7 @@ def main(argv: list[str]) -> int:
         return EXIT_NOT_RESTORED
     # Exit 1 means a verdict, so any other failure exits 3 with the way back named.
     except Exception:  # noqa: BLE001
-        if sys.stderr is not None:
-            traceback.print_exc()
+        print_stderr(traceback.format_exc().rstrip("\n"))
         print_stderr(
             "Error: the tool failed unexpectedly; the file may still hold the mutation. If a "
             f"later run names a saved copy, run this tool with `--file {args.file} "

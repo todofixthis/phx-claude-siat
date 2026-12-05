@@ -21,6 +21,7 @@ the parsing this module exists to do.
 """
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import io
@@ -42,6 +43,7 @@ from mutate import (
     COPY_MUTATED,
     COPY_ORIGINAL,
     CPU_LIMIT_SECONDS,
+    DELETING_PREFIX,
     DISCARD_FLAG,
     EXIT_NOT_RESTORED,
     EXIT_REFUSED,
@@ -53,7 +55,9 @@ from mutate import (
     OUTPUT_TAIL_LINES,
     RECURSION_FLAG,
     RESTORE_FLAG,
+    STAGING_PREFIX,
     STATE_DIR_NAME,
+    VERDICT_CAUGHT,
     NotRestored,
     Refusal,
     capped_limit,
@@ -66,6 +70,7 @@ from mutate import (
     main,
     mutate,
     plan_mutation,
+    print_stderr,
     put_back,
     refuse_unowned,
     reinstate_handlers,
@@ -215,6 +220,12 @@ WAIT_SECONDS = 15.0
 # Reset in every process a test starts: a job a non-interactive shell backgrounds inherits
 # SIGINT as ignored, and the test would then wait out its sleep.
 TOOL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def default_signals() -> None:
+    """Give a process a test starts the default disposition for each signal it may be sent."""
+    for number in TOOL_SIGNALS:
+        signal.signal(number, signal.SIG_DFL)
 
 
 def sleeping(pid_file: Path, passes_while: Path | None = None) -> tuple[str, ...]:
@@ -391,6 +402,33 @@ class ToolProcessTestCase(StateDirTestCase):
         self.addCleanup(self.stop_tool, process)
         return process
 
+    def run_tool_with_dead_stderr(
+        self, anchor: str, command: tuple[str, ...]
+    ) -> subprocess.CompletedProcess:
+        """Run a mutation of the fixture to its exit, with stderr a pipe nobody reads.
+
+        The read end is closed before the tool starts, so every write the tool makes to
+        stderr fails as a write does once the reader of a pipeline has gone.
+        """
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            return subprocess.run(
+                (sys.executable, str(MUTATE_SCRIPT), "--file", str(self.path))
+                + ("--anchor", anchor, "--with", TARGET_REPLACEMENT, "--", *command),
+                check=False,
+                env=self.environment(),
+                # The test starts no threads, so a preexec_fn is safe here.
+                preexec_fn=default_signals,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=write_end,
+                text=True,
+                timeout=WAIT_SECONDS,
+            )
+        finally:
+            os.close(write_end)
+
     def stop_tool(self, process: subprocess.Popen) -> None:
         """Kill the tool where a failed test left it running, and reap it."""
         if process.poll() is None:
@@ -413,6 +451,29 @@ class ToolProcessTestCase(StateDirTestCase):
     def state_entries(self) -> list[str]:
         """Name what the tool's state directory holds; nothing, where it was never made."""
         return copies(self.tool_state_dir)
+
+
+class PrintStderrTests(unittest.TestCase):
+    """Unit tests for ``print_stderr()``: a message that cannot be printed changes nothing."""
+
+    def test_prints_the_text_and_a_newline(self):
+        """The fixture passes: on a working stderr the message arrives whole."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            print_stderr("a message")
+        self.assertEqual(err.getvalue(), "a message\n")
+
+    def test_returns_where_the_reader_has_gone(self):
+        """A broken pipe raised here would escape `main` and exit 1, which means a verdict."""
+        with contextlib.redirect_stderr(BrokenStream()):
+            self.assertIsNone(print_stderr("a message"))
+
+    def test_returns_where_the_stream_is_closed(self):
+        """A closed stream raises ValueError, which must not end the run either."""
+        stream = io.StringIO()
+        stream.close()
+        with unittest.mock.patch("sys.stderr", stream):
+            self.assertIsNone(print_stderr("a message"))
 
 
 class FindOccurrencesTests(unittest.TestCase):
@@ -535,11 +596,16 @@ class PlanMutationTests(SourceFileTestCase):
 class CheckBaselineTests(unittest.TestCase):
     """Unit tests for ``check_baseline()``: the unmutated run every mutation rests on."""
 
+    def refusal_and_stderr(self, command: tuple[str, ...], **kwargs: float) -> tuple[str, str]:
+        """Return the message `check_baseline` refuses `command` with, and what it printed."""
+        err = io.StringIO()
+        with self.assertRaises(Refusal) as raised, contextlib.redirect_stderr(err):
+            check_baseline(command, **kwargs)
+        return str(raised.exception), err.getvalue()
+
     def refusal(self, command: tuple[str, ...], **kwargs: float) -> str:
         """Return the message `check_baseline` refuses `command` with."""
-        with self.assertRaises(Refusal) as raised:
-            check_baseline(command, **kwargs)
-        return str(raised.exception)
+        return self.refusal_and_stderr(command, **kwargs)[0]
 
     def test_accepts_a_passing_unittest_run(self):
         """The ordinary case: a suite that passes is the one a mutation can be judged against."""
@@ -548,6 +614,30 @@ class CheckBaselineTests(unittest.TestCase):
     def test_refuses_a_suite_that_already_fails(self):
         """A suite failing before the mutation reports CAUGHT for a check no test covers."""
         self.assertIn("Narrow it to tests that pass", self.refusal(FAILS))
+
+    def test_shows_why_a_failing_suite_failed(self):
+        """The refusal alone does not say which test failed, or that the suite crashed."""
+        _, err = self.refusal_and_stderr(FAILS)
+        self.assertIn("AssertionError: 1 != 2", err)
+
+    def test_names_the_memory_cap_for_a_suite_that_passes_by_hand(self):
+        """A suite can pass by hand and fail under the cap, and nothing else says so."""
+        message = self.refusal(FAILS)
+        self.assertIn(
+            "Where the tests pass when run by hand, the tool's "
+            f"{MEMORY_LIMIT_BYTES // 2**30} GiB cap on address space is the likely cause",
+            message,
+        )
+
+    def test_shows_what_a_command_that_is_not_unittest_printed(self):
+        """A narrow command that crashed at import says so only in its output."""
+        _, err = self.refusal_and_stderr(("python3", "-c", "print('1 passed')"))
+        self.assertIn("1 passed", err)
+
+    def test_shows_no_output_for_a_run_of_no_tests(self):
+        """Only the two refusals whose cause is in the output print it."""
+        _, err = self.refusal_and_stderr(emitting("Ran 0 tests in 0.000s\n\nOK\n", 0))
+        self.assertEqual(err, "")
 
     def test_refuses_output_that_is_not_unittest(self):
         """A pytest summary has no `Ran N tests` line, so no verdict could rest on it."""
@@ -581,7 +671,7 @@ class CheckBaselineTests(unittest.TestCase):
     def test_refuses_a_command_that_will_not_finish(self):
         """A baseline that hangs would hold the tool for the whole bound before any mutation."""
         message = self.refusal(("python3", "-c", "import time; time.sleep(30)"), timeout=1)
-        self.assertIn("Narrow it", message)
+        self.assertIn("did not finish within 1 seconds", message)
 
     def test_refuses_a_command_that_cannot_start(self):
         """A missing program is a refusal with a message, not a traceback."""
@@ -782,6 +872,15 @@ class RequirePythonTests(unittest.TestCase):
             require_python((3, 11))
         self.assertEqual(raised.exception.code, EXIT_REFUSED)
         self.assertIn("3.12", err.getvalue())
+
+    def test_refuses_with_exit_2_where_stderr_has_no_reader(self):
+        """A message that cannot be printed must not turn the refusal into a traceback."""
+        with (
+            contextlib.redirect_stderr(BrokenStream()),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            require_python((3, 11))
+        self.assertEqual(raised.exception.code, EXIT_REFUSED)
 
     def test_accepts_the_floor(self):
         """The floor itself is supported, so refusing it would lock out the tested version."""
@@ -1461,10 +1560,111 @@ class MutateTests(StateDirTestCase):
         self.assertIn(str(copy), err.getvalue())
 
     def test_leaves_the_source_alone_when_the_copy_cannot_be_saved(self):
-        """No copy means no recovery after a kill, so the tool must not mutate at all."""
-        with self.assertRaises(Refusal), contextlib.redirect_stderr(io.StringIO()):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.unwritable_state_dir())
-        self.assertEqual(self.source(), SOURCE)
+        """No copy means no recovery after a kill, so the tool must not mutate at all.
+
+        Only the save fails: the lock is taken and the baseline runs and passes first.
+        """
+        log = self.path.parent / "runs.log"
+        with (
+            unittest.mock.patch("mutate.write_durably", side_effect=OSError("disk full")),
+            self.assertRaises(Refusal) as raised,
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        self.assertEqual(
+            (
+                "cannot save the original" in str(raised.exception),
+                log.read_text(encoding="utf-8").splitlines(),
+                self.source(),
+                sorted(entry.name for entry in self.state_dir.iterdir()),
+            ),
+            (True, ["ran"], SOURCE, [LOCK_FILE_NAME]),
+        )
+
+    def test_refuses_at_the_lock_where_the_state_directory_cannot_be_made(self):
+        """With nowhere to keep a copy, the run stops before the baseline and any write."""
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal) as raised:
+            mutate(
+                self.path,
+                TARGET,
+                TARGET_REPLACEMENT,
+                counting(log, PASSES),
+                self.unwritable_state_dir(),
+            )
+        self.assertEqual(
+            ("cannot save the original" in str(raised.exception), log.exists(), self.source()),
+            (True, False, SOURCE),
+        )
+
+    def test_refuses_where_the_file_system_cannot_take_a_lock(self):
+        """A lock that fails for any reason but being held touched nothing, so it is exit 2."""
+        log = self.path.parent / "runs.log"
+        with (
+            unittest.mock.patch(
+                "mutate.fcntl.flock", side_effect=OSError(errno.ENOLCK, "No locks available")
+            ),
+            self.assertRaises(Refusal) as raised,
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        self.assertEqual(
+            ("cannot take a lock" in str(raised.exception), log.exists(), self.source()),
+            (True, False, SOURCE),
+        )
+
+    def other_file(self) -> Path:
+        """Return a second source file beside the fixture, holding the same text."""
+        other = self.path.parent / "other.py"
+        other.write_bytes(SOURCE.encode("utf-8"))
+        return other
+
+    def test_refuses_while_another_file_has_a_copy(self):
+        """A file a killed run left mutated would be loaded by this run's tests."""
+        self.leave_mutated()
+        other = self.other_file()
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal) as raised:
+            mutate(other, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        owner = self.path.resolve()
+        message = str(raised.exception)
+        self.assertEqual(
+            (
+                message.startswith(f"{owner} has a saved original"),
+                f"`--file {owner} {RESTORE_FLAG}`" in message,
+                log.exists(),
+                other.read_bytes(),
+            ),
+            (True, True, False, SOURCE.encode("utf-8")),
+        )
+
+    def test_refuses_while_a_copy_that_names_no_file_exists(self):
+        """A copy whose metadata is gone still marks some file as perhaps mutated."""
+        copy = self.leave_mutated()
+        (copy / COPY_META).unlink()
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal) as raised:
+            mutate(
+                self.other_file(),
+                TARGET,
+                TARGET_REPLACEMENT,
+                counting(log, PASSES),
+                self.state_dir,
+            )
+        message = str(raised.exception)
+        self.assertEqual(
+            (
+                f"the copy at {copy} does not record which file" in message,
+                RESTORE_FLAG in message,
+                log.exists(),
+            ),
+            (True, True, False),
+        )
+
+    def test_runs_beside_directories_an_interrupted_save_or_delete_left(self):
+        """Nothing removes those directories, so refusing on them would refuse every run."""
+        (self.state_dir / f"{STAGING_PREFIX}stray").mkdir()
+        (self.state_dir / f"{DELETING_PREFIX}stray").mkdir()
+        code, printed = self.run_mutate(PASSES)
+        self.assertEqual((code, "MISSED" in printed), (1, True))
 
     def test_refuses_a_file_left_mutated_by_a_killed_run(self):
         """Read before the anchor, or the refusal would blame the anchor and never name the way back."""
@@ -1490,11 +1690,11 @@ class MutateTests(StateDirTestCase):
         self.assertTrue(copy_dir(self.state_dir, self.path).is_dir())
 
     def test_deletes_the_copy_when_stopped_before_the_write(self):
-        """A failure printing where the copy is must not leave a stale copy over the original."""
+        """A failure between saving the copy and the write must not leave a stale copy."""
         with (
-            self.assertRaises(BrokenPipeError),
+            unittest.mock.patch("mutate.print_stderr", side_effect=RuntimeError("boom")),
+            self.assertRaises(RuntimeError),
             contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(BrokenStream()),
         ):
             mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
         self.assertEqual(copies(self.state_dir), [])
@@ -1502,7 +1702,7 @@ class MutateTests(StateDirTestCase):
     def test_leaves_the_source_alone_when_the_baseline_fails(self):
         """A baseline that fails stops the run before any write, after exactly one run."""
         log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal):
+        with self.assertRaises(Refusal), contextlib.redirect_stderr(io.StringIO()):
             mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, FAILS), self.state_dir)
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["ran"])
         self.assertEqual(self.source(), SOURCE)
@@ -1616,6 +1816,19 @@ class MutateTests(StateDirTestCase):
                 warned.called,
             ),
             (True, SOURCE, [], False),
+        )
+
+    def test_does_not_warn_of_stale_bytecode_where_nothing_ran_against_the_mutation(self):
+        """The run stopped before the mutated tests, so no bytecode of the mutation exists."""
+        with (
+            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+            self.assertRaises(Refusal),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        self.assertEqual(
+            (warned.called, self.source(), copies(self.state_dir)), (False, SOURCE, [])
         )
 
     def test_refuses_a_second_run_while_one_is_in_progress(self):
@@ -1831,6 +2044,35 @@ class MainTests(ToolProcessTestCase):
         self.assertIn("Error:", err.getvalue())
         self.assertIn("appears 2 times", err.getvalue())
 
+    def test_exits_refused_where_stderr_has_no_reader(self):
+        """The message cannot be printed, and the exit code must still say it was a refusal."""
+        done = self.run_tool_with_dead_stderr("if missing:", PASSES)
+        self.assertEqual((done.returncode, self.source()), (EXIT_REFUSED, SOURCE))
+
+    def test_gives_its_verdict_where_stderr_has_no_reader(self):
+        """The line saying where the copy is cannot be printed, and the run must go on."""
+        done = self.run_tool_with_dead_stderr(TARGET, reacting(self.path, REAL_FAILURE, 1))
+        self.assertEqual(
+            (done.returncode, done.stdout.split()[:1], self.source(), self.state_entries()),
+            (0, [VERDICT_CAUGHT], SOURCE, []),
+        )
+
+    def test_returns_the_refusal_exit_code_while_another_file_has_a_copy(self):
+        """A copy for any file refuses the run with exit 2 and names the file it is for."""
+        self.leave_mutated(self.tool_state_dir)
+        other = self.path.parent / "other.py"
+        other.write_bytes(SOURCE.encode("utf-8"))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(
+                ["--file", str(other), "--anchor", TARGET, "--with", TARGET_REPLACEMENT, "--"]
+                + list(PASSES)
+            )
+        self.assertEqual(
+            (code, str(self.path.resolve()) in err.getvalue(), other.read_bytes()),
+            (EXIT_REFUSED, True, SOURCE.encode("utf-8")),
+        )
+
     def test_returns_the_refusal_exit_code_for_a_command_that_cannot_start(self):
         """A missing test program is a refusal the caller can script on, not a traceback."""
         err = io.StringIO()
@@ -1915,6 +2157,18 @@ class MainTests(ToolProcessTestCase):
             ),
             (EXIT_NOT_RESTORED, True, True, True),
         )
+
+    def test_exits_not_restored_where_the_traceback_cannot_be_printed(self):
+        """A crash whose traceback has no reader must still exit 3, never 1."""
+        with (
+            unittest.mock.patch("mutate.mutate", side_effect=RuntimeError("boom")),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(BrokenStream()),
+        ):
+            code = main(
+                ["--file", str(self.path), "--anchor", TARGET, "--with", "x", "--", "y"]
+            )
+        self.assertEqual(code, EXIT_NOT_RESTORED)
 
     def test_restores_while_another_run_holds_the_lock(self):
         """Recovery must never wait on, or be refused by, a run in progress."""
