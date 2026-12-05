@@ -37,6 +37,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from collections.abc import Callable
 from pathlib import Path
 
 import mutate as mutate_module
@@ -344,12 +345,44 @@ def copies(state_dir: Path) -> list[str]:
     return sorted(entry.name for entry in state_dir.iterdir() if entry.name != LOCK_FILE_NAME)
 
 
-def hold_lock(test: unittest.TestCase, state_dir: Path) -> None:
-    """Hold the run lock under `state_dir` for the rest of `test`, as a running tool does."""
+# A process ID for a stand-in lock holder, which no test ever signals.
+HOLDER_PID = 424242
+
+
+def hold_lock(
+    test: unittest.TestCase, state_dir: Path, holder: int | None = HOLDER_PID
+) -> None:
+    """Hold the run lock under `state_dir` for the rest of `test`, as a running tool does.
+
+    The lock file records `holder` as the process holding it, or nothing where that is
+    None, as it is in the moment between a run taking the lock and recording itself.
+    """
     state_dir.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
     test.addCleanup(os.close, descriptor)
     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.ftruncate(descriptor, 0)
+    if holder is not None:
+        os.pwrite(descriptor, str(holder).encode(), 0)
+
+
+def hold_file_lock(test: unittest.TestCase, path: Path) -> None:
+    """Hold the lock on the file itself for the rest of `test`, as a run mutating it does."""
+    descriptor = os.open(path, os.O_RDWR)
+    test.addCleanup(os.close, descriptor)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def file_lock_is_free(path: Path) -> bool:
+    """Return whether the lock on the file itself can be taken now."""
+    descriptor = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
 
 
 def lock_is_free(state_dir: Path) -> bool:
@@ -1645,6 +1678,29 @@ class DefaultStateDirTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/elsewhere/state"}):
             self.assertEqual(default_state_dir(), Path("/elsewhere/state") / STATE_DIR_NAME)
 
+    def test_ignores_a_value_that_is_not_absolute(self):
+        """A relative value would put the copy in whatever tree the tool was started from,
+        and a later `--restore` from another directory would not find it."""
+        expected = Path.home() / ".local" / "state" / STATE_DIR_NAME
+        for value in ("state", "~/state"):
+            with (
+                self.subTest(value=value),
+                unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": value}),
+            ):
+                self.assertEqual(default_state_dir(), expected)
+
+    def test_refuses_where_there_is_no_home_directory_to_fall_back_to(self):
+        """With nowhere to keep a copy, the tool must say so, not raise from `Path.home`."""
+        with (
+            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": ""}),
+            unittest.mock.patch.object(
+                mutate_module.Path, "home", side_effect=RuntimeError("no home directory")
+            ),
+            self.assertRaises(Refusal) as raised,
+        ):
+            default_state_dir()
+        self.assertIn("`XDG_STATE_HOME`", str(raised.exception))
+
     def test_falls_back_when_it_is_unset_or_empty(self):
         """The XDG default applies to an empty value as to a missing one."""
         expected = Path.home() / ".local" / "state" / STATE_DIR_NAME
@@ -2395,12 +2451,207 @@ class MutateTests(StateDirTestCase):
             mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
         self.assertEqual(
             (
-                "another mutation run" in str(raised.exception),
+                "another run of this tool is in progress" in str(raised.exception),
                 log.exists(),
                 self.source(),
                 copies(self.state_dir),
             ),
             (True, False, SOURCE, []),
+        )
+
+    def test_names_the_run_in_progress_and_how_to_stop_it(self):
+        """The reader must know that run cleans up after itself, and which process it is."""
+        hold_lock(self, self.state_dir)
+        with self.assertRaises(Refusal) as raised:
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        message = str(raised.exception)
+        for named in (
+            f"process {HOLDER_PID}",
+            "That run puts the file back itself",
+            f"`kill {HOLDER_PID}`",
+            "never `kill -9`",
+        ):
+            with self.subTest(named=named):
+                self.assertIn(named, message)
+
+    def test_refuses_a_run_in_progress_that_has_not_recorded_itself(self):
+        """A run holds the lock for a moment before its process ID is in the lock file."""
+        hold_lock(self, self.state_dir, holder=None)
+        with self.assertRaises(Refusal) as raised:
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        self.assertIn("run this again to read its process ID", str(raised.exception))
+
+    def test_records_its_own_process_in_the_lock_file(self):
+        """The refusal another run gives names this ID, so it must be this run's own."""
+        record = self.path.parent / "lock-holder"
+        lock = self.state_dir / LOCK_FILE_NAME
+        self.run_mutate(
+            recording(self.path, record, f"Path({str(lock)!r}).read_text()", every_run=True)
+        )
+        self.assertEqual(
+            record.read_text(encoding="utf-8").splitlines(), [str(os.getpid())] * 2
+        )
+
+    def test_records_only_its_own_process_over_a_longer_stale_one(self):
+        """A stale ID left longer than this one must not leave digits after it."""
+        self.state_dir.joinpath(LOCK_FILE_NAME).write_text("9" * 20, encoding="utf-8")
+        record = self.path.parent / "lock-holder"
+        lock = self.state_dir / LOCK_FILE_NAME
+        self.run_mutate(recording(self.path, record, f"Path({str(lock)!r}).read_text()"))
+        self.assertEqual(record.read_text(encoding="utf-8").splitlines(), [str(os.getpid())])
+
+    def test_refuses_a_file_another_run_is_mutating(self):
+        """A run under another state directory sees no lock there and no copy, and would take
+        this run's mutation for the original."""
+        hold_file_lock(self, self.path)
+        log = self.path.parent / "runs.log"
+        with self.assertRaises(Refusal) as raised:
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        self.assertEqual(
+            (
+                f"is mutating {self.path}" in str(raised.exception),
+                log.exists(),
+                self.source(),
+                copies(self.state_dir),
+            ),
+            (True, False, SOURCE, []),
+        )
+
+    def test_holds_the_lock_on_the_file_through_both_runs(self):
+        """Taken before the baseline and kept until the file is back, or a second run could
+        read the file between the two."""
+        record = self.path.parent / "file-lock"
+        script = (
+            "import fcntl, os, sys\n"
+            "from pathlib import Path\n"
+            f"path = Path({str(self.path)!r})\n"
+            f"unchanged = path.read_bytes() == {SOURCE.encode()!r}\n"
+            "descriptor = os.open(path, os.O_RDWR)\n"
+            "try:\n"
+            "    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "    state = 'free'\n"
+            "except BlockingIOError:\n"
+            "    state = 'held'\n"
+            f"with open({str(record)!r}, 'a') as handle:\n"
+            "    handle.write(state + '\\n')\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r} if unchanged else {REAL_FAILURE!r})\n"
+            "sys.exit(0 if unchanged else 1)\n"
+        )
+        self.run_mutate(("python3", "-c", script))
+        self.assertEqual(record.read_text(encoding="utf-8").splitlines(), ["held", "held"])
+
+    def test_does_not_pass_the_file_to_the_suite_open(self):
+        """An inherited descriptor would keep the lock held by a suite that outlived the tool."""
+        record = self.path.parent / "inherited"
+        script = (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            f"path = {str(self.path)!r}\n"
+            f"unchanged = Path(path).read_bytes() == {SOURCE.encode()!r}\n"
+            "source = os.stat(path)\n"
+            "inherited = 0\n"
+            "for descriptor in range(3, 256):\n"
+            "    try:\n"
+            "        found = os.fstat(descriptor)\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "    inherited += (found.st_dev, found.st_ino) == (source.st_dev, source.st_ino)\n"
+            f"with open({str(record)!r}, 'a') as handle:\n"
+            "    handle.write(str(inherited) + '\\n')\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r} if unchanged else {REAL_FAILURE!r})\n"
+            "sys.exit(0 if unchanged else 1)\n"
+        )
+        self.run_mutate(("python3", "-c", script))
+        self.assertEqual(record.read_text(encoding="utf-8").splitlines(), ["0", "0"])
+
+    def test_frees_the_lock_on_the_file_after_a_run(self):
+        """A lock kept on the file would refuse every later run on it."""
+        self.run_mutate(PASSES)
+        self.assertTrue(file_lock_is_free(self.path))
+
+    def test_refuses_a_file_it_cannot_open_for_writing(self):
+        """Found before the baseline and before a copy is saved, so nothing is left behind.
+
+        The open is made to fail, since permission bits do not bind root.
+        """
+        real_open = os.open
+        log = self.path.parent / "runs.log"
+        for number in (errno.EACCES, errno.EPERM, errno.EROFS):
+
+            def refuse_the_source(
+                path: Path, flags: int, *args: int, number: int = number
+            ) -> int:
+                """Fail to open the fixture for writing, and open anything else as usual."""
+                if Path(path) == self.path and flags & os.O_RDWR:
+                    raise OSError(number, os.strerror(number))
+                return real_open(path, flags, *args)
+
+            with self.subTest(number=number):
+                with (
+                    unittest.mock.patch("mutate.os.open", side_effect=refuse_the_source),
+                    self.assertRaises(Refusal) as raised,
+                ):
+                    mutate(
+                        self.path,
+                        TARGET,
+                        TARGET_REPLACEMENT,
+                        counting(log, PASSES),
+                        self.state_dir,
+                    )
+                self.assertEqual(
+                    (
+                        f"{self.path} cannot be written" in str(raised.exception),
+                        log.exists(),
+                        self.source(),
+                        copies(self.state_dir),
+                    ),
+                    (True, False, SOURCE, []),
+                )
+
+    def test_carries_on_where_the_file_itself_cannot_be_locked(self):
+        """A file system with no locks leaves no other place to keep the source, so the run
+        goes on without that lock."""
+        real_flock = fcntl.flock
+        source = os.stat(self.path)
+
+        for number in (errno.ENOLCK, errno.EOPNOTSUPP):
+
+            def no_lock_on_the_source(
+                descriptor: int, operation: int, number: int = number
+            ) -> None:
+                """Fail to lock the fixture, and lock anything else as usual."""
+                found = os.fstat(descriptor)
+                if (found.st_dev, found.st_ino) == (source.st_dev, source.st_ino):
+                    raise OSError(number, os.strerror(number))
+                real_flock(descriptor, operation)
+
+            with (
+                self.subTest(number=number),
+                unittest.mock.patch("mutate.fcntl.flock", side_effect=no_lock_on_the_source),
+            ):
+                code, printed = self.run_mutate(PASSES)
+                self.assertEqual((code, VERDICT_MISSED in printed), (1, True))
+
+    def test_refuses_where_locking_the_file_fails_some_other_way(self):
+        """Only a file system that cannot lock is passed over; any other failure stops the run."""
+        real_flock = fcntl.flock
+        source = os.stat(self.path)
+        log = self.path.parent / "runs.log"
+
+        def broken_lock_on_the_source(descriptor: int, operation: int) -> None:
+            """Fail to lock the fixture with an input-output error."""
+            found = os.fstat(descriptor)
+            if (found.st_dev, found.st_ino) == (source.st_dev, source.st_ino):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            real_flock(descriptor, operation)
+
+        with (
+            unittest.mock.patch("mutate.fcntl.flock", side_effect=broken_lock_on_the_source),
+            self.assertRaises(Refusal) as raised,
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        self.assertEqual(
+            (f"cannot lock {self.path}" in str(raised.exception), log.exists()), (True, False)
         )
 
     def test_frees_the_lock_after_a_run(self):
@@ -2726,16 +2977,139 @@ class MainTests(ToolProcessTestCase):
             )
         self.assertEqual(code, EXIT_NOT_RESTORED)
 
-    def test_restores_while_another_run_holds_the_lock(self):
-        """Recovery must never wait on, or be refused by, a run in progress."""
-        self.leave_mutated(self.tool_state_dir)
+    def recover(self, flag: str) -> tuple[int, str]:
+        """Run main() with `flag` on the fixture, returning its exit code and its stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["--file", str(self.path), flag])
+        return code, err.getvalue()
+
+    def test_refuses_to_recover_while_a_run_holds_the_lock(self):
+        """Putting the file back under a live run makes that run test the original and
+        report MISSED; the copy that exists then is the live run's own."""
+        copy = self.leave_mutated(self.tool_state_dir)
         hold_lock(self, self.tool_state_dir)
-        with (
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
+        for flag in (RESTORE_FLAG, DISCARD_FLAG):
+            with self.subTest(flag=flag):
+                code, message = self.recover(flag)
+                self.assertEqual(
+                    (code, f"`kill {HOLDER_PID}`" in message, self.source(), copy.is_dir()),
+                    (EXIT_REFUSED, True, MUTATED_SOURCE, True),
+                )
+
+    def test_holds_the_lock_for_the_whole_of_a_recovery(self):
+        """Tested and let go, the lock would let a run start while the file is half put back."""
+        for flag, action in (
+            (RESTORE_FLAG, "restore_from_copy"),
+            (DISCARD_FLAG, "discard_copy"),
         ):
-            code = main(["--file", str(self.path), RESTORE_FLAG])
-        self.assertEqual((code, self.source()), (0, SOURCE))
+            self.leave_mutated(self.tool_state_dir)
+            held = []
+            real = getattr(mutate_module, action)
+
+            def spy(
+                state_dir: Path,
+                path: Path,
+                real: Callable[[Path, Path], str] = real,
+                held: list[bool] = held,
+            ) -> str:
+                """Record whether the run lock is held, then recover as usual."""
+                held.append(not lock_is_free(state_dir))
+                return real(state_dir, path)
+
+            with (
+                self.subTest(flag=flag),
+                unittest.mock.patch(f"mutate.{action}", side_effect=spy),
+            ):
+                code, _ = self.recover(flag)
+                self.assertEqual((code, held), (0, [True]))
+
+    def test_frees_the_lock_after_a_recovery(self):
+        """A lock kept after the recovery would refuse the run it was made for."""
+        self.leave_mutated(self.tool_state_dir)
+        self.recover(RESTORE_FLAG)
+        self.assertTrue(lock_is_free(self.tool_state_dir))
+
+    def test_makes_no_state_directory_to_find_nothing_to_restore(self):
+        """Where no run ever started there is no lock to take, and nothing to write."""
+        code, message = self.recover(RESTORE_FLAG)
+        self.assertEqual(
+            (code, "nothing to restore" in message, self.tool_state_dir.exists()),
+            (EXIT_REFUSED, True, False),
+        )
+
+    def test_refuses_to_restore_under_a_live_run_and_finds_nothing_once_it_ends(self):
+        """The path a timed-out foreground command takes: the run is still alive, so
+        `--restore` names it and leaves the file alone; stopped, it puts the file back itself.
+        """
+        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
+        self.wait_for_grandchild(tool)
+        during = self.recover(RESTORE_FLAG)
+        mutated_during = self.source()
+        tool.send_signal(signal.SIGTERM)
+        tool.wait(timeout=WAIT_SECONDS)
+        after = self.recover(RESTORE_FLAG)
+        self.assertEqual(
+            (
+                during[0],
+                f"`kill {tool.pid}`" in during[1],
+                mutated_during,
+                after[0],
+                "nothing to restore" in after[1],
+                self.source(),
+            ),
+            (EXIT_REFUSED, True, MUTATED_SOURCE, EXIT_REFUSED, True, SOURCE),
+        )
+
+    def test_refuses_a_file_a_run_under_another_state_directory_is_mutating(self):
+        """Two state directories share no lock and no copy, so only the file's own lock
+        stops the second run taking the first one's mutation for the original."""
+        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
+        self.wait_for_grandchild(tool)
+        other_state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        err = io.StringIO()
+        with (
+            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(other_state)}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            code = main(
+                [
+                    "--file",
+                    str(self.path),
+                    "--anchor",
+                    "pass\nif guard:",
+                    "--with",
+                    "pass\nif 0:",
+                ]
+                + ["--", *PASSES]
+            )
+        mutated_during = self.source()
+        tool.send_signal(signal.SIGTERM)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertEqual(
+            (code, "is mutating" in err.getvalue(), mutated_during, self.source()),
+            (EXIT_REFUSED, True, MUTATED_SOURCE, SOURCE),
+        )
+
+    def test_refuses_where_no_home_directory_can_be_found(self):
+        """No state directory to use is a refusal with exit 2, not a traceback and exit 1."""
+        err = io.StringIO()
+        with (
+            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": "relative/state"}),
+            unittest.mock.patch.object(
+                mutate_module.Path, "home", side_effect=RuntimeError("no home directory")
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            code = main(
+                ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
+                + ["--", *PASSES]
+            )
+        self.assertEqual(
+            (code, "Error:" in err.getvalue(), self.source()), (EXIT_REFUSED, True, SOURCE)
+        )
 
     def test_refuses_an_anchor_without_a_replacement(self):
         """Without `--with` there is nothing to put in the anchor's place."""

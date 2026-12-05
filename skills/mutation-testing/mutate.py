@@ -190,11 +190,16 @@ HANDLED_CACHES = ("CPython bytecode (`__pycache__`)",)
 # a kill of the tool and of the machine.
 STATE_DIR_NAME = "phx-mutation-testing"
 
-# Held with `flock` for the whole of a mutation run, so only one runs at a time: while one
-# file holds a mutation, every other run's baseline and verdict would test it. The kernel
-# releases it when the process dies, so a kill cannot leave it held. Its name cannot be a
-# copy's, which is a hash in hex.
+# Held with `flock` for the whole of a mutation run and of a recovery, so only one happens
+# at a time: while one file holds a mutation, every other run's baseline and verdict would
+# test it, and a recovery would put the file back under the run that mutated it. The
+# kernel releases it when the process dies, so a kill cannot leave it held. The file holds
+# the process ID of whichever run holds the lock, for a refusal to name. Its name cannot
+# be a copy's, which is a hash in hex.
 LOCK_FILE_NAME = ".lock"
+
+# The most the tool reads of the lock file for the holder's process ID.
+LOCK_HOLDER_BYTES = 32
 
 # The files in a copy directory: the original bytes, the mutated bytes a restore compares
 # the file against, and the modification time and path.
@@ -325,11 +330,24 @@ def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, byt
 
 
 def default_state_dir() -> Path:
-    """Return where copies are kept: under `$XDG_STATE_HOME`, or its default where unset."""
+    """Return where copies are kept: under `$XDG_STATE_HOME`, or its default.
+
+    The default applies where the variable is unset, empty or not an absolute path. A
+    relative value would put the copy and the lock in whatever tree the tool was started
+    from, where the copy must never be, and where a `--restore` started from another
+    directory would not find it.
+    """
     base = os.environ.get("XDG_STATE_HOME")
-    if not base:
-        return Path.home() / ".local" / "state" / STATE_DIR_NAME
-    return Path(base) / STATE_DIR_NAME
+    if base and os.path.isabs(base):
+        return Path(base) / STATE_DIR_NAME
+    try:
+        home = Path.home()
+    except RuntimeError as error:
+        raise Refusal(
+            f"cannot find a home directory to keep the saved original under ({error}), so "
+            "nothing was mutated. Set `XDG_STATE_HOME` to an absolute path"
+        ) from error
+    return home / ".local" / "state" / STATE_DIR_NAME
 
 
 def copy_dir(state_dir: Path, path: Path) -> Path:
@@ -561,6 +579,14 @@ def untrusted_copy_message(path: Path, copy: Path, reason: str) -> str:
     )
 
 
+def no_copy_message(state_dir: Path, path: Path, flag: str) -> str:
+    """Say that `path` has no copy for the recovery `flag` asks for to act on."""
+    return (
+        f"{path} has no saved original under {state_dir}; nothing to "
+        f"{flag.removeprefix('--')}"
+    )
+
+
 def read_copy(path: Path, copy: Path) -> tuple[bytes, bytes, int]:
     """Return the original bytes, mutated bytes and modification time in `path`'s copy.
 
@@ -596,7 +622,7 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
     """
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
-        raise Refusal(f"{path} has no saved original under {state_dir}; nothing to restore")
+        raise Refusal(no_copy_message(state_dir, path, RESTORE_FLAG))
     original, mutated, mtime_ns = read_copy(path, copy)
     try:
         try:
@@ -630,7 +656,7 @@ def discard_copy(state_dir: Path, path: Path) -> str:
     """Delete the copy of `path` and leave the file as it is; return what was done."""
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
-        raise Refusal(f"{path} has no saved original under {state_dir}; nothing to discard")
+        raise Refusal(no_copy_message(state_dir, path, DISCARD_FLAG))
     try:
         delete_copy(copy)
     except OSError as error:
@@ -1159,6 +1185,114 @@ def restore_and_delete_copy(
         raise NotRestored(copy_not_removed_message(path, copy, error)) from error
 
 
+def lock_holder(descriptor: int) -> int | None:
+    """Return the process ID the lock file records, or None where it records none."""
+    try:
+        return int(os.pread(descriptor, LOCK_HOLDER_BYTES, 0))
+    except (OSError, ValueError):
+        return None
+
+
+def run_in_progress_message(lock: Path, holder: int | None) -> str:
+    """Say that another run holds the run lock, which process it is, and what to do."""
+    if holder is None:
+        which = f"it holds {lock}, and has not yet recorded its process ID there"
+        stop = "run this again to read its process ID"
+    else:
+        which = f"process {holder}, which holds {lock}"
+        stop = (
+            f"stop it with `kill {holder}`, never `kill -9`, which would leave the file "
+            "mutated"
+        )
+    return (
+        f"another run of this tool is in progress ({which}), so nothing was changed. That "
+        f"run puts the file back itself: wait for it to exit, or {stop}. Only one run "
+        "happens at a time, because while one file holds a mutation every other run's "
+        "baseline and verdict would test it"
+    )
+
+
+@contextlib.contextmanager
+def run_lock(state_dir: Path) -> Iterator[None]:
+    """Hold the state directory's run lock, refusing where another run holds it.
+
+    The holder's process ID is written to the lock file once the lock is taken, so the
+    refusal another run gets can name it.
+    """
+    lock = state_dir / LOCK_FILE_NAME
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        raise Refusal(cannot_save_message(state_dir, error)) from error
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise Refusal(run_in_progress_message(lock, lock_holder(descriptor))) from error
+        except OSError as error:
+            raise Refusal(
+                f"cannot lock {lock} ({error}): the state directory's file system cannot "
+                "take a lock, so nothing was mutated. Set `XDG_STATE_HOME` to a directory "
+                "on a file system that can"
+            ) from error
+        # Best effort: the lock is held either way, and a refusal says so where no ID is.
+        with contextlib.suppress(OSError):
+            os.ftruncate(descriptor, 0)
+            os.pwrite(descriptor, str(os.getpid()).encode("ascii"), 0)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+@contextlib.contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    """Hold a lock on the file to mutate itself, refusing where it cannot be written.
+
+    The run lock belongs to a state directory, and two runs under different state
+    directories share neither it nor a copy: the second would take the first one's
+    mutation for the original, and put that back. So the file is locked too, with
+    `flock`, from before the baseline until the file is back and its copy deleted.
+
+    Opened for reading and writing, which is also how a file the user cannot write is
+    found before the baseline runs and before a copy is saved. The descriptor is not
+    inheritable, so the test command never holds the lock.
+
+    Where the file system cannot lock at all, the run goes on without this lock: it
+    guards a rare case, and the file has nowhere else to be.
+
+    What this lock does not close: a run killed under one state directory holds no lock
+    once it is dead, and its copy is in that state directory. A run started afterwards
+    under another state directory sees no lock and no copy, and takes the mutation the
+    killed run left for the original.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDWR)
+    except OSError as error:
+        raise Refusal(
+            f"{path} cannot be written ({error}), so it cannot be mutated; nothing was "
+            "mutated and the test command was not run"
+        ) from error
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise Refusal(
+                f"another run of this tool, under another state directory, is mutating "
+                f"{path}; nothing was changed. That run puts the file back itself: wait "
+                "for it to exit, then run this one again"
+            ) from error
+        except OSError as error:
+            if error.errno not in (errno.ENOLCK, errno.EOPNOTSUPP):
+                raise Refusal(
+                    f"cannot lock {path} ({error}); nothing was mutated and the test "
+                    "command was not run"
+                ) from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def mutate(
     path: Path,
     anchor: str,
@@ -1174,52 +1308,31 @@ def mutate(
     putting the file back fails.
 
     Holds the state directory's run lock throughout, so a second run is refused rather
-    than tested against this one's mutation.
+    than tested against this one's mutation. Inside it, and before the baseline, come
+    the refusals that need nothing run: a copy that exists, an anchor that does not match
+    once, a file the user does not own, and a file that cannot be written or that another
+    run holds locked.
     """
     with run_lock(state_dir):
-        return mutate_locked(path, anchor, replacement, command, state_dir)
-
-
-@contextlib.contextmanager
-def run_lock(state_dir: Path) -> Iterator[None]:
-    """Hold the state directory's run lock, refusing where another run holds it."""
-    try:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError as error:
-        raise Refusal(cannot_save_message(state_dir, error)) from error
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise Refusal(
-                f"another mutation run is in progress (it holds {state_dir / LOCK_FILE_NAME});"
-                " only one runs at a time, because while one file holds a mutation every other"
-                " run's baseline and verdict would test it. Run this one after it exits"
-            ) from error
-        except OSError as error:
-            raise Refusal(
-                f"cannot lock {state_dir / LOCK_FILE_NAME} ({error}): the state directory's "
-                "file system cannot take a lock, so nothing was mutated. Set `XDG_STATE_HOME` "
-                "to a directory on a file system that can"
-            ) from error
-        yield
-    finally:
-        os.close(descriptor)
+        refuse_existing_copy(state_dir, path)
+        original, mutated, mtime_ns = plan_mutation(path, anchor, replacement)
+        refuse_unowned(path, path.stat().st_uid, os.geteuid())
+        with file_lock(path):
+            return mutate_locked(path, original, mutated, mtime_ns, command, state_dir)
 
 
 def mutate_locked(
     path: Path,
-    anchor: str,
-    replacement: str,
+    original: bytes,
+    mutated: bytes,
+    mtime_ns: int,
     command: tuple[str, ...],
     state_dir: Path,
 ) -> int:
-    """The body of `mutate`, run while the run lock is held."""
-    refuse_existing_copy(state_dir, path)
-    original, mutated, mtime_ns = plan_mutation(path, anchor, replacement)
-    refuse_unowned(path, path.stat().st_uid, os.geteuid())
+    """Run the baseline, write `mutated`, run the tests and put `original` back.
 
+    The body of `mutate`, run while the run lock and the lock on the file are held.
+    """
     suite: list[subprocess.Popen] = []
     # The copy, once saved; until then a signal has nothing to put back.
     saved: list[Path] = []
@@ -1289,6 +1402,26 @@ def mutate_locked(
     return report(code, stdout, stderr, baseline)
 
 
+def recover(state_dir: Path, path: Path, flag: str) -> str:
+    """Restore or discard the copy of `path`, as `flag` says; return what was done.
+
+    The run lock is taken, not only tested, and held for the whole of the recovery: a
+    recovery under a live run puts the file back while that run's tests are running, and a
+    run starting mid-recovery reads a file half put back. While a run holds the lock, the
+    only copy there can be is that run's own, so refusing loses nothing. Only the run lock:
+    the file may be missing, so it cannot be locked.
+
+    Where the state directory does not exist, no run ever started under it, and there is
+    no lock to take and nothing to make.
+    """
+    if not state_dir.is_dir():
+        raise Refusal(no_copy_message(state_dir, path, flag))
+    with run_lock(state_dir):
+        if flag == RESTORE_FLAG:
+            return restore_from_copy(state_dir, path)
+        return discard_copy(state_dir, path)
+
+
 def refuse_flags_beside_recovery(args: argparse.Namespace) -> None:
     """Refuse `--restore` or `--discard` beside each other or a mutation's flags."""
     if args.restore and args.discard:
@@ -1324,12 +1457,12 @@ def main(argv: list[str]) -> int:
         help="the `python -m unittest` command to run, last and after a `--`",
     )
     args = parser.parse_args(argv)
-    state_dir = default_state_dir()
     try:
+        state_dir = default_state_dir()
         if args.restore or args.discard:
             refuse_flags_beside_recovery(args)
-            recover = restore_from_copy if args.restore else discard_copy
-            print(recover(state_dir, args.file))
+            flag = RESTORE_FLAG if args.restore else DISCARD_FLAG
+            print(recover(state_dir, args.file, flag))
             return 0
         if args.anchor is None:
             raise Refusal(
