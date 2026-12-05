@@ -65,8 +65,17 @@ class LimitTests(unittest.TestCase):
         self.assertIn(f"{mutate.MEMORY_LIMIT_BYTES // 2**30} GiB", skill_text())
 
     def test_states_the_python_floor(self):
-        """SKILL.md states the oldest Python the tool runs on."""
-        self.assertIn(".".join(map(str, mutate.MINIMUM_PYTHON)), skill_text())
+        """SKILL.md states the oldest Python the tool runs on, as the floor it is."""
+        floor = ".".join(map(str, mutate.MINIMUM_PYTHON))
+        self.assertIn(f"{floor} or newer", skill_text())
+
+    def test_states_the_cpu_cap(self):
+        """SKILL.md states the CPU time at which an orphaned suite stops by itself."""
+        self.assertIn(f"{mutate.CPU_LIMIT_SECONDS} seconds of CPU time", skill_text())
+
+    def test_states_how_much_output_it_shows(self):
+        """SKILL.md states how many lines of the test command's output the tool shows."""
+        self.assertIn(f"last {mutate.OUTPUT_TAIL_LINES} lines", skill_text())
 
     def test_names_each_handled_cache(self):
         """SKILL.md names every cache the tool keeps from running stale."""
@@ -79,12 +88,12 @@ class RecoveryFlagTests(unittest.TestCase):
     """The skill names the flags that recover a file after a run that did not finish."""
 
     def test_names_restore(self):
-        """SKILL.md names `--restore`."""
-        self.assertIn("--restore", skill_text())
+        """SKILL.md names the flag that puts a file back, as the tool spells it."""
+        self.assertIn(mutate.RESTORE_FLAG, skill_text())
 
     def test_names_discard(self):
-        """SKILL.md names `--discard`."""
-        self.assertIn("--discard", skill_text())
+        """SKILL.md names the flag that deletes a copy, as the tool spells it."""
+        self.assertIn(mutate.DISCARD_FLAG, skill_text())
 
 
 class ExitCodeTests(unittest.TestCase):

@@ -34,15 +34,18 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import mutate as mutate_module
 from mutate import (
     COPY_META,
     COPY_MUTATED,
     COPY_ORIGINAL,
+    CPU_LIMIT_SECONDS,
     EXIT_NOT_RESTORED,
     EXIT_REFUSED,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     MUTATED_MTIME_OFFSET_NS,
+    OUTPUT_TAIL_LINES,
     RECURSION_FLAG,
     STATE_DIR_NAME,
     NotRestored,
@@ -56,10 +59,12 @@ from mutate import (
     main,
     mutate,
     plan_mutation,
+    refuse_unowned,
     reinstate_handlers,
     report,
     require_python,
     resolve_command,
+    restore_and_delete_copy,
     restore_from_copy,
     run_tests,
     save_copy,
@@ -611,6 +616,20 @@ class RunTestsTests(unittest.TestCase):
         )
         self.assertIn(str(MEMORY_LIMIT_BYTES), output)
 
+    def test_caps_the_cpu_time_the_suite_may_take(self):
+        """A suite orphaned by a kill the tool cannot catch has no timeout over it.
+
+        The child reports its own limit rather than spinning until the cap stops it.
+        """
+        _, output = run_tests(
+            (
+                "python3",
+                "-c",
+                "import resource; print(resource.getrlimit(resource.RLIMIT_CPU)[0])",
+            )
+        )
+        self.assertIn(str(CPU_LIMIT_SECONDS), output)
+
 
 class GuardAgainstRecursionTests(unittest.TestCase):
     """Unit tests for ``guard_against_recursion()``.
@@ -683,9 +702,60 @@ class ReportTests(unittest.TestCase):
     def verdict(self, code: int | None, output: str) -> tuple[int, str]:
         """Return report()'s exit code with what it printed."""
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             result = report(code, output)
         return result, out.getvalue()
+
+    def streams(self, code: int | None, output: str) -> tuple[str, str]:
+        """Return what report() printed to stdout and to stderr."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            report(code, output)
+        return out.getvalue(), err.getvalue()
+
+    def test_shows_the_end_of_the_output_for_unknown(self):
+        """UNKNOWN tells the reader to read the output, so the output must be there to read."""
+        _, err = self.streams(None, "timed out after 300s without finishing")
+        self.assertIn("timed out after 300s without finishing", err)
+
+    def test_shows_the_end_of_the_output_for_invalid(self):
+        """The import error is what says which replacement to pick instead.
+
+        `assertTrue` rather than `assertIn`: a failure message quoting unittest's
+        import-failure wording would make a mutation run read this test's failure as
+        INVALID instead of CAUGHT.
+        """
+        _, err = self.streams(1, UNIMPORTABLE_OUTPUT)
+        self.assertTrue(UNIMPORTABLE_OUTPUT.splitlines()[1] in err.splitlines())
+
+    def test_shows_the_end_of_the_output_for_an_unnamed_failure(self):
+        """A suite that failed without naming a test crashed, and the crash is in the tail."""
+        _, err = self.streams(1, "Ran 1 test in 0.001s\n\nKilled by the mutation\n")
+        self.assertIn("Killed by the mutation", err)
+
+    def test_shows_only_the_last_lines(self):
+        """A crashed suite can print thousands of lines; the end is where the cause is."""
+        lines = [f"line {number}" for number in range(OUTPUT_TAIL_LINES + 10)]
+        _, err = self.streams(1, "\n".join(lines) + "\n")
+        self.assertEqual(
+            ("line 9" in err.splitlines(), lines[10] in err.splitlines(), lines[-1] in err),
+            (False, True, True),
+        )
+
+    def test_keeps_the_output_off_stdout(self):
+        """The verdict line is the only thing a script reads from stdout."""
+        out, _ = self.streams(None, "timed out after 300s without finishing")
+        self.assertEqual(len(out.splitlines()), 1)
+
+    def test_shows_no_output_for_caught(self):
+        """CAUGHT names its tests; the rest of the output is noise there."""
+        _, err = self.streams(1, REAL_FAILURE)
+        self.assertEqual(err, "")
+
+    def test_shows_no_output_for_missed(self):
+        """MISSED says what it means; the passing output adds nothing."""
+        _, err = self.streams(0, PASSES_OUTPUT)
+        self.assertEqual(err, "")
 
     def test_calls_a_passing_suite_missed(self):
         """Nothing failed without the check, so nothing was testing it."""
@@ -904,6 +974,54 @@ class RestoreFromCopyTests(StateDirTestCase):
         with self.assertRaises(NotRestored):
             restore_from_copy(self.state_dir, self.path)
 
+    def test_names_the_way_out_of_a_damaged_copy(self):
+        """A copy that fails its hash fails every retry, so the message must not say retry."""
+        copy = self.leave_mutated()
+        (copy / COPY_ORIGINAL).write_bytes(SOURCE.encode("utf-8")[:5])
+        with self.assertRaises(NotRestored) as raised:
+            restore_from_copy(self.state_dir, self.path)
+        message = str(raised.exception)
+        for named in ("cannot be trusted", str(copy), "by hand", "--discard"):
+            with self.subTest(named=named):
+                self.assertIn(named, message)
+
+    def test_names_the_way_out_of_an_unreadable_copy(self):
+        """A copy missing a file fails every retry, so the message must not say retry."""
+        copy = self.leave_mutated()
+        (copy / COPY_META).unlink()
+        with self.assertRaises(NotRestored) as raised:
+            restore_from_copy(self.state_dir, self.path)
+        message = str(raised.exception)
+        for named in ("cannot be trusted", str(copy), "by hand", "--discard"):
+            with self.subTest(named=named):
+                self.assertIn(named, message)
+
+    def test_warns_rather_than_fails_where_only_the_time_cannot_be_set_on_a_restore(self):
+        """The bytes are back, so exit 3 would send the user round the same failure for ever."""
+        copy = self.leave_mutated()
+        with (
+            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+        ):
+            restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(
+            (self.source(), copy.exists(), "modification time" in str(warned.call_args)),
+            (SOURCE, False, True),
+        )
+
+    def test_warns_rather_than_fails_where_only_the_time_cannot_be_set_on_an_original(self):
+        """Already original and the time unsettable: retrying can never succeed, so finish."""
+        copy = self.leave_mutated()
+        self.path.write_bytes(SOURCE.encode("utf-8"))
+        with (
+            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+        ):
+            restore_from_copy(self.state_dir, self.path)
+        self.assertEqual(
+            (copy.exists(), "modification time" in str(warned.call_args)), (False, True)
+        )
+
     def test_reports_a_failed_write_as_not_restored(self):
         """The file may still hold the mutation, so the copy stays and the caller is told."""
         copy = self.leave_mutated()
@@ -925,6 +1043,50 @@ class RestoreFromCopyTests(StateDirTestCase):
         self.assertEqual(
             (self.source(), "was put back" in str(raised.exception)), (SOURCE, True)
         )
+
+
+class RestoreAndDeleteCopyTests(StateDirTestCase):
+    """Unit tests for ``restore_and_delete_copy()``, the restore on the tool's own exit."""
+
+    def test_puts_the_file_back_and_deletes_the_copy(self):
+        """The fixture passes: the file returns with its time, and the copy goes."""
+        copy = self.leave_mutated()
+        restore_and_delete_copy(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS, copy)
+        self.assertEqual(
+            (self.source(), self.path.stat().st_mtime_ns, copy.exists()),
+            (SOURCE, OLD_MTIME_NS, False),
+        )
+
+    def test_warns_rather_than_fails_where_only_the_time_cannot_be_set(self):
+        """The bytes are back, so exit 3 for the time alone would loop through --restore."""
+        copy = self.leave_mutated()
+        with (
+            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+        ):
+            restore_and_delete_copy(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS, copy)
+        self.assertEqual(
+            (self.source(), copy.exists(), "modification time" in str(warned.call_args)),
+            (SOURCE, False, True),
+        )
+
+
+class RefuseUnownedTests(SourceFileTestCase):
+    """Unit tests for ``refuse_unowned()``."""
+
+    def test_accepts_the_owner(self):
+        """The owner can set the file's modification time, so the run goes ahead."""
+        self.assertIsNone(refuse_unowned(self.path, 1000, 1000))
+
+    def test_refuses_another_user(self):
+        """Another user cannot set the time, so the restore would fail after every run."""
+        with self.assertRaises(Refusal) as raised:
+            refuse_unowned(self.path, 1000, 1001)
+        self.assertIn("modification time", str(raised.exception))
+
+    def test_accepts_root(self):
+        """Root can set any file's time."""
+        self.assertIsNone(refuse_unowned(self.path, 1000, 0))
 
 
 class DiscardCopyTests(StateDirTestCase):
@@ -1176,6 +1338,42 @@ class MutateTests(StateDirTestCase):
         code, printed = self.run_mutate(reacting(self.path, IMPORT_ERROR_OUTPUT, 1))
         self.assertEqual(code, 0)
         self.assertIn("CAUGHT", printed)
+
+    def test_refuses_a_file_the_user_does_not_own_before_the_baseline(self):
+        """Without ownership the restore cannot set the time, so nothing may run or change."""
+        log = self.path.parent / "runs.log"
+        owner = self.path.stat().st_uid
+        with (
+            unittest.mock.patch("mutate.os.geteuid", return_value=owner + 1),
+            self.assertRaises(Refusal) as raised,
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        self.assertEqual(
+            (log.exists(), self.source(), "modification time" in str(raised.exception)),
+            (False, SOURCE, True),
+        )
+
+    def test_finishes_the_run_where_only_the_restored_time_cannot_be_set(self):
+        """The bytes are back, so the verdict stands and the copy goes, with a warning."""
+        mutated_offset = MUTATED_MTIME_OFFSET_NS
+        original_mtime_ns = self.path.stat().st_mtime_ns
+        real_set_mtime = mutate_module.set_mtime
+
+        def fail_on_restore(path: Path, mtime_ns: int) -> None:
+            """Set the mutated time as usual, and fail only when setting the original back."""
+            if mtime_ns != original_mtime_ns + mutated_offset:
+                raise PermissionError("not owner")
+            real_set_mtime(path, mtime_ns)
+
+        with (
+            unittest.mock.patch("mutate.set_mtime", side_effect=fail_on_restore),
+            unittest.mock.patch("mutate.write_stderr") as warned,
+        ):
+            code, _ = self.run_mutate(PASSES)
+        self.assertEqual(
+            (code, self.source(), list(self.state_dir.iterdir()), warned.called),
+            (1, SOURCE, [], True),
+        )
 
     def test_leaves_the_source_alone_when_the_anchor_is_absent(self):
         """The fixture that every other case mutates must be recoverable untouched."""
