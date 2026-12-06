@@ -16,7 +16,7 @@ After adding or changing a check, before committing it. The tool needs:
 - Python code, with a suite run by `python -m unittest`. Under any other runner the
   tool's first run of the test command prints no `Ran N tests` line, and the tool refuses
   before mutating anything.
-- A POSIX system.
+- A POSIX system. The tool is tested on Linux only.
 - `python3` 3.12 or newer to run the tool.
 - The file to mutate owned by the user running the tool, because the tool sets the file's
   modification time. The tool refuses a file it does not own, unless it runs as root.

@@ -3,7 +3,8 @@
 > Recorded 2026-12-01, from the design, build and reviews of the `mutation-testing` skill
 > (`skills/mutation-testing/`). Updated 2026-12-05 after the skill's first review round,
 > and again that day after the final review's fix wave, which closed some items and added
-> the findings that until then were recorded only in the build's working notes. The design
+> the findings that until then were recorded only in the build's working notes. Items 25
+> to 32 were added 2026-12-06, from the review of that fix wave. The design
 > listed the first group below; the build and its reviews found the rest. Not a GitHub
 > issue (ADR 020).
 
@@ -112,6 +113,29 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05. Every path below i
 25. unittest prints several unexpected successes under one `=` rule, and
     `RE_FAILING_TEST` in `mutate.py` reads one test from each rule. A CAUGHT run then
     names the first and counts one. The verdict and the exit code are still right.
+26. Not verified, and the first thing to check on a Mac. `stop_group` in `mutate.py`
+    signals the test command's process group while the command is an unreaped zombie,
+    and suppresses only `ProcessLookupError`. A reviewer recalled that macOS answers
+    `EPERM` for a group that holds only zombies. If it does, every run on macOS with
+    Python 3.13 or later ends as a refusal saying the test command could not be started.
+    Nothing would be left mutated. Every `pr.yml` job runs on Linux, so nothing here has
+    shown it either way.
+27. `check_baseline` in `mutate.py` refuses a baseline where the skipped count is at
+    least the count of tests run. A skip raised in `setUpClass` or `setUpModule` counts
+    as skipped but not as run, so one passing test beside two such skips is refused as
+    "every test the command ran was skipped". Narrowing the test command avoids it.
+28. Where the tool's parent ignores `SIGCHLD`, `child_has_exited` in `mutate.py` raises
+    `ECHILD`, and the run ends as a refusal saying the test command could not be started.
+29. `run_lock` in `mutate.py` writes its process ID after it takes the lock. A refusal in
+    that moment names the previous holder, which may have exited.
+30. `unexpected_failure_message` in `mutate.py` catches only `OSError` while it resolves
+    the path. Another exception there leaves `main` as a traceback and exit 1.
+31. A process the suite started in another session can keep writing to stderr during the
+    two seconds `read_until_exit` in `mutate.py` waits after the test command exits. Enough
+    of it pushes the `Ran N tests` line out of the kept output, and the run reports
+    UNKNOWN.
+32. `--discard` on a file that was deleted during the run prints that the file "is as it
+    was".
 
 ## Why it is still worth doing
 
@@ -193,6 +217,18 @@ An item marked "decision first" starts with a decision recorded against
     `os.waitid`. Every `pr.yml` job runs on Linux today, so a job on macOS that runs that
     test is part of done.
 25. A CAUGHT run names and counts every unexpected success, shown by a test with two.
+26. One mutation run on macOS with Python 3.13 or later ends with a verdict. Where it
+    ends with the refusal instead, `stop_group` also tolerates that error, shown by a
+    test, and a `pr.yml` job on macOS runs the suite.
+27. A baseline with one passing test and a class-level skip is accepted, shown by a test.
+28. A run whose parent ignores `SIGCHLD` ends with a verdict, shown by a test.
+29. A refusal never names a process that held the lock before the current holder, shown
+    by a test.
+30. Any exception while the unexpected-failure message is built still ends as exit 3
+    with that message, shown by a test.
+31. Output written after the test command exits cannot displace the summary the verdict
+    is read from, shown by a test.
+32. `--discard` on a deleted file says that the file is gone and the copy was deleted.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py

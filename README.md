@@ -58,7 +58,8 @@ is for Python code tested with `python -m unittest`. The tool refuses a suite th
 only under pytest.
 
 The skill ships a tool, so it needs **`python3` (3.12 or newer)** on your `PATH` and a
-POSIX system. You install nothing else, because the tool uses only the standard library.
+POSIX system; it is tested on Linux only. You install nothing else, because the tool uses
+only the standard library.
 The tool runs your test command twice and stops each run at 300 seconds. The file it
 edits must be owned by the user who runs the tool, because the tool sets the file's
 modification time.
