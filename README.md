@@ -66,10 +66,15 @@ modification time.
 The tool edits the file in place and keeps the edit for the whole test run, so nothing
 else should write to that file until the tool exits. Before the edit, the tool saves a
 copy of the file under `$XDG_STATE_HOME/phx-mutation-testing`, or
-`~/.local/state/phx-mutation-testing` where `XDG_STATE_HOME` is unset. The tool puts the
-file back when it exits. If something kills the tool first, the next run on that file
-refuses until you run the tool with `--restore`. Don't recover with `git restore`. The
-check under test is usually uncommitted, and `git restore` discards it with the edit.
+`~/.local/state/phx-mutation-testing` where `XDG_STATE_HOME` is unset or is not an
+absolute path. The tool puts the file back when it exits.
+
+The tool runs one mutation at a time for each user, across every project. While one run
+is in progress, the tool refuses a second run. If something kills the tool before it puts
+the file back, the copy stays, and the tool refuses every mutation run, on that file or
+any other, while a copy exists. The refusal names the file. Run the tool with `--restore`
+on that file. Don't recover with `git restore`. The check under test is usually
+uncommitted, and `git restore` discards it with the edit.
 
 #### nz-english
 

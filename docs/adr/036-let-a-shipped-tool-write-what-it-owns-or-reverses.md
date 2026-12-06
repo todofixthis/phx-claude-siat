@@ -186,8 +186,37 @@ name exist.
   tool catches. The skill tells the agent to give the command more time than the tool's
   own bounds allow, so that the tool's timeout fires first.
 
+## Revisit watch
+
+- 2026-12-05: The `mutation-testing` skill was built and reviewed, and it has not been
+  released. None of the revisit conditions has fired in use. Three findings from the
+  build bear on them.
+  - The in-place edit needed these guards: a saved copy of the original with a hash, a
+    refusal while any saved copy exists, a run lock on the state directory, a second
+    lock on the source file, handlers for `SIGINT`, `SIGTERM`, and `SIGHUP`,
+    `--restore` and `--discard`, a moved modification time with
+    `PYTHONDONTWRITEBYTECODE`, and caps on the suite's CPU time and address space.
+  - A test analyst found four faults that exist only because the tool edits the real
+    file. Two runs under different state directories left one file mutated with no
+    copy. `--restore` during a live run gave that run a wrong verdict. A file the user
+    could not write was found out only after the baseline. A relative `XDG_STATE_HOME`
+    put the copy inside the consumer's tree. Each is now closed.
+  - The lock on the source file does not close one case: a run killed under one state
+    directory, followed by a run under another, sees no lock and no copy.
+
+  One measurement of how the Claude Code harness stops a command was taken on
+  2026-12-05, in the cloud session that built the skill. A foreground command that
+  reached the shell tool's time limit was moved to the background, and no signal was
+  sent. An explicit stop sent `SIGTERM`, and a process that ignored `SIGTERM` was gone
+  within 5 seconds.
+
+  The comparison of this option with Option 3 and with an import overlay is recorded in
+  [the backlog item on not editing the file in place][]. The decision stands until that
+  work records another.
+
 [ADR 011]: 011-make-scripts-a-package.md
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
+[the backlog item on not editing the file in place]: ../backlog/investigate-not-editing-the-file-in-place.md

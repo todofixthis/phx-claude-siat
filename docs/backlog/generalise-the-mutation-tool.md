@@ -1,9 +1,11 @@
 # The mutation tool works only for Python, `unittest` and POSIX, and has known gaps there
 
 > Recorded 2026-12-01, from the design, build and reviews of the `mutation-testing` skill
-> (`skills/mutation-testing/`), and updated 2026-12-05 after the skill's first review
-> round. The design listed the first group below; the build and its reviews found the
-> rest. Not a GitHub issue (ADR 020).
+> (`skills/mutation-testing/`). Updated 2026-12-05 after the skill's first review round,
+> and again that day after the final review's fix wave, which closed some items and added
+> the findings that until then were recorded only in the build's working notes. The design
+> listed the first group below; the build and its reviews found the rest. Not a GitHub
+> issue (ADR 020).
 
 ## What
 
@@ -39,7 +41,8 @@ Known when the skill was designed:
 
 ### Gaps on the stack it supports
 
-Found during the build and reviews, 2026-12-01 to 2026-12-05:
+Found during the build and reviews, 2026-12-01 to 2026-12-05. Every path below is under
+`skills/mutation-testing/`.
 
 9. Hash-based `.pyc` files are not handled. The tool moves the mutated file's
    modification time to another second, which invalidates only timestamp-based bytecode,
@@ -49,54 +52,72 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05:
    as `python -I` or `-E`, ignores `PYTHONDONTWRITEBYTECODE` and can write bytecode from
    the mutated source; the restored modification time invalidates that file unless it is
    hash-based.
-10. A harness may stop a long command with a signal the tool cannot catch. Which signal
-    Claude Code sends was not established beyond one observation of `SIGTERM` on an
-    explicit stop. `SKILL.md` tells the agent to run the tool in the background by
-    default.
-11. A suite orphaned by a kill the tool cannot catch keeps running on the mutated code in
-    its own session. `bound_child` caps its CPU time at twice the timeout, which stops a
-    suite spinning in an endless loop. That cap is a stopgap: an orphaned suite that is
-    waiting, not spinning, never stops, and `SKILL.md` tells the agent to find and stop it
-    by hand. The fuller fix is to record the suite's process group in the copy, so that
-    `--restore` can stop it.
-12. A signal that arrives after the suite starts but before the tool records its process
-    (in `run_tests`, between `Popen` and the `started` callback) restores the file but
-    leaves the suite running in its own session, bounded only by the CPU cap.
-13. A kill inside `save_copy` or `delete_copy` can leave a stray `.saving-*` or
-    `.deleting-*` directory in the state directory (`$XDG_STATE_HOME/phx-mutation-testing`).
-    Nothing reads or removes them.
-14. Where the tool is embedded in another Python process, and that process had installed a
-    Python-level `SIGTERM` handler that returns rather than exits, the handler the tool
-    re-raises into returns and the run carries on after the file was put back.
-15. A file whose modification time the user cannot set cannot be mutated. The tool
-    refuses a file the user does not own before the baseline, unless it runs as root. Where
-    root lacks the capability, as in some user namespaces, setting the mutated file's time
-    fails and the tool refuses after putting the file back. What stays open is a way to
-    mutate such a file at all. Both paths are tested only with mocks, because the build
-    container ran as root with the capability.
-16. The end-to-end tests in [`test_end_to_end.py`][] bound each run of the tool with a
+10. A suite orphaned by a kill the tool cannot catch keeps running on the mutated code in
+    its own session. `bound_child` in `mutate.py` caps its CPU time at twice the timeout,
+    which stops a suite spinning in an endless loop. That cap is a stopgap: an orphaned
+    suite that is waiting, not spinning, never stops, and `SKILL.md` tells the agent to
+    find and stop it by hand. The fuller fix is to record the suite's process group in
+    the copy, so that `--restore` can stop it.
+11. A signal that arrives after the suite starts but before the tool records its process
+    (in `run_tests` in `mutate.py`, between `Popen` and the `started` callback) restores
+    the file but leaves the suite running in its own session, bounded only by the CPU cap.
+12. A kill inside `save_copy` or `delete_copy` in `mutate.py` can leave a stray
+    `.saving-*` or `.deleting-*` directory in the state directory
+    (`$XDG_STATE_HOME/phx-mutation-testing`). Nothing reads or removes them.
+13. Where `mutate.py` is embedded in another Python process, and that process had
+    installed a Python-level `SIGTERM` handler that returns rather than exits, the handler
+    the tool re-raises into returns and the run carries on after the file was put back.
+14. A file whose modification time the user cannot set cannot be mutated. `mutate.py`
+    refuses a file the user does not own before the baseline, unless it runs as root.
+    Where root lacks the capability, as in some user namespaces, setting the mutated
+    file's time fails and the tool refuses after putting the file back. What stays open is
+    a way to mutate such a file at all. Both paths are tested only with mocks, because the
+    build container ran as root with the capability.
+15. The end-to-end tests in [`test_end_to_end.py`][] bound each run of the tool with a
     timeout. That timeout stops the tool, but not a suite the tool started in its own
     session, so a hung suite outlives the failed test.
-17. The CPU cap, twice the timeout in CPU seconds, kills a suite that keeps more than two
-    cores busy for the whole 300 seconds, since CPU time counts every thread. The verdict
-    then reads "killed by SIGKILL", and nothing in it says that the CPU cap was the cause.
-    The memory cap does not kill: under it Python raises `MemoryError`, which shows as
-    failing tests.
-18. One run at a time per state directory is a lock (`.lock`, held with `flock`). Running
-    several mutations safely at once needs each run isolated from the others, so that one
-    run's mutation is not loaded by another's suite.
-19. `--restore` takes no lock, so that it can recover a file whatever else is running.
-    Run on a file while a live run is mutating that file, it puts the original back
-    mid-run: that run's tests then execute the original, and its verdict is about no
-    mutation. `SKILL.md` sends the agent to `--restore` only after a run has ended.
+16. The CPU cap in `mutate.py`, twice the timeout in CPU seconds, kills a suite that keeps
+    more than two cores busy for the whole 300 seconds, since CPU time counts every
+    thread. The tool then names the CPU cap as the likely cause of any `SIGKILL`. The
+    kernel's out-of-memory killer also sends `SIGKILL`, so that guess can be wrong, and
+    nothing tells the two apart. The memory cap does not kill: under it Python raises
+    `MemoryError`, which shows as failing tests.
+17. One run at a time is a lock (`.lock` in the state directory, held with `flock` by
+    `run_lock` in `mutate.py`). Running several mutations safely at once needs each run
+    isolated from the others, so that one run's mutation is not loaded by another's suite.
+18. The state directory is per user, not per project. One killed run leaves a copy that
+    makes `mutate.py` refuse every mutation run in every project for that user until
+    somebody runs `--restore` or `--discard` on the file the refusal names.
+19. A directory in the state directory that is not a copy `mutate.py` can read, such as a
+    stray directory or a copy whose `meta.json` is gone, blocks every run. The refusal
+    says to delete it by hand, and no flag removes it.
+20. `copy_dir` in `mutate.py` keys a copy on the resolved path of the file. Where that
+    path now resolves differently, as after a symlink or a mount moved, the copy still
+    blocks every run, and `--restore` and `--discard` on the path the refusal names look
+    under another key and find nothing.
+21. Where the state directory holds several copies, `refuse_existing_copy` in `mutate.py`
+    names only the first. The reader recovers that file, runs again, and meets the next.
+22. A run killed under one state directory, followed by a run on the same file under
+    another, sees no lock and no copy. The lock `file_lock` takes on the source file in
+    `mutate.py` is gone with the killed process, and the copy is in the first state
+    directory. The second run takes the mutation the first left for the original.
+23. `mutate.py` never prints how long the baseline took, so `SKILL.md` cannot tell the
+    agent to compare a timed-out mutated run with it. The skill's guidance for a run that
+    timed out says to narrow the test command, and has no instruction for a test command
+    that is already the narrowest one that covers the check.
+24. On Python 3.12 on macOS, `os.waitid` does not exist, so `child_has_exited` in
+    `mutate.py` reaps the test command to see that it exited. `stop_group` then leaves the
+    command's process group alone, and a process the suite left in that group runs on.
+    The fallback is tested only with `os.waitid` patched away, on Linux.
 
 ## Why it is still worth doing
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 19 are cases where the tool's verdict, its clean-up or its report is
-wrong or thin on the stack it does support. Item 9 can produce a wrong verdict; the rest
-leave a process, a directory or a message to deal with.
+stops. Items 9 to 24 are cases where the tool's verdict, its clean-up or its report is
+wrong or thin on the stack it does support. Item 9 can produce a wrong verdict, and item
+22 can leave a file mutated and then give a wrong verdict about it. The rest leave a
+process, a directory, a refusal or a message to deal with.
 
 ## Complications
 
@@ -131,24 +152,37 @@ An item marked "decision first" starts with a decision recorded against
 8. One invocation takes several mutations, runs one baseline, and reports each verdict.
 9. A mutated run cannot execute stale hash-based bytecode, nor leave any behind, shown by
    an end-to-end test that compiles hash-based `.pyc` files and one with `python -I`.
-10. The signal Claude Code sends on a timeout is measured and recorded in `SKILL.md`.
-11. `--restore` stops a suite recorded in the copy, waiting or spinning, shown by a test
+10. `--restore` stops a suite recorded in the copy, waiting or spinning, shown by a test
     that kills the tool with `SIGKILL` mid-run.
-12. A signal between `Popen` and the `started` callback still stops the suite, shown by a
+11. A signal between `Popen` and the `started` callback still stops the suite, shown by a
     test.
-13. Stray `.saving-*` and `.deleting-*` directories are removed by a later run, or
+12. Stray `.saving-*` and `.deleting-*` directories are removed by a later run, or
     reported by it.
-14. An embedded run whose previous `SIGTERM` handler returns still stops, shown by a test.
-15. A file whose time the user cannot set can be mutated, with the bytecode guarantee
+13. An embedded run whose previous `SIGTERM` handler returns still stops, shown by a test.
+14. A file whose time the user cannot set can be mutated, with the bytecode guarantee
     kept another way, or the refusal stays and this item is deleted as decided.
-16. The end-to-end tests stop the suite's session as well as the tool when they time out.
-17. A suite that uses several cores is not killed before the wall-clock timeout, and a
-    kill at the CPU cap says that the cap was the cause, shown by a test.
-18. Decision first: the ADR's revisit condition on more than one edit in progress. Then
+15. The end-to-end tests stop the suite's session as well as the tool when they time out.
+16. A suite that uses several cores is not killed before the wall-clock timeout. A kill at
+    the CPU cap says that the cap was the cause, and a `SIGKILL` from anything else does
+    not name the cap, each shown by a test.
+17. Decision first: the ADR's revisit condition on more than one edit in progress. Then
     two runs at once, on one file or two, each report a verdict about their own mutation
     only, shown by a test.
-19. `--restore` on a file that a live run is mutating refuses and says that the run is in
-    progress, and still recovers a file once no run holds it, shown by a test.
+18. A copy left by a killed run in one project does not refuse a run in another project,
+    or the refusal stays and `SKILL.md` and the `README.md` note say why, as decided.
+19. A flag removes a directory in the state directory that is not a readable copy, or a
+    later run removes it, shown by a test; no message tells the reader to delete a
+    directory by hand.
+20. `--restore` and `--discard` find a copy whose recorded path resolves differently now,
+    shown by a test that moves a symlink between the run and the recovery.
+21. The refusal names every file that has a copy, shown by a test with two.
+22. A run on a file that a run under another state directory left mutated refuses, or
+    recovers it, shown by a test that kills the first run with `SIGKILL`.
+23. The tool prints how long the baseline took, and `SKILL.md` says what to do with a run
+    that timed out where the test command is already the narrowest that covers the check.
+24. A process the suite left in its group is stopped on Python 3.12 on macOS, shown by a
+    test run there, or the supported floor on macOS is raised to a version that has
+    `os.waitid`.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
