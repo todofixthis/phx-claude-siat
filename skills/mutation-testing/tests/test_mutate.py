@@ -505,13 +505,20 @@ class ToolProcessTestCase(StateDirTestCase):
         return process
 
     def run_tool_with_dead_stderr(
-        self, anchor: str, command: tuple[str, ...]
+        self, anchor: str, command: tuple[str, ...], *, unbuffered: bool
     ) -> subprocess.CompletedProcess:
         """Run a mutation of the fixture to its exit, with stderr a pipe nobody reads.
 
         The read end is closed before the tool starts, so every write the tool makes to
-        stderr fails as a write does once the reader of a pipeline has gone.
+        stderr fails as a write does once the reader of a pipeline has gone. Buffered, the
+        text of a failed write stays in the buffer for the interpreter to flush at exit;
+        with `unbuffered`, nothing is kept. Set either way here, so the test does not
+        depend on whether the environment running it sets `PYTHONUNBUFFERED`.
         """
+        environment = self.environment()
+        environment.pop("PYTHONUNBUFFERED", None)
+        if unbuffered:
+            environment["PYTHONUNBUFFERED"] = "1"
         read_end, write_end = os.pipe()
         os.close(read_end)
         try:
@@ -519,7 +526,7 @@ class ToolProcessTestCase(StateDirTestCase):
                 (sys.executable, str(MUTATE_SCRIPT), "--file", str(self.path))
                 + ("--anchor", anchor, "--with", TARGET_REPLACEMENT, "--", *command),
                 check=False,
-                env=self.environment(),
+                env=environment,
                 # The test starts no threads, so a preexec_fn is safe here.
                 preexec_fn=default_signals,
                 stdin=subprocess.DEVNULL,
@@ -3214,16 +3221,29 @@ class MainTests(ToolProcessTestCase):
 
     def test_exits_refused_where_stderr_has_no_reader(self):
         """The message cannot be printed, and the exit code must still say it was a refusal."""
-        done = self.run_tool_with_dead_stderr("if missing:", PASSES)
-        self.assertEqual((done.returncode, self.source()), (EXIT_REFUSED, SOURCE))
+        for unbuffered in (False, True):
+            with self.subTest(unbuffered=unbuffered):
+                done = self.run_tool_with_dead_stderr(
+                    "if missing:", PASSES, unbuffered=unbuffered
+                )
+                self.assertEqual((done.returncode, self.source()), (EXIT_REFUSED, SOURCE))
 
     def test_gives_its_verdict_where_stderr_has_no_reader(self):
         """The line saying where the copy is cannot be printed, and the run must go on."""
-        done = self.run_tool_with_dead_stderr(TARGET, reacting(self.path, REAL_FAILURE, 1))
-        self.assertEqual(
-            (done.returncode, done.stdout.split()[:1], self.source(), self.state_entries()),
-            (0, [VERDICT_CAUGHT], SOURCE, []),
-        )
+        for unbuffered in (False, True):
+            with self.subTest(unbuffered=unbuffered):
+                done = self.run_tool_with_dead_stderr(
+                    TARGET, reacting(self.path, REAL_FAILURE, 1), unbuffered=unbuffered
+                )
+                self.assertEqual(
+                    (
+                        done.returncode,
+                        done.stdout.split()[:1],
+                        self.source(),
+                        self.state_entries(),
+                    ),
+                    (0, [VERDICT_CAUGHT], SOURCE, []),
+                )
 
     def test_returns_the_refusal_exit_code_while_another_file_has_a_copy(self):
         """A copy for any file refuses the run with exit 2 and names the file it is for."""

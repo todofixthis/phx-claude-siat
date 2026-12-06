@@ -83,18 +83,41 @@ MINIMUM_PYTHON = (3, 12)
 
 # Defined before `require_python`, which prints through it, and so written, like that
 # function, without `X | Y` annotations.
+def silence_stream(name: str) -> None:
+    """Point `sys.stdout` or `sys.stderr` at the null device, so no write to it fails again.
+
+    `name` is "stdout" or "stderr". The descriptor is replaced where there is one, because
+    text still in the buffer is flushed at exit and must have somewhere to go: a flush
+    that fails there replaces the exit code with 120. Where there is none to replace, as
+    with a stream that is closed, the stream becomes None, which `print` writes nothing to.
+    """
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, getattr(sys, name).fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        setattr(sys, name, None)
+
+
 def print_stderr(text: str) -> None:
-    """Print `text` to stderr, or nothing where stderr cannot take it.
+    """Print `text` to stderr, or stop writing to stderr where it cannot take it.
 
     Never raises for the stream's sake: an exception here would skip the step after the
     message, or escape `main` and exit 1, which means a verdict. Where stderr was closed
     at startup it is None, and `print(file=None)` would write to stdout, where a script
     reads the verdict. Where it is a pipe whose reader has gone the write raises OSError,
-    and where it was closed since, ValueError.
+    and where it was closed since, ValueError. Python flushes stderr at each line, so the
+    failure happens here; what the failed write left in the buffer is why the stream is
+    then silenced.
     """
-    if sys.stderr is not None:
-        with contextlib.suppress(OSError, ValueError):
-            print(text, file=sys.stderr)
+    if sys.stderr is None:
+        return
+    try:
+        print(text, file=sys.stderr)
+    except (OSError, ValueError):
+        silence_stream("stderr")
 
 
 # Called before any function definition but `print_stderr`'s, and written without `X | Y`
@@ -261,24 +284,7 @@ def print_stdout(text: str) -> None:
         print(text)
         sys.stdout.flush()
     except (OSError, ValueError):
-        silence_stdout()
-
-
-def silence_stdout() -> None:
-    """Point stdout at the null device, so nothing written to it can fail again.
-
-    The descriptor is replaced where there is one, because text still in the buffer is
-    flushed at exit and must have somewhere to go. Where there is none to replace, as
-    with a stream that is closed, stdout becomes None, which `print` writes nothing to.
-    """
-    try:
-        null = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(null, sys.stdout.fileno())
-        finally:
-            os.close(null)
-    except (OSError, ValueError):
-        sys.stdout = None
+        silence_stream("stdout")
 
 
 class Refusal(Exception):
