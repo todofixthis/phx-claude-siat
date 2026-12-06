@@ -19,21 +19,27 @@ sequence of mutations be scripted and checked by exit code rather than read by e
 Doing this by hand is four shell lines that must not be got wrong: a mutated file left
 behind is the input to whatever runs next, and that is usually a commit. So before it
 writes, the tool saves the original to a copy under `$XDG_STATE_HOME/phx-mutation-testing`
-(`~/.local/state/phx-mutation-testing` where that is unset), outside your tree, and says
-where. It puts the file back on a return, an exception, Ctrl-C, `SIGTERM` and `SIGHUP`,
-then deletes the copy. While a copy exists for any file, the tool refuses to mutate: that
-file may still hold its mutation, which every later run's tests could load.
+(`~/.local/state/phx-mutation-testing` where that is unset, empty or not an absolute
+path), outside your tree, and says where. It puts the file back on a return, an
+exception, Ctrl-C, `SIGTERM` and `SIGHUP`, then deletes the copy. While a copy exists for
+any file, the tool refuses to mutate: that file may still hold its mutation, which every
+later run's tests could load.
+
+One run happens at a time for each user, whatever the project: a run holds a lock in the
+state directory, and a second run, `--restore` and `--discard` are refused while it is
+held. The refusal names the process that holds it. That run puts the file back itself, so
+wait for it, or stop it with `kill` and never `kill -9`.
 
 After a kill the tool cannot catch, such as `SIGKILL` or an out-of-memory kill, the file
 may still hold the mutation. Put it back with the tool, not by hand:
 
     python3 mutate.py --file path/to/module.py --restore
 
-That restores the original where the file still holds the mutation, is missing, or holds
-the first part of the mutated or the original bytes, which is what a kill part-way
-through a write leaves. It refuses where the file changed after the mutation, and exits
-3 where the copy itself is damaged or unreadable. `--discard` deletes the copy and leaves
-the file as it is.
+That restores the original where the file still holds the mutation, or holds the first
+part of the mutated or the original bytes, which is what a kill part-way through a write
+leaves, and it says which it found. It refuses where the file changed after the mutation
+or is missing, and exits 3 where the copy itself is damaged or unreadable. `--discard`
+deletes the copy and leaves the file as it is.
 
 Imports nothing beyond the standard library, so it runs with no install step. The test
 command must be a `python -m unittest` run: the verdicts read its output alone.
@@ -51,6 +57,7 @@ import os
 import re
 import resource
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -240,6 +247,40 @@ RE_SKIPPED = re.compile(
 )
 
 
+def print_stdout(text: str) -> None:
+    """Print `text` to stdout and flush it, or stop writing to stdout where it cannot take it.
+
+    Never raises for the stream's sake: the verdict's exit code must stand whether or not
+    its line can be printed, as when the reader of a pipeline has gone. Flushed here, so a
+    failure happens now and not when the interpreter flushes at exit, which would replace
+    the exit code with 120. Where stdout was closed at startup it is None.
+    """
+    if sys.stdout is None:
+        return
+    try:
+        print(text)
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        silence_stdout()
+
+
+def silence_stdout() -> None:
+    """Point stdout at the null device, so nothing written to it can fail again.
+
+    The descriptor is replaced where there is one, because text still in the buffer is
+    flushed at exit and must have somewhere to go. Where there is none to replace, as
+    with a stream that is closed, stdout becomes None, which `print` writes nothing to.
+    """
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        sys.stdout = None
+
+
 class Refusal(Exception):
     """A request the tool will not act on; `str()` of it is the message for the user."""
 
@@ -359,14 +400,25 @@ def copy_dir(state_dir: Path, path: Path) -> Path:
     return state_dir / hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
 
 
+def recovery_arguments(path: Path | str, flag: str) -> str:
+    """Return the arguments that run recovery `flag` on `path`, for a message to give.
+
+    The path is quoted for a shell, since the reader pastes these: unquoted, a path with a
+    space in it names two files.
+    """
+    return f"`--file {shlex.quote(str(path))} {flag}`"
+
+
 def copy_exists_message(path: Path | str, copy: Path) -> str:
-    """Say that `path` already has a copy, and how to recover or discard it."""
+    """Say that `path` already has a copy, how to recover or discard it, and how to tell
+    whether the file still holds the mutation."""
     return (
         f"{path} has a saved original at {copy}, so a run on it did not finish and the "
         "file may still hold its mutation. Run this tool with "
-        f"`--file {path} {RESTORE_FLAG}` to put the original back (it refuses where the file "
-        f"changed since), or `--file {path} {DISCARD_FLAG}` to delete the copy and keep the "
-        "file as it is"
+        f"{recovery_arguments(path, RESTORE_FLAG)}: it puts the file back only where it "
+        "still holds the mutation, and says which it found, and it refuses where the file "
+        f"changed since. Or run it with {recovery_arguments(path, DISCARD_FLAG)} to delete "
+        "the copy and keep the file as it is"
     )
 
 
@@ -553,11 +605,21 @@ def put_back(path: Path, original: bytes, mtime_ns: int, *, warn: bool = True) -
 
 
 def not_restored_message(path: Path, copy: Path, error: OSError) -> str:
-    """Say that `path` could not be put back, where its original is, and how to retry."""
+    """Say that `path` could not be put back, where its original is, and the way out.
+
+    Where the file's directory is gone the way out is `--discard`: `--restore` refuses a
+    file that is missing, so it cannot be the retry.
+    """
+    if not path.parent.is_dir():
+        return (
+            f"could not put {path} back ({error}): its directory no longer exists. The "
+            f"original is kept at {copy / COPY_ORIGINAL}. Once you no longer need it, run "
+            f"this tool with {recovery_arguments(path, DISCARD_FLAG)} to delete the copy"
+        )
     return (
         f"could not put {path} back ({error}), so it may still hold the mutation; the "
         f"original is kept at {copy}. Once the cause is fixed, run this tool with "
-        f"`--file {path} {RESTORE_FLAG}`"
+        f"{recovery_arguments(path, RESTORE_FLAG)}"
     )
 
 
@@ -565,7 +627,39 @@ def copy_not_removed_message(path: Path, copy: Path, error: OSError) -> str:
     """Say that `path` was put back but its copy is left over, and how to remove it."""
     return (
         f"{path} was put back, but its copy at {copy} could not be removed ({error}). "
-        f"Once the cause is fixed, run this tool with `--file {path} {DISCARD_FLAG}`"
+        f"Once the cause is fixed, run this tool with {recovery_arguments(path, DISCARD_FLAG)}"
+    )
+
+
+def unexpected_failure_message(state_dir: Path | None, path: Path) -> str:
+    """Say what an unexpected failure left behind, by asking whether `path` has a copy.
+
+    The copy is saved before the file is written and deleted only once the file is back,
+    so a copy means the file may still hold the mutation, and no copy means it does not.
+    `state_dir` is None where the failure came before the state directory was known.
+    Where the copies cannot be looked at, the message says so and gives `--restore`, which
+    settles it either way.
+    """
+    try:
+        copy = None if state_dir is None else copy_dir(state_dir, path)
+        saved = None if copy is None else copy.is_dir()
+    except OSError:
+        saved = None
+    if saved is None:
+        return (
+            f"the tool failed unexpectedly, and could not check whether {path} has a saved "
+            f"copy. Run this tool with {recovery_arguments(path, RESTORE_FLAG)}: a refusal "
+            "saying there is nothing to restore means the file was not left mutated"
+        )
+    if saved:
+        return (
+            f"the tool failed unexpectedly. {path} has a saved original at {copy}, so the "
+            "file may still hold the mutation. Run this tool with "
+            f"{recovery_arguments(path, RESTORE_FLAG)} to put it back"
+        )
+    return (
+        f"the tool failed unexpectedly. No saved copy exists for {path}, so the file was "
+        "not left mutated"
     )
 
 
@@ -575,7 +669,7 @@ def untrusted_copy_message(path: Path, copy: Path, reason: str) -> str:
         f"the copy at {copy} cannot be trusted ({reason}), so it was not written over "
         f"{path}, which may still hold the mutation. Undo the mutation by hand: replace "
         "the `--with` text with the `--anchor` text. Then run this tool with "
-        f"`--file {path} {DISCARD_FLAG}`"
+        f"{recovery_arguments(path, DISCARD_FLAG)}"
     )
 
 
@@ -614,11 +708,15 @@ def read_copy(path: Path, copy: Path) -> tuple[bytes, bytes, int]:
 def restore_from_copy(state_dir: Path, path: Path) -> str:
     """Put `path` back from its copy after a run that did not finish; return what was done.
 
-    Restores only what this tool can have left: the mutation, a missing file, or a proper
-    prefix of the mutated or the original bytes, the empty file included. Opening a file
-    to write truncates it before the bytes land, so a kill inside either write leaves such
-    a prefix. Anything else was changed after the mutation, and writing the original over
-    it would lose that change.
+    Restores only what this tool can have left: the mutation, or a proper prefix of the
+    mutated or the original bytes, the empty file included. Opening a file to write
+    truncates it before the bytes land, so a kill inside either write leaves such a
+    prefix. Anything else was changed after the mutation, and writing the original over it
+    would lose that change. A file that is missing is refused too: the tool never deletes
+    the file, so somebody removed it, and writing it again would undo that.
+
+    What is returned says which the file held: the mutation, an unfinished write, or the
+    original already.
     """
     copy = copy_dir(state_dir, path)
     if not copy.is_dir():
@@ -627,21 +725,30 @@ def restore_from_copy(state_dir: Path, path: Path) -> str:
     try:
         try:
             current = path.read_bytes()
-        except FileNotFoundError:
-            current = None
+        except FileNotFoundError as error:
+            raise Refusal(
+                f"{path} no longer exists. The tool never deletes the file, so it was "
+                "removed after the mutation, and nothing was restored. The original is "
+                f"kept at {copy / COPY_ORIGINAL}. Once you no longer need it, run this tool "
+                f"with {recovery_arguments(path, DISCARD_FLAG)} to delete the copy"
+            ) from error
         if current == original:
             set_mtime_or_warn(path, mtime_ns)
             done = f"{path} already held the original; set its modification time back"
-        # `startswith` takes in the whole mutation as well as its prefixes; the original
-        # itself was handled above, so only its proper prefixes reach here.
-        elif current is None or mutated.startswith(current) or original.startswith(current):
+        elif current == mutated:
             put_back(path, original, mtime_ns)
-            done = f"restored {path} from {copy}"
+            done = f"{path} still held the mutation; restored it from {copy}"
+        # The original and the whole mutation were handled above, so only proper prefixes
+        # of either reach here.
+        elif mutated.startswith(current) or original.startswith(current):
+            put_back(path, original, mtime_ns)
+            done = f"{path} held an unfinished write; restored it from {copy}"
         else:
             raise Refusal(
                 f"{path} changed after the mutation, so restoring would overwrite that "
                 f"change; the original is kept at {copy}. Once the file is as you want it, "
-                f"`--file {path} {DISCARD_FLAG}` removes the copy"
+                f"run this tool with {recovery_arguments(path, DISCARD_FLAG)} to remove "
+                "the copy"
             )
     except OSError as error:
         raise NotRestored(not_restored_message(path, copy, error)) from error
@@ -663,8 +770,8 @@ def discard_copy(state_dir: Path, path: Path) -> str:
         raise NotRestored(
             f"could not delete the copy at {copy} ({error}); the copy is kept and {path} "
             "was left as it is. Once the cause is fixed, run this tool with "
-            f"`--file {path} {DISCARD_FLAG}` again, or with `--file {path} {RESTORE_FLAG}` if the "
-            "file still holds the mutation"
+            f"{recovery_arguments(path, DISCARD_FLAG)} again, or with "
+            f"{recovery_arguments(path, RESTORE_FLAG)} if the file still holds the mutation"
         ) from error
     return f"deleted the copy at {copy}; {path} is as it was"
 
@@ -1062,14 +1169,14 @@ def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]
     the verdict line stays the only thing on stdout.
     """
     if code is None:
-        print(
+        print_stdout(
             f"{VERDICT_UNKNOWN}  the test command timed out, so it proves nothing either "
             "way; read its output"
         )
         show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
     if RE_COLLECTION_ERROR.search(stderr):
-        print(
+        print_stdout(
             f"{VERDICT_INVALID}  the mutated source does not import; the mutation is not a check"
         )
         show_tail(stdout, stderr)
@@ -1078,7 +1185,7 @@ def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]
     if counts is None:
         # No `Ran N tests` line: the command was not a unittest run that finished, so a
         # pass proves nothing was tested and a failure proves nothing was caught.
-        print(
+        print_stdout(
             f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} with no `Ran N tests` "
             "line, so it did not run `python -m unittest` to the end; read its output"
         )
@@ -1087,7 +1194,7 @@ def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]
     if code == 0:
         ran, skipped = counts
         if ran < baseline[0] or skipped > baseline[1]:
-            print(
+            print_stdout(
                 f"{VERDICT_UNKNOWN}  every test passed, but the counts differ: the mutated "
                 f"run ran {ran} and skipped {skipped}, where the unmutated run ran "
                 f"{baseline[0]} and skipped {baseline[1]}. A test that did not run did not "
@@ -1095,21 +1202,23 @@ def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]
             )
             show_tail(stdout, stderr)
             return EXIT_NOT_CAUGHT
-        print(f"{VERDICT_MISSED}   every test passed without the check, so no test covers it")
+        print_stdout(
+            f"{VERDICT_MISSED}   every test passed without the check, so no test covers it"
+        )
         return EXIT_NOT_CAUGHT
     caught = RE_FAILING_TEST.findall(stderr)
     if not caught:
         # The suite failed without naming a case: it was killed or it crashed. Calling
         # that CAUGHT would report the check as covered on the strength of a timeout.
-        print(
+        print_stdout(
             f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} but named no failing "
             "test; read its output"
         )
         show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
-    print(f"{VERDICT_CAUGHT}   {len(caught)} failing test(s)")
+    print_stdout(f"{VERDICT_CAUGHT}   {len(caught)} failing test(s)")
     for name in caught:
-        print(f"         {name}")
+        print_stdout(f"         {name}")
     return EXIT_CAUGHT
 
 
@@ -1370,11 +1479,13 @@ def mutate_locked(
             )
         copy = save_copy(state_dir, path, original, mutated, mtime_ns)
         saved.append(copy)
-        # Whether the test command may have run against the mutation.
-        tested = True
+        # Whether the test command may have run against the mutation: not until the
+        # mutation is written.
+        tested = False
         try:
             print_stderr(f"original saved to {copy}")
             path.write_bytes(mutated)
+            tested = True
             # Inside the `try`, so a failure to set the time still puts the file back.
             try:
                 set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
@@ -1387,9 +1498,16 @@ def mutate_locked(
                 ) from error
             # Bytecode compiled from the mutation is not written, so no later run can find
             # it; the restored modification time covers a cache written all the same.
-            code, stdout, stderr = run_tests(
-                command, started=suite.append, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
-            )
+            try:
+                code, stdout, stderr = run_tests(
+                    command, started=suite.append, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                # A refusal, as at the baseline; the `finally` below puts the file back.
+                raise Refusal(
+                    f"the test command could not be started on the mutated file ({error}); "
+                    "the file was put back and nothing was tested. Run this again"
+                ) from error
         finally:
             # The file first, the handlers after. Restoring the handlers first opens a
             # window where the source is still mutated and a SIGTERM would take the
@@ -1457,12 +1575,14 @@ def main(argv: list[str]) -> int:
         help="the `python -m unittest` command to run, last and after a `--`",
     )
     args = parser.parse_args(argv)
+    # Known only once it is found, which can itself fail.
+    state_dir = None
     try:
         state_dir = default_state_dir()
         if args.restore or args.discard:
             refuse_flags_beside_recovery(args)
             flag = RESTORE_FLAG if args.restore else DISCARD_FLAG
-            print(recover(state_dir, args.file, flag))
+            print_stdout(recover(state_dir, args.file, flag))
             return 0
         if args.anchor is None:
             raise Refusal(
@@ -1484,14 +1604,10 @@ def main(argv: list[str]) -> int:
     except NotRestored as failure:
         print_stderr(f"Error: {failure}")
         return EXIT_NOT_RESTORED
-    # Exit 1 means a verdict, so any other failure exits 3 with the way back named.
+    # Exit 1 means a verdict, so any other failure exits 3, saying what it left behind.
     except Exception:  # noqa: BLE001
         print_stderr(traceback.format_exc().rstrip("\n"))
-        print_stderr(
-            "Error: the tool failed unexpectedly; the file may still hold the mutation. If a "
-            f"later run names a saved copy, run this tool with `--file {args.file} "
-            f"{RESTORE_FLAG}` to put the file back"
-        )
+        print_stderr(f"Error: {unexpected_failure_message(state_dir, args.file)}")
         return EXIT_NOT_RESTORED
 
 
