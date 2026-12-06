@@ -150,11 +150,12 @@ leaves nothing behind; after a kill the tool could not catch, recover as `SKILL.
 
 **When MISSED is masking rather than a gap.** Masking needs the runner to set the *same*
 state the check does, so the child inherits it either way and the effect is unobservable.
-In practice that is anything `run_tests` or `mutate` puts in the child's environment or
-limits — the address-space and CPU caps, the recursion flag, the colour switches, and
-`PYTHONDONTWRITEBYTECODE` on the mutated run — which confines the exception to checks
-inside `mutate.py` itself. It is not a general property of environment variables or
-resource limits: a module elsewhere setting one of its own is caught normally. So MISSED
+In practice that is anything `run_tests` or `mutate` puts in the child's environment,
+limits or standard input — the address-space and CPU caps, the recursion flag, the colour
+switches, `stdin` at end-of-file, and `PYTHONDONTWRITEBYTECODE` on the mutated run —
+which confines the exception to checks inside `mutate.py` itself. It is not a general
+property of environment variables or resource limits: a module elsewhere setting one of
+its own is caught normally. So MISSED
 means what it says everywhere except there, and the question to ask is "does the runner
 set this too?", not "is it inheritable?". Where it does apply, verify by hand — mutate the
 check, run its module directly
