@@ -36,7 +36,8 @@ python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py \
 
 `--anchor` is the exact text to replace, indentation included, and must appear once in
 the file; where it appears more often, extend it with surrounding lines. `--with` is its
-replacement. The test command goes last, after `--`. The tool reads the verdict from the
+replacement. Where either value starts with `-`, join it to its flag with `=`, as in
+`--with=-x`. The test command goes last, after `--`. The tool reads the verdict from the
 test command's stderr, where unittest writes its results, so never redirect the test
 command's stderr.
 
@@ -61,8 +62,9 @@ script fits inside the shell tool's limit on a background command.
 
 ## Read the exit code
 
-- `0` — CAUGHT. A test failed, and the tool names each one. A test marked as an expected
-  failure that passed under the mutation counts as failed. The check is covered; no
+- `0` — CAUGHT. A test failed, and the tool names the failing tests. A test marked as an
+  expected failure that passed under the mutation counts as failed; of several such tests,
+  the tool names only the first. The check is covered; no
   second run is needed.
 - `1` — MISSED, INVALID or UNKNOWN. The check is not shown to be covered. Act on the
   verdict below; never read exit 1 as a pass.
@@ -92,7 +94,8 @@ be done, report the MISSED as "not covered by <the narrower command>", say that 
 run was refused and why, and stop. Once the widest run you could make
 reports MISSED, suspect the test before the check: the usual cause is an assertion that
 holds for the correct and the mutated code alike. Read it again and ask what value it
-takes under both, rather than adding a second test beside it.
+takes under both, rather than adding a second test beside it. Where no test reaches the
+check at all, write one.
 
 **INVALID**: the mutated source does not import, so it tested nothing. The tool prints up
 to the last 40 lines of the test command's output, and at most 8192 bytes, to stderr under
@@ -144,7 +147,8 @@ never `kill -9`, and wait for it to exit: it puts the file back first. Then go o
 nothing.
 
 Where a refusal names a copy, run the tool with the `--file` and `--restore` that refusal
-gives, then run the refused mutation again. Where a run ended without one of the four exit
+gives. Then stop any test command the killed run left running, as described below, and
+run the refused mutation again. Where a run ended without one of the four exit
 codes above, run this from the same directory, with the same `--file`, as the run:
 
 ```
@@ -202,7 +206,9 @@ same tests. Stop only the lines that are the killed run's test command.
   under one state directory, a run under another sees no lock and no copy, and takes the
   mutation left in the file for the original.
 - The tool keeps one cache of the mutated code from running stale:
-  CPython bytecode (`__pycache__`). Coverage data, snapshot files and other output a
+  CPython bytecode (`__pycache__`). It does not handle unchecked hash-based `.pyc`
+  files, which a project has to opt into: where the project compiles them, a MISSED can
+  be false. Coverage data, snapshot files and other output a
   mutated run writes stay as written; delete or regenerate them yourself.
 - Putting the file back overwrites anything else written to it during the run, so leave it
   alone until the tool exits.

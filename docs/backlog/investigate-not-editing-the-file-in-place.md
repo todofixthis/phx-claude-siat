@@ -9,8 +9,10 @@
 
 [`mutate.py`][] writes the mutation into the consumer's source file, runs the test
 command, and puts the file back. ADR 036 admitted that edit as its Option 2. The work
-here is to build each of two alternatives far enough to run a real suite, compare their
-verdicts with the in-place tool's, and record a decision.
+here is to compare two alternatives with the in-place tool on real suites, and record a
+decision. A spike has done that for the import overlay, and its results are below. The
+copy of the tree is still to build. Rebuild the overlay only where the decision needs a
+mutation that the table below lacks.
 
 The alternatives:
 
@@ -62,15 +64,25 @@ On 2026-12-06 a spike ran the overlay beside the in-place tool on 15 mutations a
 this repository's five suites: `skills/nz-english/`, `skills/writing-adrs/`,
 `skills/creative-commits/`, `skills/mutation-testing/` and `scripts/`. The spike reused
 the in-place tool's runner and verdict logic, so only the way the mutation reaches the
-suite differed. The spike's code was not kept. Its two mechanisms are described here.
+suite differed. The spike's code was not kept. Its mechanisms are described here.
+
+The tool wrote the mutated source to a scratch file, and put a directory holding its
+`sitecustomize.py` first on `PYTHONPATH` for the mutated run. Three environment
+variables told that module the target's resolved path, the scratch file, and a marker
+file to which it appended a line each time it loaded or served the mutation. A run in
+which the marker showed that the mutation was never served was reported as UNKNOWN.
 
 - **Imports.** A patched `SourceFileLoader.get_code` compiles the scratch file when the
   loader's path resolves to the target. This also covers `python -m` and a symlink to
   the target, such as `scripts/frontmatter.py`.
 - **Script runs.** `python target.py` reads the file in C, past every import hook. An
   audit hook on the `cpython.run_file` event runs the mutated code as `__main__` and
-  raises `SystemExit` with its exit code. Exit codes, `atexit` handlers and tracebacks
-  came through unchanged.
+  raises `SystemExit` with its exit code. For any other exception, the hook prints the
+  traceback without its own frame and raises `SystemExit(1)`. Exit codes, `atexit`
+  handlers and tracebacks came through unchanged.
+- **A project's own `sitecustomize`.** The overlay's module shadows it, so the module
+  walks `sys.path` past its own directory and runs the first `sitecustomize.py` it
+  finds.
 
 The results:
 
@@ -91,6 +103,31 @@ The results:
   all, and the setting leaked into every Python process the suite started, which failed
   three of the mutation tool's own tests for any mutation.
 - A project's own `sitecustomize` module still ran when the overlay chained to it.
+
+Each mutation ran from the working directory shown, with the test command
+`uv run python -m unittest discover -s tests -t .`. The one in `.` ran
+`uv run python -m unittest discover -s scripts -t . -p 'test_*.py'`.
+
+| Working directory | File | Anchor | Replacement | In place | Overlay |
+|---|---|---|---|---|---|
+| `skills/nz-english` | `scan.py` | `self.exit(EXIT_USAGE,` | `self.exit(EXIT_ERROR,` | CAUGHT | CAUGHT |
+| `skills/nz-english` | `scan.py` | `raise SystemExit(EXIT_ERROR) from exc` | `raise SystemExit(1) from exc` | CAUGHT | MISSED |
+| `skills/nz-english` | `scan.py` | `return "\n".join(lines), EXIT_ERROR` | `return "\n".join(lines), EXIT_USAGE` | MISSED | MISSED |
+| `skills/nz-english` | `scan.py` | `EXIT_USAGE = 3` | `EXIT_USAGE = = 3` | INVALID | INVALID |
+| `skills/writing-adrs` | `adr.py` | `return max(numbers, default=0) + 1` | `return max(numbers, default=0) + 2` | CAUGHT, 13 tests | CAUGHT, 12 tests |
+| `skills/writing-adrs` | `adr.py` | `PYTHON_FLOOR = (3, 10)` | `PYTHON_FLOOR = (3, 11)` | MISSED | MISSED |
+| `skills/writing-adrs` | `hook.py` | `the ADR checks are off until it is.` | `the ADR checks are off.` | MISSED | MISSED |
+| `skills/writing-adrs` | `frontmatter.py` | `return "comment"`, with its indentation | `return "commentx"` | MISSED | MISSED |
+| `.` | `skills/writing-adrs/frontmatter.py` | as the row above | as the row above | MISSED | MISSED |
+| `skills/creative-commits` | `seed.py` | `for _ in range(3):` | `for _ in range(1):` | CAUGHT | CAUGHT |
+| `skills/creative-commits` | `seed.py` | `"-25"` | `"-24"` | MISSED | MISSED |
+| `skills/creative-commits` | `seed.py` | `import random`, with its newline | `import os; os._exit(0)` | UNKNOWN | UNKNOWN |
+| `skills/creative-commits` | `seed.py` | `import emoji`, with its newline | `import emojix` | INVALID | INVALID |
+| `skills/mutation-testing` | `mutate.py` | `EXIT_REFUSED = 2` | `EXIT_REFUSED = 5` | CAUGHT | CAUGHT |
+| `skills/mutation-testing` | `mutate.py` | `OUTPUT_TAIL_LINES = 40` | `OUTPUT_TAIL_LINES = 41` | CAUGHT | CAUGHT |
+
+The sources were at commit `46b9101`. An anchor may no longer match once its file
+changes; pick a mutation that gives the same in-place verdict.
 
 The spike did not decide the question. The overlay removes every state that the
 in-place design guards, but in this repository it gives a wrong or uncertain answer
@@ -114,8 +151,8 @@ original. In this repository the ignored `.venv` is 75 MB.
 
 ## Acceptance
 
-- The tree copy is run against this repository's five suites and the spike's 15
-  mutations, and its verdicts are compared with the in-place tool's.
+- The tree copy is run against the 15 mutations in the table above, and its verdicts
+  are added to that table.
 - Each difference in a verdict is explained.
 - A decision between the three designs is recorded as an ADR that supersedes or
   confirms `docs/adr/036-let-a-shipped-tool-write-what-it-owns-or-reverses.md`.

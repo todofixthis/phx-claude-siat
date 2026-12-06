@@ -109,6 +109,9 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05. Every path below i
     `mutate.py` reaps the test command to see that it exited. `stop_group` then leaves the
     command's process group alone, and a process the suite left in that group runs on.
     The fallback is tested only with `os.waitid` patched away, on Linux.
+25. unittest prints several unexpected successes under one `=` rule, and
+    `RE_FAILING_TEST` in `mutate.py` reads one test from each rule. A CAUGHT run then
+    names the first and counts one. The verdict and the exit code are still right.
 
 ## Why it is still worth doing
 
@@ -142,14 +145,17 @@ An item marked "decision first" starts with a decision recorded against
    module or discovers tests, and a test pins unittest's ERROR line to each supported
    Python version.
 3. Decision first, as item 1. Then the tool runs on Windows, or refuses there with a
-   message rather than an import error, shown by a test.
+   message rather than an import error, shown by a test. Every `pr.yml` job runs on
+   Linux today, so a job on Windows that runs that test is part of done.
 4. The timeout can be set per run, and `SKILL.md` and the drift test name the flag.
 5. The memory cap limits resident memory, or can be set per run, shown by a test.
 6. Decision first, as item 1. Then each cache the new stack keeps is named in
-   `HANDLED_CACHES` and kept from running stale, shown by an end-to-end test.
-7. A write to the file during the run is kept, or refused, rather than overwritten by the
-   restore, shown by a test.
-8. One invocation takes several mutations, runs one baseline, and reports each verdict.
+   `HANDLED_CACHES` and kept from running stale, shown by an end-to-end test. `SKILL.md`
+   still says which other output of a mutated run the reader must regenerate.
+7. A write that another process makes to the file during the run is kept, or the tool
+   exits 3 and names it, rather than the restore overwriting it, shown by a test.
+8. One invocation takes several mutations, runs one baseline, and reports each verdict,
+   shown by a test.
 9. A mutated run cannot execute stale hash-based bytecode, nor leave any behind, shown by
    an end-to-end test that compiles hash-based `.pyc` files and one with `python -I`.
 10. `--restore` stops a suite recorded in the copy, waiting or spinning, shown by a test
@@ -157,7 +163,7 @@ An item marked "decision first" starts with a decision recorded against
 11. A signal between `Popen` and the `started` callback still stops the suite, shown by a
     test.
 12. Stray `.saving-*` and `.deleting-*` directories are removed by a later run, or
-    reported by it.
+    reported by it, shown by a test.
 13. An embedded run whose previous `SIGTERM` handler returns still stops, shown by a test.
 14. A file whose time the user cannot set can be mutated, with the bytecode guarantee
     kept another way, or the refusal stays and this item is deleted as decided.
@@ -169,7 +175,9 @@ An item marked "decision first" starts with a decision recorded against
     two runs at once, on one file or two, each report a verdict about their own mutation
     only, shown by a test.
 18. A copy left by a killed run in one project does not refuse a run in another project,
-    or the refusal stays and `SKILL.md` and the `README.md` note say why, as decided.
+    shown by a test. The other way to close this item is a decision by Phoenix that the
+    refusal stays: then the `README.md` note gains the reason that `SKILL.md` already
+    gives, and this item is deleted.
 19. A flag removes a directory in the state directory that is not a readable copy, or a
     later run removes it, shown by a test; no message tells the reader to delete a
     directory by hand.
@@ -182,7 +190,9 @@ An item marked "decision first" starts with a decision recorded against
     that timed out where the test command is already the narrowest that covers the check.
 24. A process the suite left in its group is stopped on Python 3.12 on macOS, shown by a
     test run there, or the supported floor on macOS is raised to a version that has
-    `os.waitid`.
+    `os.waitid`. Every `pr.yml` job runs on Linux today, so a job on macOS that runs that
+    test is part of done.
+25. A CAUGHT run names and counts every unexpected success, shown by a test with two.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
