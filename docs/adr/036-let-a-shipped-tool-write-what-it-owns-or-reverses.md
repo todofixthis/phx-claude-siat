@@ -203,6 +203,10 @@ name exist.
     put the copy inside the consumer's tree. Each is now closed.
   - The lock on the source file does not close one case: a run killed under one state
     directory, followed by a run under another, sees no lock and no copy.
+  - The tool does not clear one cache of the edited code on the stack it supports:
+    unchecked hash-based `.pyc` files, which a project has to opt into. This bears on the
+    condition about caches the tool cannot clear. It is item 9 of
+    [the backlog item on generalising the tool][].
 
   One measurement of how the Claude Code harness stops a command was taken on
   2026-12-05, in the cloud session that built the skill. A foreground command that
@@ -219,4 +223,5 @@ name exist.
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
+[the backlog item on generalising the tool]: ../backlog/generalise-the-mutation-tool.md
 [the backlog item on not editing the file in place]: ../backlog/investigate-not-editing-the-file-in-place.md
