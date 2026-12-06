@@ -60,6 +60,19 @@ class LimitTests(unittest.TestCase):
         """SKILL.md states the per-run timeout in seconds."""
         self.assertIn(f"{mutate.DEFAULT_TIMEOUT_SECONDS:g} seconds", skill_text())
 
+    def test_states_the_time_to_allow_for_one_invocation(self):
+        """SKILL.md states the one figure to allow for a run of the tool, wherever it gives one."""
+        text = skill_text()
+        allowances = re.findall(r"allow (\d+) seconds", text)
+        self.assertEqual(
+            (len(allowances) >= 2, set(allowances)),
+            (True, {str(mutate.INVOCATION_ALLOWANCE_SECONDS)}),
+        )
+
+    def test_states_the_exit_code_of_a_wrapped_kill(self):
+        """SKILL.md states the exit code a wrapper reports for a suite stopped by `SIGKILL`."""
+        self.assertIn(f"exited {mutate.WRAPPED_SIGKILL_EXIT}", skill_text())
+
     def test_states_the_memory_cap(self):
         """SKILL.md states the address-space cap in GiB."""
         self.assertIn(f"{mutate.MEMORY_LIMIT_BYTES // 2**30} GiB", skill_text())
