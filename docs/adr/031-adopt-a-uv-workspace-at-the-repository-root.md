@@ -1,7 +1,7 @@
 ---
 status: Accepted
 date: 2026-09-05
-scope: [pyproject.toml, uv.lock, scripts/, skills/creative-commits/, skills/nz-english/, skills/writing-adrs/, .github/workflows/pr.yml]
+scope: [pyproject.toml, uv.lock, scripts/, skills/creative-commits/, skills/mutation-testing/, skills/nz-english/, skills/writing-adrs/, .github/workflows/pr.yml]
 summary: Restructure the repository as a uv workspace with a root pyproject.toml and one shared uv.lock, so scripts/ gains a dependency path without a project of its own and each of the three tool-shipping skills keeps its own standalone-buildable pyproject.toml.
 revisit-when: A workspace member needs a dependency version the shared resolution cannot satisfy for every member at once.
 ---

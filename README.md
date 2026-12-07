@@ -19,6 +19,7 @@ See [notes on specific skills](#notes-on-specific-skills) below._
 | `accessibility-review`   | Auditing a React codebase for WCAG AA issues                    |
 | `creative-commits`*      | Creating Git commits with distinctive emoji-adorned messages    |
 | `domain-breakdown`       | Writing or updating a project's architecture or domain map      |
+| `mutation-testing`*      | Checking that a Python test fails without the check you added   |
 | `nz-english`*            | Scanning for and correcting US English spellings                |
 | `receiving-code-review`* | Responding to review feedback on a pull request                 |
 | `reflection`             | Reviewing a session for friction and improving ecosystem files  |
@@ -49,6 +50,32 @@ Python package that generates a random emoji seed, which needs
 > ````markdown
 > **Always** use `phx:creative-commits` to create Git commits.
 > ````
+
+#### mutation-testing
+
+`mutation-testing` shows whether a test would fail if a check you added were removed. It
+is for Python code tested with `python -m unittest`. The tool refuses a suite that runs
+only under pytest.
+
+The skill ships a tool, so it needs **`python3` (3.12 or newer)** on your `PATH` and a
+POSIX system; it is tested on Linux only. You install nothing else, because the tool uses
+only the standard library.
+The tool runs your test command twice and stops each run at 300 seconds. The file it
+edits must be owned by the user who runs the tool, because the tool sets the file's
+modification time.
+
+The tool edits the file in place and keeps the edit for the whole test run, so nothing
+else should write to that file until the tool exits. Before the edit, the tool saves a
+copy of the file under `$XDG_STATE_HOME/phx-mutation-testing`, or
+`~/.local/state/phx-mutation-testing` where `XDG_STATE_HOME` is unset or is not an
+absolute path. The tool puts the file back when it exits.
+
+The tool runs one mutation at a time for each user, across every project. While one run
+is in progress, the tool refuses a second run. If something kills the tool before it puts
+the file back, the copy stays, and the tool refuses every mutation run, on that file or
+any other, while a copy exists. The refusal names the file. Run the tool with `--restore`
+on that file. Don't recover with `git restore`. The check under test is usually
+uncommitted, and `git restore` discards it with the edit.
 
 #### nz-english
 

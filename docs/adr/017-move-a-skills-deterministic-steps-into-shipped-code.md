@@ -205,6 +205,9 @@ the matrix satisfies it.
   it wholly owns: a generated index, a field with one right value given the command, its
   own template, and text the agent passed it. It never writes a sentence the agent wrote.
   The other two clauses stand as written.
+- [ADR 036][] supersedes ADR 023 and admits one more kind of write: an edit to a
+  consumer's file that the agent specified verbatim and the tool puts back before it
+  exits.
 - **A sweep is slower than nine `rg` processes**, at about 28,000 lines a second in pure
   Python. That is seconds for an ordinary repository and minutes for a very large
   monorepo. The tool caps the report per row, so the report's size stays bounded whatever
@@ -216,6 +219,15 @@ the matrix satisfies it.
   the decision stands. ADR 022's drift test couples a template and field names, a shape
   that `nz-english`'s table test does not share, so there is still nothing common to lift.
   The condition stays live for the next skill.
+- 2026-12-01: `mutation-testing` shipped tooling, [`mutate.py`][]. The condition was met,
+  and the decision stands. Its drift test couples the verdict words the tool prints, its
+  limits (the timeout, the memory cap, the Python floor and the caches it handles), its
+  recovery flags, and one bullet per exit code. Each is a constant that `SKILL.md` must
+  name, so the test is a substring check per constant. The three per-skill tests still
+  share no shape worth lifting. `nz-english` parses a table, `writing-adrs` parses a fenced
+  template and command lines, and this one looks for words. What they have in common is
+  reading `SKILL.md` from beside the module, which is one line. The condition stays live
+  for the next skill.
 
 [#769]: https://github.com/vale-cli/vale/issues/769
 [#884]: https://github.com/vale-cli/vale/issues/884
@@ -224,6 +236,8 @@ the matrix satisfies it.
 [ADR 006]: 006-validate-the-declaration-to-catch-mirror-drift.md
 [ADR 022]: 022-ship-the-adr-tooling-and-hooks-with-the-skill.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
+[ADR 036]: 036-let-a-shipped-tool-write-what-it-owns-or-reverses.md
+[`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [`nz-english`]: ../../skills/nz-english/SKILL.md
 [`pr.yml`]: ../../.github/workflows/pr.yml
 [`scan.py`]: ../../skills/nz-english/scan.py
