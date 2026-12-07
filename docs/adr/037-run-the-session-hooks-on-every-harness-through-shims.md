@@ -147,7 +147,7 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
 - On OpenCode and Pi a decision arrives appended to a tool's result, where Claude Code
   delivers it as additional context. The text is the same.
 - OpenCode and Pi users need `uv`, as Claude Code users do. ADR 034 reopens if a consumer
-  is found without it, and the Pi users this serves have not been asked.
+  is found without it; the maintainer confirms the Pi users this serves have it.
 - ADRs 025 and 034 each carry a note of what this decision amends: when a decision
   arrives, and where the environment lives, outside Claude Code.
 - [`time_hooks.py`][] times the commands in `hooks.json`. Timing a shim's path needs a
