@@ -148,8 +148,8 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
   delivers it as additional context. The text is the same.
 - OpenCode and Pi users need `uv`, as Claude Code users do. ADR 034 reopens if a consumer
   is found without it, and the Pi users this serves have not been asked.
-- ADR 034 carries a note of what this decision amends: where the environment lives
-  outside Claude Code.
+- ADRs 025 and 034 each carry a note of what this decision amends: when a decision
+  arrives, and where the environment lives, outside Claude Code.
 - [`time_hooks.py`][] times the commands in `hooks.json`. Timing a shim's path needs a
   JavaScript runtime and a stub of each harness's API in CI. Each shim is measured
   against ADR 034's budget when it lands, since a harness with no batch event raises the
