@@ -3,7 +3,7 @@ status: Accepted
 date: 2026-06-27
 scope: [.claude-plugin/]
 summary: Keep the marketplace and plugin in one repository; the plugin version lives only in plugin.json, never duplicated in the marketplace entry.
-revisit-when: A second plugin joins the marketplace, or stable-vs-latest channels are needed.
+revisit-when: A second plugin joins the marketplace, or stable-vs-latest channels are needed, or a supported harness cannot install or update the plugin without its version in a file of its own.
 ---
 
 # 001: Co-locate the marketplace and plugin in one repository
@@ -91,6 +91,11 @@ marketplace, or when stable and latest channels are needed.
 > from the default branch, including the ambiguity between version and commit, on that
 > point only. The decision above stands.
 
+> **Amended by [ADR 036][]:** OpenCode and Pi load the plugin through a `package.json`,
+> which carries no version, so `plugin.json` stays the only home for it. Pi's changelog
+> notice, which needs one there, is given up. A harness that cannot install or update
+> the plugin without one reopens this decision, and `revisit-when` says so.
+
 - The marketplace plugin entry loses `version`, which leaves `plugin.json` authoritative.
   Existing installs are safe. `plugin.json` already outranks the entry, so no resolved
   version changes and no false update fires. A release is now: bump `plugin.json` and
@@ -114,3 +119,4 @@ marketplace, or when stable and latest channels are needed.
 
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
+[ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md

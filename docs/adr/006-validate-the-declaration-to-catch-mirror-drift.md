@@ -120,7 +120,15 @@ read it.
   Python 3.11. The script runs on the runner's system `python3` with no `setup-python`
   step, so a runner image older than 3.11 breaks the `manifests` job.
 
+## Revisit watch
+
+- 2026-12-07: [ADR 036][] adds a root `package.json` and JavaScript tooling for the
+  harness adapters. The trigger has not fired, because no skill ships a `package.json`:
+  that tooling belongs to no skill, and runs in a `pr.yml` job outside this mirror. A
+  skill that ships JavaScript tooling still reopens this decision.
+
 [ADR 005]: 005-mirror-declared-tooling-as-pr-checks.md
+[ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md
 [autohooks]: https://github.com/greenbone/autohooks
 [`releasing`]: ../../.agents/skills/releasing/SKILL.md
 [`validate_manifests.py`]: ../../scripts/ci/validate_manifests.py
