@@ -19,6 +19,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -752,6 +753,21 @@ class DataDirectoryTests(PluginTreeTestCase):
         self.assertIn(str(self.data), mismatch)
         self.assertIsNone(agreed)
         self.assertIsNone(unset)
+
+    def test_the_hook_finds_sync_through_a_symlinked_version_directory(self):
+        """Loaded through a symlink, the hook names the script there, still inside the cache."""
+        link = self.tmp / "linked"
+        link.symlink_to(PLUGIN_ROOT / SKILL_DIR)
+        code = "import hook; print(hook.SYNC_SCRIPT)"
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            check=False,
+            cwd=self.tmp,
+            env={**os.environ, "PYTHONPATH": str(link)},
+            text=True,
+        )
+        self.assertEqual(result.stdout, f"{link / SYNC_SCRIPT.name}\n", result.stderr)
 
     def test_a_checkout_reports_no_mismatch(self):
         """Outside the cache nothing is implied, so there is nothing to disagree with."""

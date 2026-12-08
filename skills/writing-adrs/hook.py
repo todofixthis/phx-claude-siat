@@ -76,7 +76,9 @@ DATA_MISMATCH = (
 # The session-start check runs one shell script that prints a path; bounded so a hung
 # shell costs the session a moment, not its start.
 IMPLIED_DATA_TIMEOUT_SECONDS = 5
-SYNC_SCRIPT = Path(__file__).resolve().parent / "sync.sh"
+# Made absolute without resolving symlinks: a symlinked version directory resolves out of
+# the plugin cache, and `sync.sh` would then imply no data directory.
+SYNC_SCRIPT = Path(os.path.abspath(__file__)).parent / "sync.sh"
 CRASH = "phx:writing-adrs hook failed ({error}); the ADR checks are off until it is fixed. See {path}."
 
 
