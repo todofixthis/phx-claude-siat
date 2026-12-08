@@ -131,7 +131,7 @@ committed OpenCode module is V1 only.
 [ADR 006]: 006-validate-the-declaration-to-catch-mirror-drift.md
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
-[ADR 037]: 037-run-the-session-hooks-on-every-harness-through-shims.md
+[ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [backlog item]: ../backlog/land-the-harness-adapters-under-the-decisions-that-bind-them.md
 [everyharness]: https://github.com/prime-radiant-inc/everyharness
 [everyharness#20]: https://github.com/prime-radiant-inc/everyharness/pull/20

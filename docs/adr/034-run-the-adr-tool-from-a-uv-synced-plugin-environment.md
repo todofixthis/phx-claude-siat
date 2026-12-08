@@ -305,7 +305,7 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [ADR 025]: 025-deliver-binding-decisions-by-hook-at-first-touch.md
 [ADR 035]: 035-run-repo-scripts-under-uv-with-declared-dependencies.md
-[ADR 037]: 037-run-the-session-hooks-on-every-harness-through-shims.md
+[ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [`adr.py`]: ../../skills/writing-adrs/adr.py
 [backlog item]: https://github.com/todofixthis/phx-claude-siat/blob/b314689/docs/backlog/scripts-frontmatter-parser-should-use-pyyaml.md
 [`frontmatter.py`]: ../../skills/writing-adrs/frontmatter.py

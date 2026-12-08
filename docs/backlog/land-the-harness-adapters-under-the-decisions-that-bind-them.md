@@ -36,7 +36,7 @@ and what schedule the test runs on besides pull requests.
 
 [ADR 001]: ../adr/001-co-locate-marketplace-and-plugin.md
 [ADR 036]: ../adr/036-hand-write-the-harness-adapters-and-validate-them.md
-[ADR 037]: ../adr/037-run-the-session-hooks-on-every-harness-through-shims.md
+[ADR 037]: ../adr/037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [`pr.yml`]: ../../.github/workflows/pr.yml
 [`README.md`]: ../../README.md
 [`validate_manifests.py`]: ../../scripts/ci/validate_manifests.py

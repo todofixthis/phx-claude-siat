@@ -1,14 +1,30 @@
 ---
 status: Accepted
 date: 2026-12-07
-scope: [hooks/, skills/writing-adrs/]
-summary: Deliver the writing-adrs hooks on OpenCode and Pi through a thin per-harness shim that pipes each native event to the one hook.py, which translates it in Python — never a second implementation of the hook logic; on those two harnesses the environment lives in a per-user directory, not in the plugin's checkout.
-revisit-when: A supported harness runs Claude Code hooks natively, or the ADR tool is ported to a runtime the harnesses embed, or the hooks' cost on a supported harness exceeds the turn budget ADR 034 sets.
+scope: [hooks/, skills/]
+summary: A skill may use what only Claude Code provides only if its text says how the agent tells the feature is absent and what to do then, never stating an effect unconditionally. Where the feature is code the harness runs, such as a hook, its logic also exists once and OpenCode and Pi reach it through a thin shim in the adapter, never a second implementation; an instruction such as dispatching a subagent needs the fallback alone. How text reads where nothing substitutes `${CLAUDE_…}` variables or resolves plugin-prefixed skill names is not decided here; until it is, no skill adds a use of per-user state. The writing-adrs hooks are the first use, with each shim piping its native event to the one hook.py.
+revisit-when: A skill needs a Claude Code feature for which no fallback an agent can follow exists on a supported harness, or a supported harness runs Claude Code hooks natively, or the ADR tool is ported to a runtime the harnesses embed, or the hooks' cost on a supported harness exceeds the turn budget ADR 034 sets.
 ---
 
-# 037: Run the session hooks on every harness through shims
+# 037: Let a skill use a Claude Code feature only with a fallback elsewhere
 
 ## Context
+
+The skills were written for Claude Code, and lean on things only it provides:
+
+- code the harness runs: the session hooks `writing-adrs` depends on;
+- instructions only Claude Code can carry out as written: `writing-adrs`,
+  `writing-plans` and `writing-release-notes` dispatch subagents, and `reflection` names
+  the `AskUserQuestion` tool;
+- text Claude Code rewrites before the agent reads it: `${CLAUDE_SKILL_DIR}`, by which
+  [ADR 003][] has a skill locate its files, `${CLAUDE_PLUGIN_DATA}` in `writing-adrs`,
+  and skill names prefixed with a plugin, such as `phx:nz-english`.
+
+[ADR 036][] adds OpenCode and Pi. Each offers some of these in another form and lacks
+others: Pi, for one, has no built-in subagents. Nothing so far says what a skill owes a
+harness that lacks what it uses, and each new skill would otherwise answer that for
+itself. The hooks are the hardest case and the one in hand, so the rest of this Context
+is theirs.
 
 The `writing-adrs` skill depends on session hooks for four things:
 
@@ -31,7 +47,7 @@ batch of calls after a tool batch, and whether a stop is already being handled. 
 its state under `CLAUDE_PLUGIN_DATA`, and writes JSON carrying context for the agent and a
 message for the person.
 
-[ADR 036][] adds OpenCode and Pi, and neither reads `hooks.json`. Both expose events
+Neither OpenCode nor Pi reads `hooks.json`. Both expose events
 through a plugin API of their own. These were read from source, OpenCode at `053b2429` and
 Pi at `33a7ca1`, and have not yet been run:
 
@@ -60,6 +76,9 @@ Three properties of those events shape any design:
 they do not run, the agent assumes a guard that is absent.
 
 ## Options
+
+The options are weighed on the hooks, where the choice is widest. A feature that is an
+instruction has no code to share, so only Options 1, 4 and 5 exist for it.
 
 ### Option 1: Do nothing
 
@@ -106,20 +125,69 @@ and a CI job keep the index current. This is how the system worked before [ADR 0
 Nothing reports a finding during the session.
 **Risks:** Each consumer has to set up the line, the hook, and the job.
 
+### Option 5: Keep the feature, and the skill that needs it, to Claude Code
+
+A skill that depends on a Claude Code feature is not offered on the other harnesses, or
+is rewritten to avoid the feature everywhere.
+
+**Pros:** No shim, and no text for a harness the skill never meets.
+**Cons:** `writing-adrs` is the skill the other harnesses are wanted for. Avoiding
+subagents everywhere gives up the independent review on the harnesses that have them.
+**Risks:** Each adapter then lists the skills its harness gets, a second list to keep in
+step with `skills/`.
+
 ## Decision
 
-Take Option 2. `hook.py` is already driven by one JSON event and one data directory, so a
-shim has little to do, and every harness gets the same verdicts from the same code.
+One rule for every skill, with more asked where the feature is code. A skill may use
+what only Claude Code provides if, on every supported harness:
+
+1. **The skill says what the agent does without it.** `SKILL.md` never states a
+   feature's effect unconditionally. It gives a test the agent can apply for whether the
+   feature is present, the steps to take where it is not, and what those steps lose: a
+   review the agent runs itself, where it has no subagent, is not independent.
+2. **Where the feature is code the harness runs, the code exists once.** This is
+   Option 2. The logic lives in code no harness owns and takes a harness-neutral input.
+   On each other harness that has a counterpart to the feature, the adapter module
+   ([ADR 036][]) carries a thin shim: it
+   decides whether to run, finds the environment, passes the harness's native event in,
+   and puts the output where the harness allows. It holds nothing the feature decides.
+   The translation between event shapes lives beside the implementation, in its
+   language and under its tests. A shim never throws into its harness: it catches every
+   failure, and reports it to the person where the harness offers a way. Where a
+   harness has no counterpart, condition 1 alone applies there.
+
+A feature that is an instruction, such as dispatching a subagent or calling a built-in
+tool, has no code to share, so it takes condition 1 alone. An adapter does
+not supply a tool its harness lacks; one that should is a decision of its own.
+
+Text that Claude Code rewrites must read correctly where nothing rewrites it. No
+adapter can rewrite a `SKILL.md`, so neither condition says how: the [backlog item][neutral]
+on skill text decides the form for the substitutions and for prefixed skill names.
+Until it lands, the uses that exist stay as they are, and a skill, new or existing, adds
+only what skills already do: `${CLAUDE_SKILL_DIR}` as ADR 003 has it, and another
+skill's name in the prefixed form. Nothing new takes per-user state, whether through
+`${CLAUDE_PLUGIN_DATA}` or a hook of its own, until that item's ADR says where state
+lives on each harness: the per-user directory a shim names for the `writing-adrs` hooks
+is theirs alone, and no pattern to copy.
+
+Option 5 is rejected: a feature with no equivalent on a harness is no reason to withhold
+the skill there, since it ships with condition 1's steps.
+
+The rule binds a new skill, and any change that adds a use of such a feature to an
+existing one. The uses that exist today are brought under it by the same
+[backlog item][neutral].
+
+The hooks are the first use. `hook.py` is already driven by one JSON event and one data
+directory, so a shim has little to do, and every harness gets the same verdicts from the
+same code.
 
 Option 3's single port is the better end state if the tool ever leaves Python, and a
 [backlog item][port] already holds that question. It is a rewrite of a tool whose cost
 ADR 034 measured and accepted, so it does not belong in the change that first reaches two
 harnesses. `revisit-when` carries it.
 
-Three rules follow from the properties in Context:
+Two further rules for the hooks follow from the properties in Context:
 
-- **A shim never throws into its harness.** It catches every failure, and reports it to
-  the person where the harness offers a way.
 - **A decision counts as delivered only once a shim has appended it to a result.** Rows
   that found no result to join are offered again at the next touch.
 - **On OpenCode and Pi the environment and the state live outside the plugin's
@@ -142,6 +210,13 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
 
 ## Consequences
 
+- A new use of a Claude Code feature in a skill is reviewed against the two conditions.
+  Nothing checks them mechanically: the test the neutral-text [backlog item][neutral]
+  plans fails on a `SKILL.md` command that works only where a variable is substituted,
+  and covers nothing else.
+- The skills that dispatch subagents or name a built-in tool state condition 1's steps
+  in the same pass as the neutral text. On Pi, `writing-adrs`' first review pass is then
+  the agent's own, and no longer independent.
 - The shims live in the adapter modules ADR 036 adds. The [backlog item][landing] that
   ADR 036 opens also holds adding those paths to `scope` here.
 - On OpenCode and Pi a decision arrives appended to a tool's result, where Claude Code
@@ -160,12 +235,13 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
   failed. ADR 025's delivery has no fallback there.
 - `SKILL.md` stops stating the hooks' effects unconditionally. How its commands, and
   every other skill's, read on a harness that substitutes neither `${CLAUDE_SKILL_DIR}`
-  nor `${CLAUDE_PLUGIN_DATA}` is a decision of its own, held in that backlog item.
+  nor `${CLAUDE_PLUGIN_DATA}` is a decision of its own, held in the neutral-text [backlog item][neutral].
 - How the read-the-index line reaches a consumer's `AGENTS.md` is not decided here. A
   [backlog item][init] holds it.
 - If OpenCode renames `experimental.idle`, its shim stops repeating findings at stop, and
   nothing else changes.
 
+[ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 022]: 022-ship-the-adr-tooling-and-hooks-with-the-skill.md
 [ADR 025]: 025-deliver-binding-decisions-by-hook-at-first-touch.md
 [ADR 026]: 026-report-findings-by-delta-from-a-session-baseline.md

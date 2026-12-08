@@ -42,6 +42,6 @@ The command would live under `commands/`, with its deterministic half beside
 
 [ADR 023]: ../adr/023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [ADR 036]: ../adr/036-hand-write-the-harness-adapters-and-validate-them.md
-[ADR 037]: ../adr/037-run-the-session-hooks-on-every-harness-through-shims.md
+[ADR 037]: ../adr/037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 038]: ../adr/038-extend-another-plugin-s-skill-without-requiring-it.md
 [`skills/writing-adrs/`]: ../../skills/writing-adrs/
