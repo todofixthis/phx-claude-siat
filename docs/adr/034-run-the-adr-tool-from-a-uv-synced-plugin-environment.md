@@ -228,6 +228,10 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 > hook. That supersedes, for those two harnesses only, the rule above that a plugin
 > loaded from outside the plugin cache uses its checkout's own environment. The decision
 > stands, and in Claude Code the cache and a checkout are still told apart by path.
+>
+> **Amended by [ADR 039][]:** the skill's commands no longer pass the data directory to
+> the launcher, which reads it from the environment where a hook runs it and otherwise
+> works it out from the plugin cache's path.
 
 - The gate in `hooks/hooks.json` checks for `uv` where it checked for `python3`. Where
   `uv` or the sync fails, the `SessionStart` line says so in context. Its timeout rises to
@@ -306,6 +310,7 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 [ADR 025]: 025-deliver-binding-decisions-by-hook-at-first-touch.md
 [ADR 035]: 035-run-repo-scripts-under-uv-with-declared-dependencies.md
 [ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 039]: 039-spell-skill-text-one-way-for-every-harness.md
 [`adr.py`]: ../../skills/writing-adrs/adr.py
 [backlog item]: https://github.com/todofixthis/phx-claude-siat/blob/b314689/docs/backlog/scripts-frontmatter-parser-should-use-pyyaml.md
 [`frontmatter.py`]: ../../skills/writing-adrs/frontmatter.py
