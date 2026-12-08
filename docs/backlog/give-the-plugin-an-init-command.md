@@ -1,0 +1,47 @@
+# An init command would set up a consumer's project and a user's preferences
+
+> Recorded 2026-12-07, at the maintainer's request while planning OpenCode and Pi
+> support. [ADR 037][] and [ADR 038][] each leave one line for it to write.
+
+## What
+
+Add a command that sets the plugin up, on every harness [ADR 036][] supports. Decide its
+design in an ADR first, because it writes into files the plugin does not own.
+
+At project level it:
+
+- writes the line telling an agent to read `docs/adr/INDEX.md` into the consumer's
+  `AGENTS.md`, which ADR 037 leaves undecided;
+- directs the agent to add the index pre-commit hook and the `check` CI job, following
+  that project's own conventions.
+
+At user level it offers the opt-in preferences, written to the harness's global
+instructions file: always commit with `creative-commits`, and chain each superpowers
+skill to its `-conventions` skill (ADR 038).
+
+Three things shape the design:
+
+- [ADR 023][] lets a shipped tool write a fixed template of its own, and nothing an
+  agent wrote. The `AGENTS.md` line fits. Wiring a hook to a project's conventions does
+  not, so that part is the agent's.
+- The name differs by harness. Claude Code namespaces a command as `/phx:init`. OpenCode
+  has a built-in `init`, and Pi does not namespace commands.
+- It must skip what something else owns: a project generated from a template that
+  already supplies the line and the job, and a global instructions file that is a
+  symlink or is generated.
+
+The command would live under `commands/`, with its deterministic half beside
+[`skills/writing-adrs/`][].
+
+## Acceptance
+
+- An ADR records what the command writes, where, and what it refuses to touch.
+- Running it twice changes nothing the second time.
+- Run against a global instructions file that is a symlink, it writes nothing there.
+- It runs under its harness's name on Claude Code, OpenCode, and Pi.
+
+[ADR 023]: ../adr/023-let-a-shipped-tool-write-what-it-wholly-owns.md
+[ADR 036]: ../adr/036-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 037]: ../adr/037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 038]: ../adr/038-extend-another-plugin-s-skill-without-requiring-it.md
+[`skills/writing-adrs/`]: ../../skills/writing-adrs/

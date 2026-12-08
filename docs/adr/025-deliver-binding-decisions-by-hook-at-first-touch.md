@@ -102,6 +102,11 @@ reader whose harness runs the plugin.
 
 ## Consequences
 
+> **Amended by [ADR 037][]:** on OpenCode and Pi a decision arrives appended to the
+> result of the call that first touches the path, so after that call has run, and not at
+> all for a call that was blocked or aborted; it is offered again at the next touch. The
+> decision stands, and in Claude Code delivery is still before the call.
+
 - ADR 019 is marked `Superseded` by this ADR. Its measurements of rule loading stand, and
   ADR 018 still cites them.
 - `.agents/rules/` stays hand-authored. This ADR keeps that path in scope because
@@ -124,4 +129,5 @@ reader whose harness runs the plugin.
 [ADR 024]: 024-resolve-the-repository-root-from-the-path-in-hand.md
 [ADR 026]: 026-report-findings-by-delta-from-a-session-baseline.md
 [ADR 034]: 034-run-the-adr-tool-from-a-uv-synced-plugin-environment.md
+[ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [hooks]: https://code.claude.com/docs/en/hooks
