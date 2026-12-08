@@ -57,8 +57,11 @@ will tell you if you forget.
 
 ## Search
 
-Run the tool from the root of the tree you mean to sweep. `${CLAUDE_SKILL_DIR}` is
-substituted before you see this text:
+This skill's directory is `${CLAUDE_SKILL_DIR}`. If that shows a variable's name and
+not a path, your harness has not filled it in: wherever the name appears below, use
+the directory your harness reported for this skill, the one holding this `SKILL.md`.
+
+Run the tool from the root of the tree you mean to sweep:
 
 ```
 python3 ${CLAUDE_SKILL_DIR}/scan.py .

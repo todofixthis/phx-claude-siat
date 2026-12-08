@@ -7,6 +7,8 @@ description: Use when you have a spec or requirements for a multi-step task, bef
 
 **REQUIRED SUB-SKILL:** Use `superpowers:writing-plans` to build the plan, then apply the additional conventions below before finalising.
 
+A skill named `plugin:skill` here is loaded by that name where skills carry a plugin prefix, and by the part after the colon where they do not.
+
 ## Before Writing the Plan File
 
 The main agent performs these two steps **first**, before writing any of the plan, and in this order. They put the branch and any agent-facing guidance in place so that subagents executing the plan inherit a correct workspace from their very first task.

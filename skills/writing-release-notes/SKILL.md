@@ -11,6 +11,9 @@ is the notes text and the recommended level** — writing them to a `CHANGELOG.m
 publishing a GitHub Release, choosing the version number, and tagging are the caller's
 job, not yours.
 
+A skill named `plugin:skill` here is loaded by that name where skills carry a plugin
+prefix, and by the part after the colon where they do not.
+
 **Announce at start:** "I'm using the writing-release-notes skill to draft the release notes."
 
 ## Arguments
