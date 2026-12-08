@@ -210,6 +210,11 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
 
 ## Consequences
 
+> **Amended by [ADR 039][]:** the hold on substituted variables, prefixed skill names
+> and per-user state is discharged there. It also names the per-user directory, has
+> `sync.sh`, not the shim, work out the environment's key within it, and has a sync
+> remove an environment for its age, not for having another key.
+
 - A new use of a Claude Code feature in a skill is reviewed against the two conditions.
   Nothing checks them mechanically: the test the neutral-text [backlog item][neutral]
   plans fails on a `SKILL.md` command that works only where a variable is substituted,
@@ -247,6 +252,7 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
 [ADR 026]: 026-report-findings-by-delta-from-a-session-baseline.md
 [ADR 034]: 034-run-the-adr-tool-from-a-uv-synced-plugin-environment.md
 [ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 039]: 039-spell-skill-text-one-way-for-every-harness.md
 [`hook.py`]: ../../skills/writing-adrs/hook.py
 [`hooks.json`]: ../../hooks/hooks.json
 [init]: ../backlog/give-the-plugin-an-init-command.md
