@@ -53,6 +53,27 @@ SKILL_FILENAME = "SKILL.md"
 SKILL_ROOTS = (Path("skills"), Path(".agents/skills"))
 WORKFLOW_FILE = Path(".github/workflows/pr.yml")
 
+# What a published skill's text must carry so it reads the same on a harness that
+# substitutes nothing (ADR 039). The sentences are fixed word for word, and compared with
+# whitespace collapsed, so a skill may wrap them to its own line length.
+PUBLISHED_SKILL_ROOT = Path("skills")
+SKILL_DIR_VARIABLE = "CLAUDE_SKILL_DIR"
+SKILL_DIR_SENTENCE = (
+    "This skill's directory is `${CLAUDE_SKILL_DIR}`. If that shows a variable's name and "
+    "not a path, your harness has not filled it in: wherever the name appears below, use "
+    "the directory your harness reported for this skill, the one holding this `SKILL.md`."
+)
+SKILL_NAME_SENTENCE = (
+    "A skill named `plugin:skill` here is loaded by that name where skills carry a plugin "
+    "prefix, and by the part after the colon where they do not."
+)
+# The plugins whose skills a skill here may name. A bare `word:word` is too common in
+# prose to treat as a skill's name (`path:line`), so the prefixes are listed.
+SKILL_PLUGINS = ("phx", "superpowers")
+RE_CLAUDE_VARIABLE = re.compile(r"\$\{?(CLAUDE_[A-Z_]+)")
+RE_PREFIXED_SKILL = re.compile(rf"\b(?:{'|'.join(SKILL_PLUGINS)}):[a-z][a-z0-9-]*")
+RE_WHITESPACE = re.compile(r"\s+")
+
 # Files whose presence means a skill ships tooling something has to run.
 TOOLING_MARKERS = ("package.json", PYPROJECT_FILENAME)
 
@@ -271,6 +292,40 @@ def check_skills(repo_root: Path, errors: list) -> None:
                 errors.append(f"{path} has no description")
 
 
+def check_skill_text(repo_root: Path, errors: list) -> None:
+    """A published skill's text must read the same where no harness rewrites it (ADR 039).
+
+    OpenCode and Pi substitute no variable and resolve no plugin prefix, so a skill names
+    its own directory and another skill each in one spelling, beside the sentence that
+    says what an agent does where the harness has done nothing. Any other `CLAUDE_`
+    variable has no such sentence, and no meaning outside Claude Code.
+    """
+    root = PUBLISHED_SKILL_ROOT
+    if not (repo_root / root).is_dir():
+        return
+    for skill_dir in skill_dirs(root, repo_root):
+        path = skill_dir / SKILL_FILENAME
+        if not (repo_root / path).exists():
+            continue
+        text = RE_WHITESPACE.sub(" ", (repo_root / path).read_text(encoding="utf-8"))
+        variables = set(RE_CLAUDE_VARIABLE.findall(text))
+        for variable in sorted(variables - {SKILL_DIR_VARIABLE}):
+            errors.append(
+                f"{path} names ${{{variable}}}, which only Claude Code substitutes; "
+                f"only ${{{SKILL_DIR_VARIABLE}}} may appear in a skill's text"
+            )
+        if SKILL_DIR_VARIABLE in variables and SKILL_DIR_SENTENCE not in text:
+            errors.append(
+                f"{path} uses ${{{SKILL_DIR_VARIABLE}}} without the sentence saying what it "
+                f"stands for where no harness fills it in: {SKILL_DIR_SENTENCE!r}"
+            )
+        if RE_PREFIXED_SKILL.search(text) and SKILL_NAME_SENTENCE not in text:
+            errors.append(
+                f"{path} names a plugin's skill without the sentence saying how the name "
+                f"reads where skills carry no prefix: {SKILL_NAME_SENTENCE!r}"
+            )
+
+
 def declared_tools(skill_dir: Path, repo_root: Path, errors: list) -> list:
     """Return the tool names a skill declares in [tool.autohooks], if any.
 
@@ -375,6 +430,7 @@ def validate(repo_root: Path) -> int:
     check_marketplace(plugin, repo_root, errors)
     check_hooks(repo_root, errors)
     check_skills(repo_root, errors)
+    check_skill_text(repo_root, errors)
     check_skill_tooling(repo_root, errors)
 
     for error in errors:

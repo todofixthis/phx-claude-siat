@@ -12,19 +12,25 @@ ADRs record _why_ things are the way they are, so future contributors don't reli
 A bundled tool does the mechanics — scaffolding, the index, the frontmatter rules, scope
 checks, the reverse lookup — and never rewrites a sentence you wrote. You do the reasoning.
 Every command below resolves the repository from the path in hand, so run it from anywhere
-inside the repository. `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PLUGIN_DATA}` are substituted before
-you see this text. Every command runs through `adr.sh`, the launcher: it builds the tool's
-environment on first use, then runs `adr.py`, the tool itself.
+inside the repository. Every command runs through `adr.sh`, the launcher: it builds the
+tool's environment on first use, then runs `adr.py`, the tool itself.
+
+This skill's directory is `${CLAUDE_SKILL_DIR}`. If that shows a variable's name and
+not a path, your harness has not filled it in: wherever the name appears below, use
+the directory your harness reported for this skill, the one holding this `SKILL.md`.
+
+A skill named `plugin:skill` here is loaded by that name where skills carry a plugin
+prefix, and by the part after the colon where they do not.
 
 | To | Run |
 |---|---|
-| Scaffold the next ADR, creating `docs/adr/` and the index on first use | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" new "Title in imperative mood" --summary "What was decided." --scope path/ --scope file.py` — or `--no-scope` for a decision that binds no path; add `--revisit-when "Condition."` where one would reopen it |
-| See which decisions bind a path before changing it | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" for path/to/file` |
-| Regenerate the index by hand (the hooks do it after an Edit or Write to an ADR; an edit through the shell leaves it for you) | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" index` |
-| Validate without writing; exits 1 on any finding — what a CI job would run | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" check` |
-| Mark an ADR superseded | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" supersede OLD --by NEW` |
-| Record a discharged revisit trigger | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" discharge OLD --by NEW --leaving "Conditions still live."` — `--leaving` is for a trigger NEW spent only part of; omit it where NEW spent the whole |
-| Renumber an ADR to resolve a real collision | `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" renumber OLD [NEW]` — omit `NEW` to let the tool pick |
+| Scaffold the next ADR, creating `docs/adr/` and the index on first use | `sh "${CLAUDE_SKILL_DIR}/adr.sh" new "Title in imperative mood" --summary "What was decided." --scope path/ --scope file.py` — or `--no-scope` for a decision that binds no path; add `--revisit-when "Condition."` where one would reopen it |
+| See which decisions bind a path before changing it | `sh "${CLAUDE_SKILL_DIR}/adr.sh" for path/to/file` |
+| Regenerate the index by hand (the hooks do it after an Edit or Write to an ADR; an edit through the shell leaves it for you) | `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` |
+| Validate without writing; exits 1 on any finding — what a CI job would run | `sh "${CLAUDE_SKILL_DIR}/adr.sh" check` |
+| Mark an ADR superseded | `sh "${CLAUDE_SKILL_DIR}/adr.sh" supersede OLD --by NEW` |
+| Record a discharged revisit trigger | `sh "${CLAUDE_SKILL_DIR}/adr.sh" discharge OLD --by NEW --leaving "Conditions still live."` — `--leaving` is for a trigger NEW spent only part of; omit it where NEW spent the whole |
+| Renumber an ADR to resolve a real collision | `sh "${CLAUDE_SKILL_DIR}/adr.sh" renumber OLD [NEW]` — omit `NEW` to let the tool pick |
 
 `new` writes the frontmatter complete and the body as the Format template below, for you
 to fill. The tool refuses a `scope` entry naming nothing on disk, so name paths that exist.
@@ -50,7 +56,7 @@ under `docs/adr/` fails its rules — a lowercase `status: accepted`, a `tags` f
 `scope` belongs, no `scope` at all — and the hooks stay silent until `docs/adr/INDEX.md` opens
 with the tool's generated header line. Bring each ADR's frontmatter to the Format below —
 title-case `status`, and `tags` replaced by `scope`, or `scope: []` where the decision binds no
-path — then run `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" index` once: it writes that header and
+path — then run `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` once: it writes that header and
 switches the hooks on.
 
 With the phx plugin's hooks active, the decisions binding a file arrive in your context the
@@ -443,7 +449,7 @@ renders as literal text rather than erroring, and over-linking is easy to miss. 
 When a new ADR overrides an existing one:
 
 1. Write the new ADR referencing the old one in the Context section
-2. Run `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" supersede OLD --by NEW`; it sets the status and the field and regenerates the index
+2. Run `sh "${CLAUDE_SKILL_DIR}/adr.sh" supersede OLD --by NEW`; it sets the status and the field and regenerates the index
 3. Commit both ADRs and `docs/adr/INDEX.md` together
 
 Superseded ADRs are excluded from the index automatically. Marking the old one is not a substantial edit — see the note at the foot of the next section.
@@ -453,7 +459,7 @@ Superseded ADRs are excluded from the index automatically. Marking the old one i
 When a new ADR meets an older one's `revisit-when` and answers it, wholly or one condition of it:
 
 1. Write the new ADR, quoting in its Context the trigger it met
-2. Run `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" discharge OLD --by NEW`, then strike the condition through everywhere the old ADR's body sets it out, naming the ADR that spent it. Where `revisit-when` names several conditions and the new ADR spends only some, pass the rest as `--leaving "…"`, which replaces the field verbatim, so it keeps a live trigger and the index keeps carrying it. The tool cannot tell conditions apart: without `--leaving` the field goes, live conditions included, and a rewording that spends nothing is a renewal (below), not a discharge
+2. Run `sh "${CLAUDE_SKILL_DIR}/adr.sh" discharge OLD --by NEW`, then strike the condition through everywhere the old ADR's body sets it out, naming the ADR that spent it. Where `revisit-when` names several conditions and the new ADR spends only some, pass the rest as `--leaving "…"`, which replaces the field verbatim, so it keeps a live trigger and the index keeps carrying it. The tool cannot tell conditions apart: without `--leaving` the field goes, live conditions included, and a rewording that spends nothing is a renewal (below), not a discharge
 3. Commit both ADRs and `docs/adr/INDEX.md` together
 
 Step 2 edits the body because that is where the condition reads as an instruction, and it is what someone who opened the file is reading. Leave it standing and the ADR tells them to revisit while its frontmatter says the question is answered. Search the whole body rather than the section you expect: where an ADR carries several conditions, one may be argued in Decision and another only named in Consequences, each worded to its paragraph rather than to the field.
@@ -491,7 +497,7 @@ tree; two branches landing on the same number is resolved once, by whichever mer
 not by one guessing ahead of the other.
 
 Once a real collision exists — your rebase brought a sibling's ADR in under the same number as
-your own — run `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" renumber OLD` on your own file, `OLD` being
+your own — run `sh "${CLAUDE_SKILL_DIR}/adr.sh" renumber OLD` on your own file, `OLD` being
 the number you now share; leave `NEW` for the tool to pick (one past everything now in the
 tree). It picks whichever of the two `OLD`-numbered files sorts first by filename — check
 that this is the one you meant to move before trusting the result, since the tool has no

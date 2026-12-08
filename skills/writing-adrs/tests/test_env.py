@@ -19,9 +19,12 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import adr
@@ -41,6 +44,12 @@ VENV_MARKER = ".phx-synced"
 VENV_PYTHON = Path("bin/python")
 
 CACHE_PARENT = Path("plugins/cache/phx-claude-siat/phx")
+# Where Claude Code keeps the data of the plugin cached under CACHE_PARENT, and so what
+# sync.sh derives from that path when nothing hands it the directory.
+DATA_DIR = Path("plugins/data/phx-phx-claude-siat")
+# What OpenCode and Pi each set for the commands an agent runs.
+HARNESS_MARKERS = ("OPENCODE", "PI_SESSION_ID")
+SECONDS_PER_DAY = 24 * 60 * 60
 VERSION = "1.0.0"
 SESSION = "sess-env"
 # Generous for a cold sync on a slow network, and still a bound.
@@ -50,6 +59,7 @@ TIMEOUT_SECONDS = 120
 # each would redirect a subprocess away from its fixture, the checkout case's venv above all,
 # or steer which interpreter and lock state uv resolves.
 STRIPPED_VARIABLES = (
+    *HARNESS_MARKERS,
     "CLAUDE_PLUGIN_DATA",
     "CLAUDE_PLUGIN_ROOT",
     "CLAUDE_PROJECT_DIR",
@@ -63,6 +73,7 @@ STRIPPED_VARIABLES = (
     "UV_PYTHON_DOWNLOADS",
     "UV_PYTHON_PREFERENCE",
     "VIRTUAL_ENV",
+    "XDG_DATA_HOME",
 )
 
 # What SessionStart says when uv is missing and no earlier session left a synced venv.
@@ -119,15 +130,16 @@ class PluginTreeTestCase(unittest.TestCase):
     """A temp directory holding a managed fixture project and an empty plugin data directory.
 
     Plugin trees are built on demand, in the cache layout or a checkout's, and run against
-    the project; `data` is what Claude Code would pass as `CLAUDE_PLUGIN_DATA`.
+    the project; `data` is what Claude Code would pass as `CLAUDE_PLUGIN_DATA`, which is
+    also what `sync.sh` derives from the cache layout's path.
     """
 
     def setUp(self) -> None:
         # Under a directory whose name holds a space, so every path the shell sees has one.
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "a b"
         self.tmp.mkdir()
-        self.data = self.tmp / "data"
-        self.data.mkdir()
+        self.data = self.tmp / DATA_DIR
+        self.data.mkdir(parents=True)
         self.project = self.tmp / "project"
         (self.project / ADR_DIR).mkdir(parents=True)
         (self.project / SCOPED_FILE).write_text("", encoding="utf-8")
@@ -182,8 +194,8 @@ class PluginTreeTestCase(unittest.TestCase):
         )
 
     def sync(self, root: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
-        """Run `root`'s sync.sh against the data directory."""
-        return self.run_script(root / SYNC_SCRIPT, str(self.data), *args, **env)
+        """Run `root`'s sync.sh as a command would, with no data directory handed to it."""
+        return self.run_script(root / SYNC_SCRIPT, *args, **env)
 
     def event(self, name: str, **fields: object) -> dict:
         """A hook event naming the project as its working directory."""
@@ -343,13 +355,13 @@ class SyncTests(PluginTreeTestCase):
         self.assertEqual(after, before)
 
     def test_sync_refuses_a_relative_data_dir_in_the_cache(self):
-        """An unsubstituted or relative data directory is refused before uv can build in the cache."""
+        """A relative data directory is refused before uv can build in the cache."""
         root = self.cache_root()
         before = self.files(root)
-        result = self.run_script(root / SYNC_SCRIPT, "${CLAUDE_PLUGIN_DATA}")
+        result = self.sync(root, CLAUDE_PLUGIN_DATA="relative/data")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
-        self.assertIn("${CLAUDE_PLUGIN_DATA}", result.stderr)
+        self.assertIn("relative/data", result.stderr)
         self.assertEqual(self.files(root), before)
         self.assertEqual(list(self.project.rglob(VENV_MARKER)), [])
 
@@ -422,7 +434,7 @@ class SyncTests(PluginTreeTestCase):
         root = self.cache_root()
         processes = [
             subprocess.Popen(
-                ["sh", str(root / SYNC_SCRIPT), str(self.data)],
+                ["sh", str(root / SYNC_SCRIPT)],
                 cwd=self.project,
                 env=subprocess_env(),
                 stderr=subprocess.PIPE,
@@ -481,10 +493,10 @@ class SyncTests(PluginTreeTestCase):
         self.assertFalse(root.exists())
         self.assertTrue((self.venv() / VENV_MARKER).is_file())
 
-    def test_sync_refuses_an_empty_data_dir_in_the_cache(self):
-        """With no data directory the cache case has nowhere to build, and says so."""
-        root = self.cache_root()
-        result = self.run_script(root / SYNC_SCRIPT, "")
+    def test_sync_refuses_a_cache_path_that_implies_no_data_dir(self):
+        """A cache path of another shape implies no data directory, and sync says so."""
+        root = copy_plugin(self.tmp / "plugins/cache/phx" / VERSION)
+        result = self.sync(root)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn("CLAUDE_PLUGIN_DATA", result.stderr)
@@ -579,6 +591,191 @@ class SyncTests(PluginTreeTestCase):
         hooked = self.run_hook(root, self.read_event(), UV_PROJECT_ENVIRONMENT=".venv.dev")
         self.assertEqual(hooked.returncode, 0, hooked.stderr)
         self.assertIn("Decisions binding", hooked.stdout)
+
+
+class DataDirectoryTests(PluginTreeTestCase):
+    """Integration tests: where `sync.sh` decides the data directory and the venv are."""
+
+    def harness_venv(self, root: Path, data: Path) -> Path:
+        """Where a per-user venv for the plugin tree at `root` lives under `data`."""
+        manifest = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        with (root / "uv.lock").open("rb") as lock:
+            checksum = subprocess.run(
+                ["cksum"], capture_output=True, check=True, stdin=lock, timeout=TIMEOUT_SECONDS
+            ).stdout.split()[0]
+        return data / "venvs" / f"{manifest['version']}-{checksum.decode()}"
+
+    def age(self, path: Path, days: int) -> None:
+        """Set `path`'s modification time to `days` ago."""
+        then = path.stat().st_mtime - days * SECONDS_PER_DAY
+        os.utime(path, (then, then))
+
+    def test_the_implied_directory_follows_the_cache_path(self):
+        """A cached plugin's data directory is named for the plugin and its marketplace."""
+        result = self.sync(self.cache_root(), "--implied-data-dir")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{self.data}\n")
+
+    def test_the_implied_directory_replaces_characters_an_identifier_drops(self):
+        """A marketplace name holding a dot implies a directory with a hyphen in its place."""
+        root = copy_plugin(self.tmp / "plugins/cache/acme.tools/phx" / VERSION)
+        result = self.sync(root, "--implied-data-dir")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{self.tmp / 'plugins/data/phx-acme-tools'}\n")
+
+    def test_the_implied_directory_ignores_the_environment(self):
+        """The implied directory is the path's, whatever CLAUDE_PLUGIN_DATA names."""
+        result = self.sync(
+            self.cache_root(), "--implied-data-dir", CLAUDE_PLUGIN_DATA=str(self.tmp / "other")
+        )
+        self.assertEqual(result.stdout, f"{self.data}\n")
+
+    def test_a_checkout_implies_no_data_directory(self):
+        """Outside the plugin cache no data directory is implied, and none is printed."""
+        for mode in ("--implied-data-dir", "--data-dir"):
+            with self.subTest(mode=mode):
+                result = self.sync(self.checkout_root(), mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_the_environments_data_directory_wins_in_the_cache(self):
+        """A hook's CLAUDE_PLUGIN_DATA is used over the one the cache path implies."""
+        other = self.tmp / "other"
+        result = self.sync(self.cache_root(), "--data-dir", CLAUDE_PLUGIN_DATA=str(other))
+        self.assertEqual(result.stdout, f"{other}\n")
+
+    def test_a_hook_never_derives_the_data_directory(self):
+        """Run from hooks.json with no CLAUDE_PLUGIN_DATA, sync refuses rather than derive."""
+        result = self.sync(self.cache_root(), PHX_SYNC_FROM_HOOK="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLAUDE_PLUGIN_DATA", result.stderr)
+        self.assertEqual(list(self.data.iterdir()), [])
+
+    def test_a_harness_marker_names_the_per_user_directory(self):
+        """With OpenCode's or Pi's marker set, the data directory is the per-user one."""
+        xdg = self.tmp / "xdg"
+        for marker in HARNESS_MARKERS:
+            with self.subTest(marker=marker):
+                result = self.sync(
+                    self.checkout_root(), "--data-dir", **{marker: "1"}, XDG_DATA_HOME=str(xdg)
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{xdg / 'phx'}\n")
+
+    def test_the_per_user_directory_defaults_under_home(self):
+        """With no usable XDG_DATA_HOME the per-user directory is under ~/.local/share."""
+        home = self.tmp / "home"
+        for xdg in ("", "relative/share"):
+            with self.subTest(xdg_data_home=xdg):
+                result = self.sync(
+                    self.checkout_root(),
+                    "--data-dir",
+                    HOME=str(home),
+                    PI_SESSION_ID="s",
+                    XDG_DATA_HOME=xdg,
+                )
+                self.assertEqual(result.stdout, f"{home / '.local/share/phx'}\n")
+
+    def test_the_cache_wins_over_a_harness_marker(self):
+        """A cached plugin keeps Claude Code's directory when it inherits another harness's marker."""
+        result = self.sync(self.cache_root(), "--data-dir", OPENCODE="1")
+        self.assertEqual(result.stdout, f"{self.data}\n")
+
+    def test_a_harness_sync_builds_a_keyed_venv_in_the_per_user_directory(self):
+        """Under a marker the venv is keyed by version and lock, outside the plugin tree."""
+        root = self.checkout_root()
+        before = self.files(root)
+        xdg = self.tmp / "xdg"
+        result = self.sync(root, PI_SESSION_ID="s", XDG_DATA_HOME=str(xdg))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        venv = self.harness_venv(root, xdg / "phx")
+        self.assertEqual(result.stdout, f"{venv / VENV_PYTHON}\n")
+        self.assertTrue((venv / VENV_MARKER).is_file())
+        self.assertEqual(self.files(root), before)
+
+    def test_a_shims_data_directory_holds_the_harness_venv(self):
+        """A shim's CLAUDE_PLUGIN_DATA and a command's derived directory reach one venv."""
+        root = self.checkout_root()
+        xdg = self.tmp / "xdg"
+        venv = self.harness_venv(root, xdg / "phx")
+        self.fake_python(venv)
+        command = self.sync(root, "--if-needed", OPENCODE="1", XDG_DATA_HOME=str(xdg))
+        shim = self.sync(root, "--if-needed", CLAUDE_PLUGIN_DATA=str(xdg / "phx"), OPENCODE="1")
+        self.assertEqual(command.stdout, f"{venv / VENV_PYTHON}\n")
+        self.assertEqual(shim.stdout, command.stdout)
+
+    def test_a_changed_lock_keys_another_harness_venv(self):
+        """A working tree whose lock changes gets a venv of its own."""
+        root = self.checkout_root()
+        data = self.tmp / "xdg" / "phx"
+        first = self.harness_venv(root, data)
+        with (root / "uv.lock").open("a", encoding="utf-8") as lock:
+            lock.write("\n")
+        self.assertNotEqual(self.harness_venv(root, data), first)
+
+    def test_reusing_a_harness_venv_refreshes_its_marker(self):
+        """A reuse counts as use, so the venv's marker is as new as its last run."""
+        root = self.checkout_root()
+        xdg = self.tmp / "xdg"
+        venv = self.harness_venv(root, xdg / "phx")
+        self.fake_python(venv)
+        self.age(venv / VENV_MARKER, 40)
+        result = self.sync(root, "--if-needed", PI_SESSION_ID="s", XDG_DATA_HOME=str(xdg))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        age = time.time() - (venv / VENV_MARKER).stat().st_mtime
+        self.assertLess(age, SECONDS_PER_DAY)
+
+    def test_a_harness_sync_prunes_only_venvs_long_unused(self):
+        """A build removes venvs unused for over 30 days, and no other."""
+        root = self.checkout_root()
+        xdg = self.tmp / "xdg"
+        venvs = xdg / "phx" / "venvs"
+        for name, days in (("stale", 40), ("recent", 5)):
+            self.fake_python(venvs / name)
+            self.age(venvs / name / VENV_MARKER, days)
+        (venvs / "building" / "bin").mkdir(parents=True)
+        result = self.sync(root, PI_SESSION_ID="s", XDG_DATA_HOME=str(xdg))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kept = sorted(p.name for p in venvs.iterdir())
+        self.assertEqual(
+            kept, sorted(["building", "recent", self.harness_venv(root, xdg / "phx").name])
+        )
+
+    def test_a_mismatched_data_directory_is_reported_at_session_start(self):
+        """The hook tells the person when Claude Code's directory is not the implied one."""
+        root = self.cache_root()
+        other = self.tmp / "other"
+        with unittest.mock.patch.object(hook, "SYNC_SCRIPT", root / SYNC_SCRIPT):
+            mismatch = hook.data_directory_mismatch({"CLAUDE_PLUGIN_DATA": str(other)})
+            agreed = hook.data_directory_mismatch({"CLAUDE_PLUGIN_DATA": f"{self.data}/"})
+            unset = hook.data_directory_mismatch({})
+        self.assertIn(str(other), mismatch)
+        self.assertIn(str(self.data), mismatch)
+        self.assertIsNone(agreed)
+        self.assertIsNone(unset)
+
+    def test_the_hook_finds_sync_through_a_symlinked_version_directory(self):
+        """Loaded through a symlink, the hook names the script there, still inside the cache."""
+        link = self.tmp / "linked"
+        link.symlink_to(PLUGIN_ROOT / SKILL_DIR)
+        code = "import hook; print(hook.SYNC_SCRIPT)"
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            check=False,
+            cwd=self.tmp,
+            env={**os.environ, "PYTHONPATH": str(link)},
+            text=True,
+        )
+        self.assertEqual(result.stdout, f"{link / SYNC_SCRIPT.name}\n", result.stderr)
+
+    def test_a_checkout_reports_no_mismatch(self):
+        """Outside the cache nothing is implied, so there is nothing to disagree with."""
+        root = self.checkout_root()
+        with unittest.mock.patch.object(hook, "SYNC_SCRIPT", root / SYNC_SCRIPT):
+            self.assertIsNone(
+                hook.data_directory_mismatch({"CLAUDE_PLUGIN_DATA": str(self.data)})
+            )
 
 
 class HookCommandTests(PluginTreeTestCase):
@@ -753,7 +950,6 @@ class LauncherTests(PluginTreeTestCase):
         subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=TIMEOUT_SECONDS)
         result = self.run_script(
             root / ADR_LAUNCHER,
-            str(self.data),
             "--repo-root",
             str(repo),
             "new",
@@ -770,9 +966,7 @@ class LauncherTests(PluginTreeTestCase):
         root = self.cache_root()
         write_executable(self.venv() / VENV_PYTHON, '#!/bin/sh\necho "RAN $*"\n')
         (self.venv() / VENV_MARKER).write_text("", encoding="utf-8")
-        result = self.run_script(
-            root / ADR_LAUNCHER, str(self.data), "check", PATH=self.failing_uv()
-        )
+        result = self.run_script(root / ADR_LAUNCHER, "check", PATH=self.failing_uv())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"RAN {root / SKILL_DIR / 'adr.py'} check\n")
 
@@ -784,16 +978,16 @@ class LauncherTests(PluginTreeTestCase):
         python = self.venv() / VENV_PYTHON
         python.unlink()
         python.symlink_to(self.tmp / "no-such-python")
-        result = self.run_script(
-            root / ADR_LAUNCHER, str(self.data), "--repo-root", str(self.project), "check"
-        )
+        result = self.run_script(root / ADR_LAUNCHER, "--repo-root", str(self.project), "check")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(python.exists())
 
     def test_launcher_defers_to_the_sync_reason_it_failed_with(self):
         """A refused data directory is reported as such, not blamed on uv or the network alone."""
         root = self.cache_root()
-        result = self.run_script(root / ADR_LAUNCHER, "relative/data", "check")
+        result = self.run_script(
+            root / ADR_LAUNCHER, "check", CLAUDE_PLUGIN_DATA="relative/data"
+        )
         self.assertEqual(result.returncode, 3, result.stderr)
         *reasons, final = result.stderr.strip().splitlines()
         self.assertIn("relative/data", "\n".join(reasons))
@@ -802,9 +996,7 @@ class LauncherTests(PluginTreeTestCase):
     def test_launcher_exits_3_when_it_cannot_build_its_environment(self):
         """A failed sync is its own exit code, naming uv and the network, never a tool refusal."""
         root = self.cache_root()
-        result = self.run_script(
-            root / ADR_LAUNCHER, str(self.data), "check", PATH=self.failing_uv()
-        )
+        result = self.run_script(root / ADR_LAUNCHER, "check", PATH=self.failing_uv())
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn(
             "Error: the writing-adrs tool could not build its environment:", result.stderr

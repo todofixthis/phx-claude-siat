@@ -20,6 +20,7 @@ import fcntl
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -67,6 +68,17 @@ FINDINGS_LABEL = "phx:writing-adrs found problems in {root}:"
 STOP_LABEL = (
     "Before finishing, the ADR corpus in {root} still has problems you introduced this session:"
 )
+DATA_MISMATCH = (
+    "phx:writing-adrs: Claude Code keeps this plugin's data in {actual}, but the skill's "
+    "commands work it out as {implied}, so they build a second environment beside the "
+    "hooks'. Please report this to the plugin's maintainer."
+)
+# The session-start check runs one shell script that prints a path; bounded so a hung
+# shell costs the session a moment, not its start.
+IMPLIED_DATA_TIMEOUT_SECONDS = 5
+# Made absolute without resolving symlinks: a symlinked version directory resolves out of
+# the plugin cache, and `sync.sh` would then imply no data directory.
+SYNC_SCRIPT = Path(os.path.abspath(__file__)).parent / "sync.sh"
 CRASH = "phx:writing-adrs hook failed ({error}); the ADR checks are off until it is fixed. See {path}."
 
 
@@ -321,6 +333,35 @@ def touched_paths(event: dict) -> list[Path]:
     return []
 
 
+def data_directory_mismatch(env: dict) -> str | None:
+    """What to tell the person where Claude Code's data directory is not the implied one.
+
+    The skill's commands are never told the data directory (ADR 039): `sync.sh` derives it
+    from the plugin cache's path. A hook is handed the real one, so it is the only place
+    the two can be compared. None where they agree, where the plugin is not in the cache,
+    or where the check itself cannot run: it guards a derivation, and must never cost the
+    session its hooks.
+    """
+    actual = env.get("CLAUDE_PLUGIN_DATA")
+    if not actual:
+        return None
+    try:
+        result = subprocess.run(
+            ["sh", str(SYNC_SCRIPT), "--implied-data-dir"],
+            capture_output=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=IMPLIED_DATA_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    implied = result.stdout.strip()
+    if not implied or implied.rstrip("/") == actual.rstrip("/"):
+        return None
+    return DATA_MISMATCH.format(actual=actual, implied=implied)
+
+
 def on_session_start(event: dict, state: State) -> dict | None:
     """The standing note, the baseline, and the state each source implies."""
     root = managed_root_for(Path(event.get("cwd", ".")))
@@ -340,6 +381,12 @@ def on_session_start(event: dict, state: State) -> dict | None:
             body = format_findings(findings)
             context.append(FINDINGS_LABEL.format(root=root) + "\n" + body)
             system_message = FINDINGS_LABEL.format(root=root) + "\n" + body
+    mismatch = data_directory_mismatch(dict(os.environ))
+    if mismatch:
+        context.append(mismatch)
+        system_message = (
+            mismatch if system_message is None else f"{system_message}\n\n{mismatch}"
+        )
     return output("SessionStart", "\n\n".join(context), system_message)
 
 
