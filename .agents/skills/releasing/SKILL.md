@@ -228,10 +228,11 @@ only way it is current:
   collects from the working directory, so one run from the repo root pulls every skill's
   tests in under one skill's configuration and dies on collection. The directory list is
   derived, so a skill that starts shipping a `pyproject.toml` is picked up without
-  editing this file — the matrix leg ADR 005 requires in `pr.yml` is still added by hand.
+  editing this file — the `SKILLS` entry ADR 005 requires in `pr.yml` is still added by
+  hand (ADR 041).
 
-  A failing leg is not always a failing test: `uv run pytest` installs the whole dev
-  group first, so a corrupt cache entry or an unpackable wheel reds the leg over a tool
+  A failing skill is not always a failing test: `uv run pytest` installs the whole dev
+  group first, so a corrupt cache entry or an unpackable wheel fails that skill over a tool
   the tests never call. One concrete shape: a globally `uv tool install`-ed `pytest`
   shadows the workspace's own `.venv/bin/pytest` if `uv sync --locked` hasn't run at the
   repo root yet this session — the symptom is `ModuleNotFoundError` for a skill's own
@@ -246,9 +247,9 @@ only way it is current:
   failure is yours to clear and re-run.
 
   This covers tests only, and CI is no substitute for them: its `python` job is
-  path-filtered, so a release touching nothing under a skill skips that leg and `gate`
+  path-filtered, so a release touching nothing under a skill skips that job and `gate`
   passes the skip, where this run is unconditional. CI's `uv lock --check`, `ruff` and
-  `black` legs are skipped the same way and are deliberately not reproduced — a lint
+  `black` steps are skipped the same way and are deliberately not reproduced — a lint
   slipping through costs a follow-up, where a failing test ships broken. Nor does CI
   check the version bump above: `validate_manifests.py` has no git access and checks
   semver *shape* only, so an unbumped or already-tagged release PR goes green. Both
