@@ -42,8 +42,7 @@ against the module release's notes. If the notes say the provider constraint mov
 plain `init` fails on the locked provider version, fix it on the bump PR: raise the
 `version` in `infra/github/main.tf` to match where it moved to a new major, then run
 `terraform -chdir=infra/github init -input=false -backend=false -upgrade && terraform -chdir=infra/github providers lock -platform=darwin_amd64 -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`,
-which needs no state, and commit the lock. If a plan fails on an `import` address,
-`infra/github/imports.tf` was left in: remove it on the same PR.
+which needs no state, and commit the lock.
 
 ## Language and Style
 
