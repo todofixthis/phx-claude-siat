@@ -5,6 +5,7 @@ requires-python = ">=3.12, <4"
 [manifest]
 members = [
     "creative-commits",
+    "dependency-supply-chain-check",
     "nz-english",
     "scripts",
     "writing-adrs",
@@ -169,6 +170,11 @@ requires-dist = [
     { name = "emoji", specifier = ">=2,<3" },
     { name = "regex", specifier = ">=2026,<2027" },
 ]
+
+[[package]]
+name = "dependency-supply-chain-check"
+version = "1.0.0"
+source = { virtual = "skills/dependency-supply-chain-check" }
 
 [[package]]
 name = "emoji"
