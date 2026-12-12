@@ -1,8 +1,13 @@
 # Python artefacts
-__pycache__/
 *.pyc
 *.pyo
 .ruff_cache/
+__pycache__/
+
+# Terraform state is local to the maintainer's machine and backed up by hand
+.terraform.tfstate.lock.info
+.terraform/
+terraform.tfstate*
 
 # Test cache
 .pytest_cache/
