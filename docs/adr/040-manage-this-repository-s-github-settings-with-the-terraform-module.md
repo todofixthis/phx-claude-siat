@@ -96,8 +96,8 @@ skipped, Option 3 is the first remedy.
   three-day wait `renovate.json` sets for other updates.
 - A plan shows drift only when someone runs one, which happens only for an infra PR. The
   develop bypass can still disappear between infra PRs, and the symptom is still a
-  back-merge refused mid-release. A plan before a release would catch it first, but
-  nothing yet prompts one.
+  back-merge refused mid-release. The releasing skill's validation gate runs a plan
+  before each release, which catches it first.
 - The ruleset steps of `release-automation.md`, now step 3, point at `infra/github/`
   instead of telling the maintainer to build the rulesets by hand. The release App's installation stays
   manual, because the module can't install an App. Its secrets stay manual too, because

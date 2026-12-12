@@ -200,6 +200,17 @@ only way it is current:
   the maintainer to merge `origin/main` into `develop` first. If `develop` has no new
   commits, there is nothing to release;
 - `gh auth status` succeeds and a GitHub remote exists;
+- the GitHub settings match `infra/github/` (ADR 040). The release's last step is the
+  App's back-merge push to `develop`, which only `develop_bypass_app_ids` lets through; a
+  bypass removed outside Terraform shows only in a plan, and otherwise first shows as that
+  push refused after the release has merged. Only the maintainer's main checkout holds
+  `infra/github/terraform.tfstate`. Where it exists, run
+  `terraform -chdir=infra/github init -input=false && terraform -chdir=infra/github plan -input=false -detailed-exitcode`
+  and read the exit code: 0 passes; 2 means the live settings differ, so stop and report
+  the plan, never applying it yourself; 1 is an error, so stop and report it. Where the
+  state file is missing (a worktree, another clone, a cloud session) or terraform isn't
+  installed, give the maintainer those commands, and continue only once they confirm the
+  plan showed no changes;
 - the manifests and skill frontmatter validate —
   `uv run python -m scripts.ci.validate_manifests`, checking the exit code explicitly. This is
   the same script CI runs on every PR, so the rules — valid JSON, the ADR 001 no-`version`
@@ -261,10 +272,10 @@ only way it is current:
 ## Defaults
 
 - **Tag format:** `X.Y.Z`, no `v` prefix — matches the `plugin.json` version string. CI
-  creates an **unsigned** annotated tag (`git tag -a X.Y.Z -m "Release X.Y.Z"`); a
-  `refs/tags/*` ruleset makes release tags immutable (`non_fast_forward` + `deletion`)
-  rather than signed. A hand-cut recovery tag is signed by local `tag.gpgsign`, which is
-  harmless since signing is unenforced.
+  creates an **unsigned** annotated tag (`git tag -a X.Y.Z -m "Release X.Y.Z"`); the
+  `tags-release` ruleset from `infra/github/` makes release tags immutable (no deletion,
+  force-push or move) rather than signed. A hand-cut recovery tag is signed by local
+  `tag.gpgsign`, which is harmless since signing is unenforced.
 - **CHANGELOG.md:** repo root; released versions only; each entry generated fresh at
   release; no `[Unreleased]` section (ADR 002).
 
