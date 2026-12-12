@@ -53,15 +53,17 @@ Python package that generates a random emoji seed, which needs
 
 #### dependency-supply-chain-check
 
-`dependency-supply-chain-check` ships a tool that runs three checks on a dependency
+`dependency-supply-chain-check` ships a tool that runs four checks on a dependency
 update: that each pinned GitHub Action digest is the commit its tag points at, that an
-npm release's provenance names the expected repository and workflow, and what changed
-between two published npm tarballs. The tool needs **`python3` (3.10 or newer) and
-`git`** on your `PATH`, and network access to `registry.npmjs.org` and `github.com`. It
-uses only the standard library, so you install nothing else.
+npm or PyPI release's provenance names the expected repository and workflow, and what
+changed between two published npm tarballs. It covers GitHub Actions, npm and PyPI and
+nothing else, and names each command for its ecosystem, so a clean run never stands in
+for an ecosystem it doesn't speak. The tool needs **`python3` (3.10 or newer) and
+`git`** on your `PATH`, and network access to `registry.npmjs.org`, `pypi.org` and
+`github.com`. It uses only the standard library, so you install nothing else.
 
 The tool reads provenance but doesn't verify its signature. Run `npm audit signatures` in
-the project for that.
+the project for npm, or the `pypi-attestations` tool for PyPI.
 
 #### nz-english
 

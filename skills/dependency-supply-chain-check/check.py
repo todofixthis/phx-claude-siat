@@ -1,21 +1,26 @@
 """Supply-chain checks on a dependency update, for the dependency-supply-chain-check skill.
 
-Three subcommands, each of which reports and changes nothing:
+Four subcommands, each named for the ecosystem it covers, and each of which reports and
+changes nothing:
 
-- ``digests``: every action pinned to a commit digest in the files named must match the
-  upstream tag its version comment names, read with ``git ls-remote``.
-- ``provenance``: an npm release must carry SLSA provenance for its own tarball, built
-  from the expected repository and workflow.
-- ``diff``: what changed between two published npm tarballs, with install-time scripts
-  called out and changes that only bump the version number set aside.
+- ``actions-digests``: every GitHub Action pinned to a commit digest in the files named
+  must match the upstream tag its version comment names, read with ``git ls-remote``.
+- ``npm-provenance``: an npm release must carry SLSA provenance for its own tarball,
+  built from the expected repository and workflow.
+- ``npm-diff``: what changed between two published npm tarballs, with install-time
+  scripts called out and changes that only bump the version number set aside.
+- ``pypi-provenance``: every file of a PyPI release must carry an attestation for its own
+  digest, published from the expected repository and workflow.
+
+No other ecosystem has a subcommand, so there is no run that could pass one by default.
 
 Standard library only, so the skill runs it as ``python3 check.py`` with nothing to
-install. It acts on the caller's tree (ADR 024) and needs no root to do it: ``digests``
-reads each path exactly as given, relative to the working directory, and the tool reads
-nothing else on disk, its own directory included. Network
-access goes to registry.npmjs.org over HTTPS and to github.com through ``git ls-remote``.
+install. It acts on the caller's tree (ADR 024) and needs no root to do it:
+``actions-digests`` reads each path exactly as given, relative to the working directory,
+and the tool reads nothing else on disk, its own directory included. Network access goes
+to registry.npmjs.org and pypi.org over HTTPS and to github.com through ``git ls-remote``.
 
-The tool reads a provenance statement and ties it to the tarball by digest. It does not
+The tool reads a provenance statement and ties it to the file by digest. It does not
 verify the statement's Sigstore signature, which needs a library this tool would have to
 install; ``npm audit signatures`` does that in a project with the package installed.
 """
@@ -32,10 +37,12 @@ import re
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import NoReturn
 
 EXIT_CLEAN = 0
@@ -45,6 +52,7 @@ EXIT_USAGE = 3
 
 REGISTRY = "https://registry.npmjs.org"
 REGISTRY_HOST = "registry.npmjs.org"
+PYPI = "https://pypi.org"
 
 # The scripts npm runs on install, plus `prepare`, which it runs for a git dependency.
 LIFECYCLE_SCRIPTS = ("preinstall", "install", "postinstall", "prepare")
@@ -64,6 +72,11 @@ USES_RE = re.compile(
     r"""@(?P<ref>[^\s'"#]+)['"]?(?:\s+#\s*(?:tag=)?(?P<comment>\S+))?"""
 )
 
+# A project name as PEP 508 allows it.
+PYPI_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
+# The runs of separators PEP 503 folds into one hyphen.
+PYPI_SEPARATORS_RE = re.compile(r"[-_.]+")
+
 # The forms a GitHub repository takes in a URL or a package.json `repository` field.
 GITHUB_PREFIX_RE = re.compile(
     r"^(?:(?:git\+)?(?:https?|ssh|git)://(?:git@)?github\.com[/:]|git@github\.com:|github:)",
@@ -79,6 +92,10 @@ class CheckError(Exception):
     """A check could not run: the network, git or the registry failed it."""
 
 
+class NotFound(CheckError):
+    """The server answered 404: what was asked for does not exist."""
+
+
 class UsageError(Exception):
     """The arguments name something the tool cannot check."""
 
@@ -91,6 +108,10 @@ def fetch_json(url: str) -> dict:
     try:
         with urllib.request.urlopen(url, timeout=NETWORK_TIMEOUT) as response:
             return json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == HTTPStatus.NOT_FOUND:
+            raise NotFound(f"no such URL {url}") from exc
+        raise CheckError(f"could not read {url}: {exc}") from exc
     except (OSError, ValueError) as exc:
         raise CheckError(f"could not read {url}: {exc}") from exc
 
@@ -264,10 +285,11 @@ def registry_url(url: str) -> str:
 
 @dataclass
 class Provenance:
-    """What one release's provenance claims, read from its SLSA statement."""
+    """What one release's provenance claims, read from its statement or attestations."""
 
     repository: str | None = None
     workflow: str | None = None
+    environment: str | None = None
     ref: str | None = None
     commit: str | None = None
     builder: str | None = None
@@ -345,27 +367,29 @@ def describe(name: str, version: str, provenance: Provenance) -> list[str]:
     ]
 
 
-def run_provenance(
-    spec: str,
-    expected_repo: str | None,
-    expected_workflow: str | None,
-    previous: str | None,
-    get_json: FetchJson,
-) -> int:
-    """Check one release's provenance against the expected source, or the previous release's."""
-    name, version = split_spec(spec)
+def require_source(expected_repo: str | None, previous: str | None) -> None:
+    """Refuse a provenance run with nothing to compare the release against."""
     if expected_repo is None and previous is None:
         raise UsageError("give --repo, --previous, or both, so there is a source to compare")
 
-    current = read_provenance(name, version, get_json)
-    for line in describe(name, version, current):
-        print(line)
+
+def compare_sources(
+    label: str,
+    subject: str,
+    version: str,
+    previous: str | None,
+    current: Provenance,
+    before: Provenance | None,
+    expected_repo: str | None,
+    expected_workflow: str | None,
+) -> int:
+    """Report `current` against `before` and the expected source, returning the exit code.
+
+    `label` names the release as its ecosystem writes it and `subject` says what its
+    provenance covers, so npm and PyPI share one comparison.
+    """
     findings = list(current.findings)
-    before = None
-    if previous is not None:
-        before = read_provenance(name, previous, get_json)
-        for line in describe(name, previous, before):
-            print(line)
+    if before is not None:
         # A gap in the old release's provenance says nothing against the new one.
         for finding in before.findings:
             print(f"⚠️ {finding}")
@@ -374,7 +398,7 @@ def run_provenance(
     # named to compare against, or when the previous release had it.
     absent = current.repository is None and not current.findings
     if absent and (expected_repo is not None or (before and before.repository)):
-        findings.append(f"{name}@{version} carries no provenance")
+        findings.append(f"{label} carries no provenance")
     elif absent:
         print(
             f"⚠️ neither {version} nor {previous} carries provenance, so there is none to compare"
@@ -414,8 +438,187 @@ def run_provenance(
         print(f"❌ {finding}")
     if not findings and not absent:
         against = f" and matches {' and '.join(compared)}" if compared else ""
-        print(f"✅ {name}@{version}'s provenance is for its own tarball{against}")
+        print(f"✅ {label}'s provenance is for its own {subject}{against}")
     return EXIT_FINDINGS if findings else EXIT_CLEAN
+
+
+def run_provenance(
+    spec: str,
+    expected_repo: str | None,
+    expected_workflow: str | None,
+    previous: str | None,
+    get_json: FetchJson,
+) -> int:
+    """Check one npm release's provenance against the expected source, or the previous one's."""
+    name, version = split_spec(spec)
+    require_source(expected_repo, previous)
+
+    current = read_provenance(name, version, get_json)
+    for line in describe(name, version, current):
+        print(line)
+    before = None
+    if previous is not None:
+        before = read_provenance(name, previous, get_json)
+        for line in describe(name, previous, before):
+            print(line)
+    return compare_sources(
+        f"{name}@{version}",
+        "tarball",
+        version,
+        previous,
+        current,
+        before,
+        expected_repo,
+        expected_workflow,
+    )
+
+
+# ----------------------------------------------------------------------------- PyPI
+
+
+def split_pypi_spec(spec: str) -> tuple[str, str]:
+    """`name==version` as its two parts."""
+    name, equals, version = spec.partition("==")
+    if not equals or not PYPI_NAME_RE.match(name) or not version or "=" in version:
+        raise UsageError(f"{spec!r} is not NAME==VERSION")
+    return name, version
+
+
+def pypi_project(name: str) -> str:
+    """`name` normalised as PEP 503 does, for a URL."""
+    return PYPI_SEPARATORS_RE.sub("-", name).lower()
+
+
+def pypi_release_url(name: str, version: str) -> str:
+    """PyPI's JSON API URL for one release, which lists its files."""
+    return f"{PYPI}/pypi/{pypi_project(name)}/{urllib.parse.quote(version)}/json"
+
+
+def pypi_provenance_url(name: str, version: str, filename: str) -> str:
+    """PyPI's integrity API URL for one file's attestations (PEP 740)."""
+    quoted = "/".join(urllib.parse.quote(part, safe="") for part in (version, filename))
+    return f"{PYPI}/integrity/{pypi_project(name)}/{quoted}/provenance"
+
+
+def attested_files(provenance: dict) -> set[tuple[str, str]]:
+    """Every (filename, sha256) a file's attestations name as their subject."""
+    subjects = set()
+    for bundle in provenance["attestation_bundles"]:
+        for attestation in bundle["attestations"]:
+            statement = json.loads(
+                base64.b64decode(attestation["envelope"]["statement"], validate=True)
+            )
+            for subject in statement["subject"]:
+                subjects.add((subject["name"], subject["digest"].get("sha256")))
+    return subjects
+
+
+def publishers(provenance: dict) -> set[tuple[str | None, str | None, str | None, str | None]]:
+    """Every (kind, repository, workflow, environment) a file's attestations name."""
+    found = set()
+    for bundle in provenance["attestation_bundles"]:
+        publisher = bundle["publisher"]
+        # GitHub names its workflow `workflow`, GitLab `workflow_filepath`; Google has
+        # no repository, only the service account that published.
+        found.add(
+            (
+                publisher.get("kind"),
+                normalise_repo(publisher.get("repository") or publisher.get("email")),
+                publisher.get("workflow") or publisher.get("workflow_filepath"),
+                publisher.get("environment"),
+            )
+        )
+    return found
+
+
+def read_pypi_provenance(name: str, version: str, get_json: FetchJson) -> Provenance:
+    """Read every file of `name==version`'s attestations, recording a finding for each gap."""
+    label = f"{name}=={version}"
+    files = get_json(pypi_release_url(name, version))["urls"]
+    if not files:
+        raise CheckError(f"{label} has no files on PyPI")
+    result = Provenance()
+    unattested = []
+    sources = set()
+    try:
+        for file in files:
+            filename = file["filename"]
+            try:
+                provenance = get_json(pypi_provenance_url(name, version, filename))
+            except NotFound:
+                unattested.append(filename)
+                continue
+            if not provenance["attestation_bundles"]:
+                unattested.append(filename)
+                continue
+            if (filename, file["digests"]["sha256"]) not in attested_files(provenance):
+                result.findings.append(f"{filename}'s attestation is for another file")
+            sources |= publishers(provenance)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise CheckError(f"could not read the provenance of {label}: {exc!r}") from exc
+
+    if not sources:
+        # Whether no attestations is a finding depends on the comparison; the caller decides.
+        return result
+    if unattested:
+        result.findings.append(
+            f"{label} has unattested files beside attested ones: {', '.join(unattested)}"
+        )
+    if len(sources) > 1:
+        named = "; ".join(
+            " ".join(str(part) for part in source[:3]) for source in sorted(sources, key=str)
+        )
+        result.findings.append(f"{label}'s files came from more than one publisher: {named}")
+    kind, result.repository, result.workflow, result.environment = min(sources, key=str)
+    result.builder = kind
+    return result
+
+
+def describe_pypi(label: str, provenance: Provenance) -> list[str]:
+    """The report lines for one PyPI release's attestations."""
+    if provenance.repository is None:
+        return [f"{label}: no attestations"]
+    return [
+        f"{label}: published by trusted publishing from {provenance.builder}",
+        f"  repository {provenance.repository}, workflow {provenance.workflow}",
+        f"  environment {provenance.environment or 'none'}",
+    ]
+
+
+def run_pypi_provenance(
+    spec: str,
+    expected_repo: str | None,
+    expected_workflow: str | None,
+    previous: str | None,
+    get_json: FetchJson,
+) -> int:
+    """Check one PyPI release's attestations against the expected source, or the previous one's.
+
+    PyPI accepts attestations only through trusted publishing, so an attested release is
+    a trusted-published one and the trusted-publishing comparison npm needs has no PyPI
+    counterpart: losing it is losing the attestations, which `compare_sources` reports.
+    """
+    name, version = split_pypi_spec(spec)
+    require_source(expected_repo, previous)
+
+    current = read_pypi_provenance(name, version, get_json)
+    for line in describe_pypi(f"{name}=={version}", current):
+        print(line)
+    before = None
+    if previous is not None:
+        before = read_pypi_provenance(name, previous, get_json)
+        for line in describe_pypi(f"{name}=={previous}", before):
+            print(line)
+    return compare_sources(
+        f"{name}=={version}",
+        "files",
+        version,
+        previous,
+        current,
+        before,
+        expected_repo,
+        expected_workflow,
+    )
 
 
 # ---------------------------------------------------------------------------- diff
@@ -610,22 +813,33 @@ def build_parser() -> Parser:
     parser = Parser(prog="check.py", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
-    digests = commands.add_parser("digests", help="check action digests against their tags")
+    digests = commands.add_parser(
+        "actions-digests", help="check GitHub Action digests against their tags"
+    )
     digests.add_argument("paths", nargs="+", help="workflow or action files to read")
 
-    provenance = commands.add_parser("provenance", help="check an npm release's provenance")
-    provenance.add_argument("spec", help="NAME@VERSION")
-    provenance.add_argument("--previous", help="a prior version whose source it should share")
-    provenance.add_argument("--repo", help="the expected source repository, OWNER/REPO")
-    provenance.add_argument("--workflow", help="the expected workflow path in that repository")
+    add_provenance(commands, "npm-provenance", "an npm", "NAME@VERSION")
 
-    diff = commands.add_parser("diff", help="diff two published npm tarballs")
+    diff = commands.add_parser("npm-diff", help="diff two published npm tarballs")
     diff.add_argument("name", help="the npm package name")
     diff.add_argument("old", help="the version being replaced")
     diff.add_argument("new", help="the version replacing it")
     diff.add_argument("--max-bytes", type=positive, default=DEFAULT_MAX_BYTES)
     diff.add_argument("--max-lines", type=non_negative, default=DEFAULT_MAX_LINES)
+
+    add_provenance(commands, "pypi-provenance", "a PyPI", "NAME==VERSION")
     return parser
+
+
+def add_provenance(
+    commands: argparse._SubParsersAction, command: str, ecosystem: str, spec: str
+) -> None:
+    """Add one ecosystem's provenance subcommand, whose options every ecosystem shares."""
+    provenance = commands.add_parser(command, help=f"check {ecosystem} release's provenance")
+    provenance.add_argument("spec", help=spec)
+    provenance.add_argument("--previous", help="a prior version whose source it should share")
+    provenance.add_argument("--repo", help="the expected source repository, OWNER/REPO")
+    provenance.add_argument("--workflow", help="the expected workflow in that repository")
 
 
 def main(
@@ -637,10 +851,14 @@ def main(
     """Run one check and return its exit code."""
     args = build_parser().parse_args(argv)
     try:
-        if args.command == "digests":
+        if args.command == "actions-digests":
             return run_digests(args.paths, lookup)
-        if args.command == "provenance":
+        if args.command == "npm-provenance":
             return run_provenance(args.spec, args.repo, args.workflow, args.previous, get_json)
+        if args.command == "pypi-provenance":
+            return run_pypi_provenance(
+                args.spec, args.repo, args.workflow, args.previous, get_json
+            )
         return run_diff(
             args.name, args.old, args.new, get_json, get_bytes, args.max_bytes, args.max_lines
         )
