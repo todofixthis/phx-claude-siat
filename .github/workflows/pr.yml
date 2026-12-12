@@ -54,7 +54,8 @@ jobs:
               # commands, and a hooks-only change would otherwise skip them.
               case "$path" in
                   hooks/*|pyproject.toml|uv.lock|scripts/pyproject.toml|\
-                  skills/creative-commits/*|skills/nz-english/*|skills/writing-adrs/*)
+                  skills/creative-commits/*|skills/dependency-supply-chain-check/*|\
+                  skills/nz-english/*|skills/writing-adrs/*)
                       python=true ;;
               esac
               # The scripts/ suite runs here and imports what the lock pins, so the root
@@ -138,8 +139,8 @@ jobs:
   # to the `changes` job's python arm: validate_manifests.py only looks for each skill
   # directory anywhere in this file, and that arm already names it, so the manifest
   # check passes with the skill missing here. A change to any one skill checks every skill,
-  # which is cheap and keeps the filter simple. One uv workspace (ADR 031) resolves all
-  # three against a shared root uv.lock, so sync runs once at the repo root and each
+  # which is cheap and keeps the filter simple. One uv workspace (ADR 031) resolves every
+  # skill against a shared root uv.lock, so sync runs once at the repo root and each
   # check scopes itself with `--directory` rather than a per-skill `uv sync`, which would
   # prune the venv down to that skill's own dependency closure and undo the shared
   # install.
@@ -148,7 +149,11 @@ jobs:
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     env:
-      SKILLS: skills/creative-commits skills/nz-english skills/writing-adrs
+      SKILLS: >-
+        skills/creative-commits
+        skills/dependency-supply-chain-check
+        skills/nz-english
+        skills/writing-adrs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

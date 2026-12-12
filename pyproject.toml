@@ -1,4 +1,4 @@
-# Workspace root: resolves scripts/ and the three tool-shipping skills against one
+# Workspace root: resolves scripts/ and the tool-shipping skills against one
 # lockfile (ADR 031, discharging ADR 007's root-project trigger). This file carries no
 # [project] table of its own — the root is a virtual aggregator, never installed or built.
 
@@ -7,6 +7,7 @@
 members = [
     "scripts",
     "skills/creative-commits",
+    "skills/dependency-supply-chain-check",
     "skills/nz-english",
     "skills/writing-adrs",
 ]
