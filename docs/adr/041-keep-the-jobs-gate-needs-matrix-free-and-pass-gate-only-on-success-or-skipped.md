@@ -73,12 +73,12 @@ what `needs` reported.
 
 ## Consequences
 
-- ADR 017's matrix over the skills becomes a loop over the same paths. Its decision stands:
-  CI still mirrors each skill's declared tooling. The paths stay full, in the job's
-  `SKILLS` variable, because the manifest check matches each skill directory as a substring
-  of the workflow.
-- A skill that gains tooling joins `SKILLS` and the `changes` job's path filter, as it
-  joined the matrix before.
+- ADR 017's matrix over the skills becomes a loop over the same paths, in the job's
+  `SKILLS` variable. Its decision stands: CI still mirrors each skill's declared tooling.
+- A skill that gains tooling joins `SKILLS` and the `changes` job's path filter by hand, as
+  it joined the matrix before. The manifest check can't tell when it is missing from
+  `SKILLS`, since it looks for the skill's directory anywhere in the workflow and the path
+  filter already names it. The matrix had the same gap.
 - A run that concludes `failure` or `cancelled` while `gate` passes reopens this decision.
   `gate`'s printed results show what `needs` reported.
 - Every check of every skill reports on a failure. Before, `fail-fast: false` gave each leg

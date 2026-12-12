@@ -47,9 +47,9 @@ jobs:
           for path in $changed; do
               # Every prefix is spelled out rather than collapsed to skills/*: only
               # the skills shipping a pyproject.toml have a job to run, and a wider
-              # glob would run the matrix for every skill edit. The root workspace
+              # glob would run the `python` job for every skill edit. The root workspace
               # files and scripts/pyproject.toml gate the same job (ADR 031): a
-              # change to either affects what every leg resolves and installs. So do
+              # change to either affects what every skill resolves and installs. So do
               # hooks/*: writing-adrs' tests are the only ones running hooks.json's
               # commands, and a hooks-only change would otherwise skip them.
               case "$path" in
@@ -134,10 +134,10 @@ jobs:
 
   # Mirrors the tooling each skill's pyproject.toml already declares. One job looping
   # over the skills, never a matrix: gate reads needs, which passed a matrix whose leg
-  # never got a runner (ADR 041). SKILLS holds full paths on purpose: validate_manifests.py
-  # looks for each skill directory as a plain substring of this file, so composing them
-  # from a bare name would leave `skills/nz-english` absent and fail the manifest check
-  # with a message about missing gating. A change to any one skill checks every skill,
+  # never got a runner (ADR 041). Add a skill that gains tooling to SKILLS by hand, and
+  # to the `changes` job's python arm: validate_manifests.py only looks for each skill
+  # directory anywhere in this file, and that arm already names it, so the manifest
+  # check passes with the skill missing here. A change to any one skill checks every skill,
   # which is cheap and keeps the filter simple. One uv workspace (ADR 031) resolves all
   # three against a shared root uv.lock, so sync runs once at the repo root and each
   # check scopes itself with `--directory` rather than a per-skill `uv sync`, which would
@@ -167,11 +167,12 @@ jobs:
         run: uv lock --check
 
       - name: Install dependencies
+        id: sync
         run: uv sync --locked
 
       # Each check runs every skill and then fails if any did, and the later checks
-      # run even after an earlier one fails, so one run reports every failure rather
-      # than hiding the rest behind the first
+      # run even after an earlier check fails, so one run reports every failure rather
+      # than hiding the rest behind the first. None runs once setup has failed
       - name: Lint
         run: |
           status=0
@@ -182,7 +183,7 @@ jobs:
           exit "$status"
 
       - name: Check formatting
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
           status=0
           for skill in $SKILLS; do
@@ -192,7 +193,7 @@ jobs:
           exit "$status"
 
       - name: Test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
           status=0
           for skill in $SKILLS; do
@@ -201,7 +202,7 @@ jobs:
           done
           exit "$status"
 
-  # scripts/ declares no tooling, so the `python` matrix's mirror (ADR 005) never
+  # scripts/ declares no tooling, so the `python` job's mirror (ADR 005) never
   # reaches it. Lint and format only: nothing type-checks scripts/, and its tests run
   # in the `manifests` job.
   scripts:
