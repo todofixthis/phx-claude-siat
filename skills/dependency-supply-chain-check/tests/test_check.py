@@ -22,6 +22,7 @@ import tarfile
 import unittest
 import unittest.mock
 import urllib.error
+import zipfile
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -44,6 +45,7 @@ PYPI_PUBLISHER = {
     "repository": "Owner/Demo",
     "workflow": "release.yml",
 }
+BUILD_SYSTEM = '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
 PYPI_FILES = {"demo-1.0.1-py3-none-any.whl": b"wheel", "demo-1.0.1.tar.gz": b"sdist"}
 PYPI_OLD_FILES = {
     "demo-1.0.0-py3-none-any.whl": b"old wheel",
@@ -104,6 +106,39 @@ def statement(repo: str, workflow: str, sha512: str) -> dict:
             {"digest": {"sha512": "0" * 128}, "name": "pkg:npm/decoy@1.0.0"},
             {"digest": {"sha512": sha512}, "name": "pkg:npm/demo@1.0.1"},
         ],
+    }
+
+
+def wheel(files: dict[str, str | bytes]) -> bytes:
+    """A wheel holding `files`, as a zip archive with a directory entry to skip."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("demo/", "")
+        for path, content in sorted(files.items()):
+            archive.writestr(path, content)
+    return buffer.getvalue()
+
+
+def release(
+    version: str, sdist: dict[str, str] | None = None, wheel_files: dict[str, str] | None = None
+) -> dict:
+    """An sdist and a pure-Python wheel of demo `version`, sharing a module.
+
+    `sdist` and `wheel_files` add to or replace the files each holds.
+    """
+    sdist_files = {
+        "PKG-INFO": f"Name: demo\nVersion: {version}\n",
+        "demo/__init__.py": "VALUE = 1\n",
+        "pyproject.toml": BUILD_SYSTEM,
+    } | (sdist or {})
+    in_wheel = {
+        f"demo-{version}.dist-info/METADATA": f"Name: demo\nVersion: {version}\n",
+        f"demo-{version}.dist-info/RECORD": f"demo/__init__.py,sha256={version},10\n",
+        "demo/__init__.py": "VALUE = 1\n",
+    } | (wheel_files or {})
+    return {
+        f"demo-{version}-py3-none-any.whl": wheel(in_wheel),
+        f"demo-{version}.tar.gz": pack(sdist_files, prefix=f"demo-{version}/"),
     }
 
 
@@ -183,7 +218,9 @@ class FakeRegistry:
         urls = []
         for filename, body in files.items():
             digest = hashlib.sha256(body).hexdigest()
-            urls.append({"digests": {"sha256": digest}, "filename": filename})
+            url = f"https://{check.PYPI_FILES_HOST}/packages/{filename}"
+            urls.append({"digests": {"sha256": digest}, "filename": filename, "url": url})
+            self.bytes[url] = body
             if publisher is None or filename in unattested:
                 continue
             signed = hashlib.sha256((signed_for or {}).get(filename, body)).hexdigest()
@@ -1172,6 +1209,317 @@ class RunPypiProvenanceTests(unittest.TestCase):
             self.provenance("demo==1.0.1")
 
 
+class ArtefactKeyTests(unittest.TestCase):
+    """Unit: `artefact_key`, pairing a release's files across versions."""
+
+    def test_keys_a_wheel_by_its_tags(self):
+        """A wheel's key is its last three name parts, whatever its name, version or build."""
+        self.assertEqual(
+            [
+                check.artefact_key("demo-1.0.1-py3-none-any.whl"),
+                check.artefact_key("Demo_Pkg-2.0-1-cp313-cp313-manylinux_2_28_x86_64.whl"),
+            ],
+            ["wheel py3-none-any", "wheel cp313-cp313-manylinux_2_28_x86_64"],
+        )
+
+    def test_keys_an_sdist_as_such(self):
+        """Every other file is the sdist, whatever its archive format."""
+        self.assertEqual(
+            [check.artefact_key("demo-1.0.1.tar.gz"), check.artefact_key("demo-1.0.1.zip")],
+            ["sdist", "sdist"],
+        )
+
+
+class StartupFileTests(unittest.TestCase):
+    """Unit: `STARTUP_FILE_RE`, the wheel files Python runs at every start."""
+
+    def test_matches_files_on_the_path(self):
+        """A `.pth` or `sitecustomize` at the root or in `.data/purelib` or `platlib`."""
+        paths = [
+            "evil.pth",
+            "sitecustomize.py",
+            "usercustomize.py",
+            "demo.data/purelib/evil.pth",
+            "demo.data/platlib/sitecustomize.py",
+        ]
+        self.assertEqual([p for p in paths if check.STARTUP_FILE_RE.match(p)], paths)
+
+    def test_leaves_files_python_never_runs_at_start(self):
+        """A `.pth` inside a package, or under `.data/scripts`, isn't read at start."""
+        paths = ["demo/evil.pth", "demo.data/scripts/evil.pth", "demo/sitecustomize.py"]
+        self.assertEqual([p for p in paths if check.STARTUP_FILE_RE.match(p)], [])
+
+
+class FilesUrlTests(unittest.TestCase):
+    """Unit: `files_url`, which refuses a download from anywhere but PyPI's file host."""
+
+    def test_accepts_the_file_host(self):
+        """An HTTPS address on files.pythonhosted.org passes unchanged."""
+        url = "https://files.pythonhosted.org/packages/demo-1.0.1.tar.gz"
+        self.assertEqual(check.files_url(url), url)
+
+    def test_refuses_another_host_or_scheme(self):
+        """A look-alike host, or plain HTTP, stops the check."""
+        for url in (
+            "https://files.pythonhosted.org.evil.test/demo.tar.gz",
+            "http://files.pythonhosted.org/demo.tar.gz",
+        ):
+            with self.subTest(url=url), self.assertRaises(check.CheckError):
+                check.files_url(url)
+
+
+class RunPypiDiffTests(unittest.TestCase):
+    """Unit: `run_pypi_diff` against a fake PyPI."""
+
+    def setUp(self) -> None:
+        self.registry = FakeRegistry()
+        self.registry.add_pypi("demo", "1.0.0", release("1.0.0"))
+
+    def diff(self, max_lines: int = check.DEFAULT_MAX_LINES) -> tuple[int, str]:
+        return run(
+            check.run_pypi_diff,
+            "demo",
+            "1.0.0",
+            "1.0.1",
+            self.registry.get_json,
+            self.registry.get_bytes,
+            check.DEFAULT_MAX_BYTES,
+            max_lines,
+        )
+
+    def test_passes_a_release_that_changes_only_the_version(self):
+        """Each file pairs with its counterpart; the version in paths and RECORD is set aside."""
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_CLEAN,
+                (
+                    "demo 1.0.0 → 1.0.1: 2 → 2 files\n"
+                    "sdist: 3 → 3 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    PKG-INFO\n"
+                    "wheel py3-none-any: 2 → 2 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    demo.dist-info/METADATA\n"
+                    "✅ every change is the version number\n"
+                ),
+            ),
+        )
+
+    def test_reports_a_new_setup_py(self):
+        """An sdist that gains `setup.py` runs it when pip builds from source."""
+        self.registry.add_pypi(
+            "demo", "1.0.1", release("1.0.1", sdist={"setup.py": "import os\n"})
+        )
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_FINDINGS,
+                (
+                    "demo 1.0.0 → 1.0.1: 2 → 2 files\n"
+                    "sdist: 3 → 4 files\n"
+                    "  Added (1):\n"
+                    "    setup.py\n"
+                    "  Changed in the version number only (1):\n"
+                    "    PKG-INFO\n"
+                    "wheel py3-none-any: 2 → 2 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    demo.dist-info/METADATA\n"
+                    "❌ sdist: build script setup.py is new or changed\n"
+                ),
+            ),
+        )
+
+    def test_reports_a_changed_build_backend(self):
+        """A new `[build-system]` table, given on one line, ahead of the rest of the file."""
+        pyproject = '[build-system]\nrequires = ["evil"]\nbuild-backend = "evil"\n\n[project]\n'
+        self.registry.add_pypi(
+            "demo", "1.0.1", release("1.0.1", sdist={"pyproject.toml": pyproject})
+        )
+        code, output = self.diff(max_lines=0)
+        self.assertEqual(
+            (code, output.splitlines()[-1]),
+            (
+                check.EXIT_FINDINGS,
+                (
+                    '❌ sdist: build backend is new or changed: requires = ["evil"]; '
+                    'build-backend = "evil"'
+                ),
+            ),
+        )
+
+    def test_reports_a_dropped_build_backend(self):
+        """With no `[build-system]` left, pip falls back to setuptools."""
+        self.registry.add_pypi(
+            "demo", "1.0.1", release("1.0.1", sdist={"pyproject.toml": "[project]\n"})
+        )
+        code, output = self.diff(max_lines=0)
+        self.assertEqual(
+            (code, output.splitlines()[-1]),
+            (
+                check.EXIT_FINDINGS,
+                "❌ sdist: build backend is new or changed: none, so setuptools",
+            ),
+        )
+
+    def test_reports_start_up_files_in_a_wheel(self):
+        """A `.pth` file and a `sitecustomize` in `.data/purelib` each run at Python's start."""
+        start_up = {"demo-1.0.1.data/purelib/sitecustomize.py": "import os", "evil.pth": "x"}
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1", wheel_files=start_up))
+        code, output = self.diff(max_lines=0)
+        self.assertEqual(
+            (code, output.splitlines()[-2:]),
+            (
+                check.EXIT_FINDINGS,
+                [
+                    (
+                        "❌ wheel py3-none-any: start-up file demo.data/purelib/sitecustomize.py "
+                        "is new or changed"
+                    ),
+                    "❌ wheel py3-none-any: start-up file evil.pth is new or changed",
+                ],
+            ),
+        )
+
+    def test_reports_a_wheel_with_no_counterpart(self):
+        """A wheel for a new platform is listed, and its start-up files still surface."""
+        files = release("1.0.1") | {
+            "demo-1.0.1-cp313-cp313-win_amd64.whl": wheel({"evil.pth": "import os"})
+        }
+        self.registry.add_pypi("demo", "1.0.1", files)
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_FINDINGS,
+                (
+                    "demo 1.0.0 → 1.0.1: 2 → 3 files\n"
+                    "Files only in 1.0.1 (1):\n"
+                    "  demo-1.0.1-cp313-cp313-win_amd64.whl\n"
+                    "sdist: 3 → 3 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    PKG-INFO\n"
+                    "wheel py3-none-any: 2 → 2 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    demo.dist-info/METADATA\n"
+                    "❌ wheel cp313-cp313-win_amd64: start-up file evil.pth is new or changed\n"
+                ),
+            ),
+        )
+
+    def test_reports_a_removed_file_without_failing_on_it(self):
+        """A wheel the new release dropped is listed, and nothing in it is a finding."""
+        self.registry.add_pypi(
+            "demo",
+            "1.0.0",
+            release("1.0.0")
+            | {"demo-1.0.0-cp313-cp313-win_amd64.whl": wheel({"evil.pth": "import os"})},
+        )
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_FINDINGS,
+                (
+                    "demo 1.0.0 → 1.0.1: 3 → 2 files\n"
+                    "Files only in 1.0.0 (1):\n"
+                    "  demo-1.0.0-cp313-cp313-win_amd64.whl\n"
+                    "sdist: 3 → 3 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    PKG-INFO\n"
+                    "wheel py3-none-any: 2 → 2 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    demo.dist-info/METADATA\n"
+                ),
+            ),
+        )
+
+    def test_reports_a_removed_module(self):
+        """A file the new wheel dropped is a change, though nothing was added."""
+        self.registry.add_pypi(
+            "demo",
+            "1.0.0",
+            release("1.0.0", wheel_files={"demo/extra.py": "pass\n"}),
+        )
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
+        code, output = self.diff()
+        self.assertEqual(
+            (code, output.splitlines()[-5:]),
+            (
+                check.EXIT_FINDINGS,
+                [
+                    "wheel py3-none-any: 3 → 2 files",
+                    "  Removed (1):",
+                    "    demo/extra.py",
+                    "  Changed in the version number only (1):",
+                    "    demo.dist-info/METADATA",
+                ],
+            ),
+        )
+
+    def test_diffs_changed_code(self):
+        """A changed module is listed and diffed under its file's key."""
+        changed = {"demo/__init__.py": "VALUE = 2\n"}
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1", wheel_files=changed))
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_FINDINGS,
+                (
+                    "demo 1.0.0 → 1.0.1: 2 → 2 files\n"
+                    "sdist: 3 → 3 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    PKG-INFO\n"
+                    "wheel py3-none-any: 2 → 2 files\n"
+                    "  Changed in the version number only (1):\n"
+                    "    demo.dist-info/METADATA\n"
+                    "  Changed (1):\n"
+                    "    demo/__init__.py\n"
+                    "--- 1.0.0/wheel py3-none-any/demo/__init__.py\n"
+                    "+++ 1.0.1/wheel py3-none-any/demo/__init__.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-VALUE = 1\n"
+                    "+VALUE = 2\n"
+                ),
+            ),
+        )
+
+    def test_reports_a_download_that_does_not_match(self):
+        """A file whose bytes differ from PyPI's sha256 is a finding."""
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
+        url = f"https://{check.PYPI_FILES_HOST}/packages/demo-1.0.1.tar.gz"
+        self.registry.bytes[url] = pack(
+            {
+                "PKG-INFO": "Name: demo\nVersion: 1.0.1\n",
+                "demo/__init__.py": "VALUE = 1\n",
+                "pyproject.toml": BUILD_SYSTEM,
+            },
+            prefix="demo-1.0.1/",
+            mtime=1,
+        )
+        code, output = self.diff()
+        self.assertEqual(
+            (code, output.splitlines()[-1]),
+            (check.EXIT_FINDINGS, "❌ demo-1.0.1.tar.gz does not match PyPI's sha256"),
+        )
+
+    def test_refuses_a_file_that_is_not_an_archive(self):
+        """A wheel that won't unzip fails the run, naming it."""
+        files = release("1.0.1")
+        files["demo-1.0.1-py3-none-any.whl"] = b"not a zip"
+        self.registry.add_pypi("demo", "1.0.1", files)
+        with self.assertRaisesRegex(
+            check.CheckError, "could not read demo-1.0.1-py3-none-any.whl of demo==1.0.1"
+        ):
+            self.diff()
+
+    def test_refuses_a_release_with_no_files(self):
+        """A release with nothing to compare fails the run."""
+        self.registry.add_pypi("demo", "1.0.1", {})
+        with self.assertRaisesRegex(check.CheckError, "demo==1.0.1 has no files on PyPI"):
+            self.diff()
+
+
 class LifecycleScriptsTests(unittest.TestCase):
     """Unit: `lifecycle_scripts`, the commands an install would run."""
 
@@ -1496,6 +1844,15 @@ class MainTests(unittest.TestCase):
         self.assertEqual(
             self.main(["pypi-provenance", "demo==1.0.1", "--repo", "owner/demo"], registry),
             check.EXIT_FINDINGS,
+        )
+
+    def test_runs_the_pypi_diff(self):
+        """`pypi-diff` reaches PyPI's diff: a version-only release exits 0."""
+        registry = FakeRegistry()
+        registry.add_pypi("demo", "1.0.0", release("1.0.0"))
+        registry.add_pypi("demo", "1.0.1", release("1.0.1"))
+        self.assertEqual(
+            self.main(["pypi-diff", "demo", "1.0.0", "1.0.1"], registry), check.EXIT_CLEAN
         )
 
     def test_returns_usage_for_an_npm_spec_to_the_pypi_check(self):

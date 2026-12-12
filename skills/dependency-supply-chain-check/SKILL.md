@@ -7,7 +7,7 @@ description: Use when reviewing a dependency update for tampering before it merg
 
 A version bump can carry a hijacked release: a tag moved to another commit, a package
 published from a stranger's machine, or an install script added between versions. A
-bundled tool runs four checks for these and reports; it changes nothing. You decide what
+bundled tool runs five checks for these and reports; it changes nothing. You decide what
 each finding means and say so in the review.
 
 This skill's directory is `${CLAUDE_SKILL_DIR}`. If that shows a variable's name and
@@ -23,11 +23,11 @@ The tool needs `python3` (3.10 or newer) and `git` on `PATH`, and network access
 |---|---|---|
 | GitHub Actions | `uses:` lines in workflow and action files | digests |
 | npm | `registry.npmjs.org`, whichever client installs them: npm, pnpm, Yarn or Bun | provenance, tarball diff |
-| PyPI | `pypi.org`, whichever client installs them: pip, uv or Poetry | provenance |
+| PyPI | `pypi.org`, whichever client installs them: pip, uv or Poetry | provenance, file diff |
 
 Each command is named for its ecosystem, and nothing else has one. Cargo, Go modules,
 Maven, RubyGems, NuGet, container images, Terraform providers, git or URL dependencies,
-private registries and mirrors all go unchecked, as does a diff of PyPI files. A clean run
+private registries and mirrors all go unchecked. A clean run
 covers only the packages you name in it, never the rest of the lockfile. When an update
 reaches anything outside this table, say in the review that the tool doesn't cover it and
 what you checked by hand instead.
@@ -56,16 +56,26 @@ what you checked by hand instead.
 | `npm-provenance` | `python3 ${CLAUDE_SKILL_DIR}/check.py npm-provenance NAME@NEW --previous OLD` | A release with no provenance, provenance for another tarball, a repository or workflow other than the previous release's, and a release that dropped trusted publishing; add `--repo OWNER/REPO` and `--workflow PATH` to compare with a source you know as well |
 | `npm-diff` | `python3 ${CLAUDE_SKILL_DIR}/check.py npm-diff NAME OLD NEW` | A download that does not match the registry's sha512, an install script that is new or changed, and every file added, removed or changed apart from the version number |
 | `pypi-provenance` | `python3 ${CLAUDE_SKILL_DIR}/check.py pypi-provenance NAME==NEW --previous OLD` | A release with no attestations, an attestation for another file, files attested beside files that aren't, files from more than one publisher, and a repository or workflow other than the previous release's; `--repo` and `--workflow FILE` work as for npm |
+| `pypi-diff` | `python3 ${CLAUDE_SKILL_DIR}/check.py pypi-diff NAME OLD NEW` | A file that does not match PyPI's sha256, install-time code that is new or changed, a wheel or sdist one release has and the other lacks, and every file added, removed or changed apart from the version number, for the sdist and each wheel |
 
 Here a digest is the commit SHA an action is pinned to. `actions-digests` skips local
 (`./`) and `docker://` actions.
 
-An install script is any of `preinstall`, `install`, `postinstall` and `prepare`, and the
-`node-gyp rebuild` npm runs for a package that ships `binding.gyp`.
+For npm, an install script is any of `preinstall`, `install`, `postinstall` and
+`prepare`, and the `node-gyp rebuild` npm runs for a package that ships `binding.gyp`.
 
-`npm-diff` prints up to 400 diff lines in all, then counts the rest; raise the limit with
+For PyPI, install-time code is what an sdist runs when pip builds it (`setup.py` and the
+`[build-system]` table in `pyproject.toml`), and what a wheel runs at every Python start
+once installed (a `.pth` file, `sitecustomize.py` or `usercustomize.py` at its root or in
+`.data/purelib` or `.data/platlib`). `pypi-diff` pairs the sdist with the sdist and each
+wheel with the wheel for the same platform, and compares a wheel or sdist with no
+counterpart against nothing, so its install-time code still shows.
+
+Each diff prints up to 400 diff lines in all, then counts the rest; raise the limit with
 `--max-lines`. Each list of files stops at 50 entries, and a changed binary file is listed
-with no diff. It refuses a tarball over 100 MiB; raise that with `--max-bytes`.
+with no diff. Each refuses a download over 100 MiB; raise that with `--max-bytes`.
+`pypi-diff` downloads every file of both releases, which for a package with a wheel per
+platform can be many.
 
 ## Exit codes
 
@@ -82,7 +92,7 @@ version in it usually means a mistyped version. Say which check couldn't run.
 ## Reading the output
 
 Each ❌ line is a finding. A ⚠️ line is worth reading but doesn't change the exit code.
-`npm-diff` also exits 1 when files changed beyond the version number, which most real
+Both diffs also exit 1 when files changed beyond the version number, which most real
 releases do; read the listed files and the diff.
 
 A finding is a reason to look, not a verdict. Before you call one malicious, look for an
@@ -105,6 +115,13 @@ ordinary cause and name it in the review:
 - **Unattested PyPI files beside attested ones, or more than one publisher:** someone
   uploaded a file outside the release workflow, by hand or with a token. A maintainer
   sometimes adds a wheel built elsewhere; ask which file and why before you accept it.
+- **A new or changed build backend or `setup.py`:** projects switch backends, say from
+  setuptools to hatchling, and say so in their release notes. Read the new `setup.py` in
+  full, and treat a backend you don't recognise, or one loaded from the sdist itself
+  (`backend-path`), as you would a new install script.
+- **A new or changed `.pth` or `sitecustomize`:** some packages ship a `.pth` on purpose,
+  to add a path or a coverage hook. A line in one that starts with `import` runs code at
+  every Python start, which is the strongest PyPI signal.
 - **A new install script:** read it in the `npm-diff` output. One that downloads or runs
   anything outside the package is the strongest signal of the three.
 - **Changes beyond the version number:** expected for a feature release. Read the
@@ -120,7 +137,8 @@ away.
   with the package installed, does that; for PyPI, the `pypi-attestations` tool does.
 - A PyPI publisher is PyPI's record of the trusted publisher that uploaded the file, so
   the check trusts pypi.org's answer as `actions-digests` trusts github.com's.
-- `npm-diff` reads the files npm publishes. It doesn't show what a build or a binary
-  does. PyPI files have no diff check.
+- The diffs read the files the registry publishes. They don't show what a build or a
+  binary does, and `pypi-diff` doesn't follow a build backend into other files it runs,
+  which are listed with every other change.
 - `actions-digests` trusts github.com's answer for a tag. It catches a pin that disagrees with
   the tag, not a tag an attacker moved before the pin was written.

@@ -1,6 +1,6 @@
 """Supply-chain checks on a dependency update, for the dependency-supply-chain-check skill.
 
-Four subcommands, each named for the ecosystem it covers, and each of which reports and
+Five subcommands, each named for the ecosystem it covers, and each of which reports and
 changes nothing:
 
 - ``actions-digests``: every GitHub Action pinned to a commit digest in the files named
@@ -11,6 +11,8 @@ changes nothing:
   scripts called out and changes that only bump the version number set aside.
 - ``pypi-provenance``: every file of a PyPI release must carry an attestation for its own
   digest, published from the expected repository and workflow.
+- ``pypi-diff``: what changed between two PyPI releases, sdist to sdist and wheel to
+  wheel, with code that runs on build or at Python start called out.
 
 No other ecosystem has a subcommand, so there is no run that could pass one by default.
 
@@ -40,6 +42,7 @@ import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -53,6 +56,7 @@ EXIT_USAGE = 3
 REGISTRY = "https://registry.npmjs.org"
 REGISTRY_HOST = "registry.npmjs.org"
 PYPI = "https://pypi.org"
+PYPI_FILES_HOST = "files.pythonhosted.org"
 
 # The scripts npm runs on install, plus `prepare`, which it runs for a git dependency.
 LIFECYCLE_SCRIPTS = ("preinstall", "install", "postinstall", "prepare")
@@ -76,6 +80,18 @@ USES_RE = re.compile(
 PYPI_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 # The runs of separators PEP 503 folds into one hyphen.
 PYPI_SEPARATORS_RE = re.compile(r"[-_.]+")
+
+# Wheel files Python runs at every interpreter start once installed, wherever the wheel
+# puts them on `sys.path`: its root, or its `.data/purelib` or `.data/platlib` directory.
+STARTUP_FILE_RE = re.compile(
+    r"^(?:[^/]+\.data/(?:purelib|platlib)/)?(?:[^/]+\.pth|sitecustomize\.py|usercustomize\.py)$"
+)
+# A wheel's `.dist-info` or `.data` directory, whose name carries the version.
+WHEEL_DIR_RE = re.compile(r"^(?P<name>[^/]+)-[^-/]+\.(?P<kind>dist-info|data)(?P<rest>/.*)$")
+# The `[build-system]` table of a `pyproject.toml`, up to the next table.
+BUILD_SYSTEM_RE = re.compile(
+    r"^\[build-system\][^\n]*\n(?P<body>(?:(?!\[).*\n?)*)", re.MULTILINE
+)
 
 # The forms a GitHub repository takes in a URL or a package.json `repository` field.
 GITHUB_PREFIX_RE = re.compile(
@@ -706,6 +722,79 @@ def listed(title: str, paths: list[str]) -> list[str]:
     return lines
 
 
+@dataclass
+class Changes:
+    """How two versions of one package's files differ, sorted into what a reviewer reads."""
+
+    added: list[str]
+    removed: list[str]
+    version_only: list[str]
+    binary: list[str]
+    changed: list[tuple[str, str, str]]
+
+    def any(self) -> bool:
+        """Whether anything changed beyond the version number."""
+        return bool(self.added or self.removed or self.binary or self.changed)
+
+    def report(self) -> list[str]:
+        """The file lists, each titled and cut at MAX_LISTED_FILES."""
+        return (
+            listed("Added", self.added)
+            + listed("Removed", self.removed)
+            + listed("Changed in the version number only", self.version_only)
+            + listed("Binary files changed", self.binary)
+            + listed("Changed", [path for path, _, _ in self.changed])
+        )
+
+    def diff(self, before_prefix: str, after_prefix: str) -> list[str]:
+        """A unified diff of every changed text file."""
+        lines = []
+        for path, before_text, after_text in self.changed:
+            lines += difflib.unified_diff(
+                before_text.splitlines(),
+                after_text.splitlines(),
+                f"{before_prefix}/{path}",
+                f"{after_prefix}/{path}",
+                lineterm="",
+            )
+        return lines
+
+
+def compare_files(
+    old: str, new: str, old_files: dict[str, bytes], new_files: dict[str, bytes]
+) -> Changes:
+    """Sort the differences between two versions' files, setting version bumps aside."""
+    changes = Changes(
+        added=sorted(new_files.keys() - old_files.keys()),
+        removed=sorted(old_files.keys() - new_files.keys()),
+        version_only=[],
+        binary=[],
+        changed=[],
+    )
+    for path in sorted(old_files.keys() & new_files.keys()):
+        before, after = old_files[path], new_files[path]
+        if before == after:
+            continue
+        before_text, after_text = as_text(before), as_text(after)
+        if before_text is None or after_text is None:
+            changes.binary.append(path)
+        elif version_only_change(path, before_text, after_text, old, new):
+            changes.version_only.append(path)
+        else:
+            changes.changed.append((path, before_text, after_text))
+    return changes
+
+
+def print_diff(diff: list[str], max_lines: int) -> None:
+    """Print `diff` up to `max_lines`, then count what was left out."""
+    for line in diff[:max_lines]:
+        print(line)
+    if len(diff) > max_lines:
+        print(
+            f"⏭️ diff cut at --max-lines {max_lines}; {len(diff) - max_lines} more lines unshown"
+        )
+
+
 def run_diff(
     name: str,
     old: str,
@@ -731,50 +820,195 @@ def run_diff(
     for script in sorted(old_scripts.keys() - new_scripts.keys()):
         print(f"⚠️ install script {script} was removed")
 
-    added = sorted(new_files.keys() - old_files.keys())
-    removed = sorted(old_files.keys() - new_files.keys())
-    version_only, binary, changed = [], [], []
-    for path in sorted(old_files.keys() & new_files.keys()):
-        before, after = old_files[path], new_files[path]
-        if before == after:
-            continue
-        before_text, after_text = as_text(before), as_text(after)
-        if before_text is None or after_text is None:
-            binary.append(path)
-        elif version_only_change(path, before_text, after_text, old, new):
-            version_only.append(path)
-        else:
-            changed.append((path, before_text, after_text))
-
+    changes = compare_files(old, new, old_files, new_files)
     print(f"{name} {old} → {new}: {len(old_files)} → {len(new_files)} files")
-    for line in (
-        listed("Added", added)
-        + listed("Removed", removed)
-        + listed("Changed in the version number only", version_only)
-        + listed("Binary files changed", binary)
-        + listed("Changed", [path for path, _, _ in changed])
-    ):
+    for line in changes.report():
         print(line)
-
-    diff = []
-    for path, before_text, after_text in changed:
-        diff += difflib.unified_diff(
-            before_text.splitlines(),
-            after_text.splitlines(),
-            f"{old}/{path}",
-            f"{new}/{path}",
-            lineterm="",
-        )
-    for line in diff[:max_lines]:
-        print(line)
-    if len(diff) > max_lines:
-        print(
-            f"⏭️ diff cut at --max-lines {max_lines}; {len(diff) - max_lines} more lines unshown"
-        )
+    print_diff(changes.diff(old, new), max_lines)
 
     for finding in findings:
         print(f"❌ {finding}")
-    if findings or added or removed or binary or changed:
+    if findings or changes.any():
+        return EXIT_FINDINGS
+    print("✅ every change is the version number")
+    return EXIT_CLEAN
+
+
+# ------------------------------------------------------------------------ PyPI diff
+
+
+@dataclass
+class Artefact:
+    """One file of a PyPI release: its sdist, or one of its wheels."""
+
+    filename: str
+    sha256: str
+    url: str
+
+
+def artefact_key(filename: str) -> str:
+    """What pairs a file with its counterpart in another release: `sdist`, or a wheel's tags.
+
+    A wheel's name ends in its Python, ABI and platform tags, which stay the same across
+    releases while its name and version change.
+    """
+    if filename.endswith(".whl"):
+        return "wheel " + "-".join(filename.removesuffix(".whl").split("-")[-3:])
+    return "sdist"
+
+
+def pypi_artefacts(name: str, version: str, get_json: FetchJson) -> dict[str, Artefact]:
+    """A release's files keyed by `artefact_key`."""
+    artefacts = {}
+    for file in get_json(pypi_release_url(name, version))["urls"]:
+        artefact = Artefact(file["filename"], file["digests"]["sha256"], file["url"])
+        artefacts[artefact_key(artefact.filename)] = artefact
+    if not artefacts:
+        raise CheckError(f"{name}=={version} has no files on PyPI")
+    return artefacts
+
+
+def files_url(url: str) -> str:
+    """`url`, once it is confirmed to be an HTTPS address on PyPI's file host."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != PYPI_FILES_HOST:
+        raise CheckError(f"{url} is not on {PYPI_FILES_HOST}")
+    return url
+
+
+def unpack(filename: str, body: bytes) -> dict[str, bytes]:
+    """An sdist's or wheel's files keyed by a path that leaves out the version.
+
+    An sdist sits under one `NAME-VERSION/` directory, which is dropped. A wheel's
+    `.dist-info` and `.data` directories lose their version, and its `RECORD`, which only
+    lists every other file's hash, is left out, so a changed file is reported once.
+    """
+    files = {}
+    if filename.endswith((".whl", ".zip")):
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            for info in archive.infolist():
+                if not info.is_dir():
+                    files[info.filename] = archive.read(info)
+    else:
+        with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as archive:
+            for member in archive.getmembers():
+                if member.isfile():
+                    handle = archive.extractfile(member)
+                    files[member.name] = handle.read() if handle else b""
+    if not filename.endswith(".whl"):
+        return {path.partition("/")[2] or path: content for path, content in files.items()}
+    unpacked = {}
+    for path, content in files.items():
+        match = WHEEL_DIR_RE.match(path)
+        if match:
+            path = f"{match['name']}.{match['kind']}{match['rest']}"
+            if match["kind"] == "dist-info" and match["rest"] == "/RECORD":
+                continue
+        unpacked[path] = content
+    return unpacked
+
+
+def download(
+    label: str, artefact: Artefact, get_bytes: FetchBytes, max_bytes: int
+) -> tuple[dict[str, bytes], bool]:
+    """An artefact's files, and whether its download matched PyPI's sha256."""
+    body = get_bytes(files_url(artefact.url), max_bytes)
+    matched = hashlib.sha256(body).hexdigest() == artefact.sha256
+    try:
+        return unpack(artefact.filename, body), matched
+    except (tarfile.TarError, zipfile.BadZipFile, gzip.BadGzipFile, EOFError, OSError) as exc:
+        raise CheckError(f"could not read {artefact.filename} of {label}: {exc}") from exc
+
+
+def build_system(files: dict[str, bytes]) -> str | None:
+    """The `[build-system]` table of an sdist's `pyproject.toml`, as text, or None."""
+    text = as_text(files.get("pyproject.toml", b"")) or ""
+    match = BUILD_SYSTEM_RE.search(text)
+    return match["body"].strip() if match else None
+
+
+def install_time_code(
+    key: str, old_files: dict[str, bytes], new_files: dict[str, bytes]
+) -> list[str]:
+    """Findings for code that installing the artefact runs, where it is new or changed.
+
+    An sdist runs its build backend, and `setup.py` with setuptools, whenever pip builds
+    it. A wheel runs nothing on install, but a `.pth` file or a `sitecustomize` it ships
+    runs at every Python start afterwards.
+    """
+    findings = []
+    if key == "sdist":
+        if new_files.get("setup.py") is not None and new_files["setup.py"] != old_files.get(
+            "setup.py"
+        ):
+            findings.append("sdist: build script setup.py is new or changed")
+        before, after = build_system(old_files), build_system(new_files)
+        if after != before:
+            # With no `[build-system]`, pip builds with setuptools and runs `setup.py`.
+            table = "; ".join(
+                line.strip() for line in (after or "").splitlines() if line.strip()
+            )
+            findings.append(
+                f"sdist: build backend is new or changed: {table or 'none, so setuptools'}"
+            )
+        return findings
+    for path in sorted(new_files):
+        if STARTUP_FILE_RE.match(path) and new_files[path] != old_files.get(path):
+            findings.append(f"{key}: start-up file {path} is new or changed")
+    return findings
+
+
+def run_pypi_diff(
+    name: str,
+    old: str,
+    new: str,
+    get_json: FetchJson,
+    get_bytes: FetchBytes,
+    max_bytes: int,
+    max_lines: int,
+) -> int:
+    """Report what changed between each file of two PyPI releases of `name`."""
+    old_label, new_label = f"{name}=={old}", f"{name}=={new}"
+    old_artefacts = pypi_artefacts(name, old, get_json)
+    new_artefacts = pypi_artefacts(name, new, get_json)
+    findings = []
+    diff = []
+    changed = False
+
+    added = sorted(new_artefacts.keys() - old_artefacts.keys())
+    removed = sorted(old_artefacts.keys() - new_artefacts.keys())
+    print(f"{name} {old} → {new}: {len(old_artefacts)} → {len(new_artefacts)} files")
+    for line in listed(
+        f"Files only in {new}", [new_artefacts[k].filename for k in added]
+    ) + listed(f"Files only in {old}", [old_artefacts[k].filename for k in removed]):
+        print(line)
+    # A file with no counterpart is compared with nothing, so its start-up and build code
+    # still surfaces.
+    for key in sorted(new_artefacts.keys() | old_artefacts.keys()):
+        old_files, new_files = {}, {}
+        if key in old_artefacts:
+            old_files, matched = download(old_label, old_artefacts[key], get_bytes, max_bytes)
+            if not matched:
+                findings.append(f"{old_artefacts[key].filename} does not match PyPI's sha256")
+        if key in new_artefacts:
+            new_files, matched = download(new_label, new_artefacts[key], get_bytes, max_bytes)
+            if not matched:
+                findings.append(f"{new_artefacts[key].filename} does not match PyPI's sha256")
+        findings += install_time_code(key, old_files, new_files)
+        if key not in old_artefacts or key not in new_artefacts:
+            changed = True
+            continue
+        changes = compare_files(old, new, old_files, new_files)
+        changed = changed or changes.any()
+        print(f"{key}: {len(old_files)} → {len(new_files)} files")
+        for line in changes.report():
+            print(f"  {line}")
+        diff += changes.diff(f"{old}/{key}", f"{new}/{key}")
+    print_diff(diff, max_lines)
+
+    for finding in findings:
+        print(f"❌ {finding}")
+    if findings or changed:
         return EXIT_FINDINGS
     print("✅ every change is the version number")
     return EXIT_CLEAN
@@ -828,6 +1062,13 @@ def build_parser() -> Parser:
     diff.add_argument("--max-lines", type=non_negative, default=DEFAULT_MAX_LINES)
 
     add_provenance(commands, "pypi-provenance", "a PyPI", "NAME==VERSION")
+
+    pypi_diff = commands.add_parser("pypi-diff", help="diff two PyPI releases' files")
+    pypi_diff.add_argument("name", help="the PyPI project name")
+    pypi_diff.add_argument("old", help="the version being replaced")
+    pypi_diff.add_argument("new", help="the version replacing it")
+    pypi_diff.add_argument("--max-bytes", type=positive, default=DEFAULT_MAX_BYTES)
+    pypi_diff.add_argument("--max-lines", type=non_negative, default=DEFAULT_MAX_LINES)
     return parser
 
 
@@ -859,7 +1100,8 @@ def main(
             return run_pypi_provenance(
                 args.spec, args.repo, args.workflow, args.previous, get_json
             )
-        return run_diff(
+        diff = run_pypi_diff if args.command == "pypi-diff" else run_diff
+        return diff(
             args.name, args.old, args.new, get_json, get_bytes, args.max_bytes, args.max_lines
         )
     except UsageError as exc:
