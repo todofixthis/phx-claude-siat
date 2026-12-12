@@ -216,8 +216,10 @@ only way it is current:
   `develop` (or fixes `infra/github/` by PR first) and reruns the release. 1 is an error,
   so stop and report it. Where the state file is missing (a worktree, another clone, a
   cloud session) or terraform isn't installed, give the maintainer
-  `git checkout develop && git pull --ff-only` and those commands to run in their main
-  checkout, and continue only once they confirm the plan showed no changes;
+  `git fetch origin && git switch --detach origin/develop`, those commands, and
+  `git switch -` to return, all to run in their main checkout; detaching works even while
+  a worktree has `develop` checked out. Continue only once they confirm the plan showed
+  no changes;
 - the manifests and skill frontmatter validate —
   `uv run python -m scripts.ci.validate_manifests`, checking the exit code explicitly. This is
   the same script CI runs on every PR, so the rules — valid JSON, the ADR 001 no-`version`
