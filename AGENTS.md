@@ -44,6 +44,14 @@ plain `init` fails on the locked provider version, fix it on the bump PR: raise 
 `terraform -chdir=infra/github init -input=false -backend=false -upgrade && terraform -chdir=infra/github providers lock -platform=darwin_amd64 -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`,
 which needs no state, and commit the lock.
 
+## CI failures
+
+When a PR's run concludes `failure` or `cancelled` while `gate` passed, report it to the
+maintainer with `gate`'s printed `needs` results, even if a rerun later goes green: it
+reopens ADR 041. A rerun hides earlier attempts from `gh run view <id>`, so check each
+with `gh run view <id> --attempt <n>`. A job cancelled with no steps run never got a
+runner: run `gh run rerun --failed <id>` once, and report it if it repeats.
+
 ## Language and Style
 
 NZ English throughout — spelling, not just prose. Place comments on the line

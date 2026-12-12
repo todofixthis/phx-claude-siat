@@ -1,9 +1,9 @@
 ---
 status: Accepted
 date: 2026-12-12
-scope: [.github/workflows/pr.yml]
+scope: [.github/workflows/pr.yml, AGENTS.md]
 summary: gate passes only when every needs.*.result is success or skipped, and no job gate needs is a matrix, so the python job checks every skill in one job by looping over them; never a matrix, such as one leg per skill, unless gate also reads each job's own conclusion.
-revisit-when: A job gate needs has to run on more than one runner or configuration; GitHub documents needs.<job>.result as reporting a matrix leg cancelled before it got a runner; a run concludes failure or cancelled while gate passes; the python job's run time grows enough that parallel skills would matter.
+revisit-when: A job gate needs has to run on more than one runner or configuration; GitHub documents needs.<job>.result as reporting a matrix leg cancelled before it got a runner; a run concludes failure or cancelled while gate passes; the python job takes more than 5 minutes.
 ---
 
 # 041: Keep the jobs gate needs matrix-free, and pass gate only on success or skipped
@@ -15,13 +15,15 @@ job, and fails only when `needs.*.result` contains `failure` or `cancelled`. The
 job, which runs each tool-shipping skill's ruff, black and pytest, is a matrix with one
 leg per skill, introduced by [ADR 017][].
 
-On 2026-12-01, terraform-github-repository's CI had the same shape. A matrix leg there sat
-in the queue for about 15 minutes and was cancelled without getting a runner, twice, and
-`gate` passed both times. The run itself concluded `failure`, but nothing required that.
+On 2026-12-01, terraform-github-repository's CI had the same `gate` over a matrix. Its
+`macos-latest` leg sat in the queue for about 15 minutes and was cancelled without getting
+a runner, twice, and `gate` passed both times. The run itself concluded `failure`, but nothing required that.
 A probe there showed `needs` does report a leg cancelled after it started, as `cancelled`.
 So the gap is a leg cancelled before it got a runner, which no probe can trigger on demand,
-and which GitHub doesn't document. That repository's [ADR 010][module ADR 010] records the
-evidence.
+and which GitHub doesn't document. Nor can that case show whether the matrix or the
+missing runner made `needs` miss it. That repository's [ADR 010][module ADR 010] records the
+evidence, and closed the gap both ways: it dropped the matrix and the macOS runner pool.
+Every leg here runs on `ubuntu-latest`, not the macOS pool that queued out there.
 
 On #124, each `python` leg took 10 to 14 seconds in all, and each repeated the checkout, uv
 setup and workspace sync.
@@ -52,8 +54,8 @@ skill in its log rather than as a red leg.
 
 **Pros:** Catches a cancelled leg whatever `needs` reports, and covers any matrix added
 later.
-**Cons:** About 25 more lines: `actions: read`, a retry while the job list catches up, and
-`gate` skipping itself by name.
+**Cons:** `gate` gains an Actions API call, `actions: read`, a retry while the job list
+catches up, and a rule skipping itself by name.
 **Risks:** An API error or a slow job list fails `gate` on a good run.
 
 ### Option 4: Keep the matrix, with the stricter `needs` check alone
@@ -65,11 +67,13 @@ or `skipped`, both of which still pass.
 
 ## Decision
 
-Option 2. Option 4 doesn't close the gap. Option 3 closes it, but adds a moving part that
-`gate` must keep working, for parallelism worth seconds. A job with no matrix has one
-result, which `needs` should pass on directly. That is inferred, not measured on a job
-cancelled before it got a runner, so `gate` prints every result: a recurrence then shows
-what `needs` reported.
+Option 2, as a cheap bet. Option 4 doesn't close the gap. Option 3 closes it whatever
+`needs` reports, but adds a moving part that `gate` must keep working, for parallelism
+worth seconds. A job with no matrix has one result, which `needs` should pass on directly.
+That is inferred, not measured: if `needs` reports a plain job cancelled before it got a
+runner as `skipped`, the loop closes nothing. So `gate` prints every result, and AGENTS.md
+tells an agent to report a red run with a green `gate`. A recurrence then shows what
+`needs` reported, and reopens this for Option 3.
 
 ## Consequences
 
@@ -80,7 +84,8 @@ what `needs` reported.
   `SKILLS`, since it looks for the skill's directory anywhere in the workflow and the path
   filter already names it. The matrix had the same gap.
 - A run that concludes `failure` or `cancelled` while `gate` passes reopens this decision.
-  `gate`'s printed results show what `needs` reported.
+  AGENTS.md's CI failures section tells an agent to report one, with `gate`'s printed
+  results.
 - Every check of every skill reports on a failure. Before, `fail-fast: false` gave each leg
   its own result, but a leg stopped at its first failing step.
 
