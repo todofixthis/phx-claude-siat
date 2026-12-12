@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-12
 scope: [.github/workflows/pr.yml, AGENTS.md]
-summary: gate passes only when every needs.*.result is success or skipped, and no job gate needs is a matrix, so the python job checks every skill in one job by looping over them; never a matrix, such as one leg per skill, unless gate also reads each job's own conclusion.
+summary: gate passes only when every needs.*.result is success or skipped, and no job gate needs is a matrix, so the python job checks every skill in one job by looping over them; never a matrix, such as one leg per skill, unless gate also reads each job's own conclusion; AGENTS.md has an agent report a red run with a green gate, the sign this didn't close the gap.
 revisit-when: A job gate needs has to run on more than one runner or configuration; GitHub documents needs.<job>.result as reporting a matrix leg cancelled before it got a runner; a run concludes failure or cancelled while gate passes; the python job takes more than 5 minutes.
 ---
 
@@ -71,7 +71,7 @@ Option 2, as a cheap bet. Option 4 doesn't close the gap. Option 3 closes it wha
 `needs` reports, but adds a moving part that `gate` must keep working, for parallelism
 worth seconds. A job with no matrix has one result, which `needs` should pass on directly.
 That is inferred, not measured: if `needs` reports a plain job cancelled before it got a
-runner as `skipped`, the loop closes nothing. So `gate` prints every result, and AGENTS.md
+runner as `success` or `skipped`, the loop closes nothing. So `gate` prints every result, and AGENTS.md
 tells an agent to report a red run with a green `gate`. A recurrence then shows what
 `needs` reported, and reopens this for Option 3.
 
