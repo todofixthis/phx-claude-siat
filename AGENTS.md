@@ -11,6 +11,50 @@ manifests); its skills are invoked as `phx:<skill-name>`.
 - `develop` — main development branch
 - Feature branches off `develop` for all new work
 
+## GitHub settings
+
+`infra/github/` manages this repo's GitHub settings through the todofixthis Terraform
+module (ADR 040). Never change them any other way — the UI, `gh repo edit`, `gh api` —
+since the next apply reverts it. A setting the module has no input for is a change to the
+module in todofixthis/terraform-github-repository, never a raw resource beside the
+`module` block here: stop and ask. `develop_bypass_app_ids` holds the release App's ID:
+replacing the App means changing it (`docs/release-automation.md`), and removing it breaks
+every release's back-merge.
+
+State lives only on the maintainer's machine (`infra/github/terraform.tfstate`,
+gitignored), and CI neither plans nor validates this root. Never run `terraform apply` or
+`terraform import`: the maintainer applies after an infra PR merges, from an up-to-date
+`develop`. After changing a file there, run `terraform fmt -check -recursive infra` and
+`terraform -chdir=infra/github init -input=false -backend=false && terraform -chdir=infra/github validate`,
+and fix any failure your change caused. If terraform isn't installed, say so and hand the
+PR to the maintainer as below.
+
+Every PR changing `infra/github/`, Renovate's module, provider and lock-file maintenance
+PRs included, needs a plan of the PR's own head before it merges. Only the maintainer's
+main checkout has the state file; a worktree or another clone never does, so never copy
+it. If you're in that checkout and the maintainer has asked you to plan, run
+`gh pr checkout <n>`, then `terraform -chdir=infra/github init -input=false && terraform -chdir=infra/github plan -input=false`,
+and report what it changes. Otherwise tell the maintainer the PR needs a local plan, run
+with those three commands. Either way, leave the merge to the maintainer.
+
+A module bump is Renovate's PR here; no template update ever carries one. Check its plan
+against the module release's notes. If the notes say the provider constraint moved, or a
+plain `init` fails on the locked provider version, fix it on the bump PR: raise the
+`version` in `infra/github/main.tf` to match where it moved to a new major, then run
+`terraform -chdir=infra/github init -input=false -backend=false -upgrade && terraform -chdir=infra/github providers lock -platform=darwin_amd64 -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`,
+which needs no state, and commit the lock.
+
+## CI failures
+
+First check the run wasn't cancelled by a newer push (`pr.yml` cancels a PR's older run):
+if `gh run list --branch <branch> --event pull_request --limit 1 --json databaseId` gives a
+newer run, watch that one instead, and never rerun the superseded one. Then, when a PR's
+run concludes `failure` or `cancelled` while `gate` passed, report it to the
+maintainer with `gate`'s printed `needs` results, even if a rerun later goes green: it
+reopens ADR 041. A rerun hides earlier attempts from `gh run view <id>`, so check each
+with `gh run view <id> --attempt <n>`. A job cancelled with no steps run never got a
+runner: run `gh run rerun --failed <id>` once, and report it if it repeats.
+
 ## Language and Style
 
 NZ English throughout — spelling, not just prose. Place comments on the line

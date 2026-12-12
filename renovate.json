@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "enabledManagers": ["github-actions", "pep621"],
+  "enabledManagers": ["github-actions", "pep621", "terraform"],
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "security:minimumReleaseAgePypi"],
   "lockFileMaintenance": {
     "enabled": true
@@ -16,6 +16,12 @@
       "description": "Don't delay lockfile maintenance or updates with no single release, such as pins and rollbacks, as Renovate's own npm and PyPI presets don't (ADR 029 in todofixthis/cookiecutter-py).",
       "matchUpdateTypes": ["bump", "lockFileMaintenance", "lockfileUpdate", "pin", "replacement", "rollback"],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Never bump the GitHub provider's major in infra/github/: the todofixthis Terraform module owns that constraint, so a new major arrives with a module release, raised alongside the module pin (ADR 040; ADR 001 in todofixthis/terraform-github-repository).",
+      "enabled": false,
+      "matchPackageNames": ["integrations/github"],
+      "matchUpdateTypes": ["major"]
     }
   ],
   "rebaseWhen": "behind-base-branch"

@@ -47,9 +47,9 @@ jobs:
           for path in $changed; do
               # Every prefix is spelled out rather than collapsed to skills/*: only
               # the skills shipping a pyproject.toml have a job to run, and a wider
-              # glob would run the matrix for every skill edit. The root workspace
+              # glob would run the `python` job for every skill edit. The root workspace
               # files and scripts/pyproject.toml gate the same job (ADR 031): a
-              # change to either affects what every leg resolves and installs. So do
+              # change to either affects what every skill resolves and installs. So do
               # hooks/*: writing-adrs' tests are the only ones running hooks.json's
               # commands, and a hooks-only change would otherwise skip them.
               case "$path" in
@@ -133,28 +133,27 @@ jobs:
       - name: Check the release notes resolve
         run: uv run python -m scripts.ci.release_notes
 
-  # Mirrors the tooling each skill's pyproject.toml already declares. The matrix values
-  # are full paths on purpose: validate_manifests.py looks for each skill directory as a
-  # plain substring of this file, so composing them from a bare name would leave
-  # `skills/nz-english` absent and fail the manifest check with a message about missing
-  # gating. A change to any one skill runs every leg, which is cheap and keeps the filter
-  # simple. One uv workspace (ADR 031) now resolves every skill against a shared root
-  # uv.lock, so sync runs once at the repo root and each leg scopes its own checks with
-  # `--directory` rather than a per-leg `uv sync`, which would prune the venv down to
-  # that leg's own dependency closure and undo the shared install.
+  # Mirrors the tooling each skill's pyproject.toml already declares. One job looping
+  # over the skills, never a matrix: gate reads needs, which passed a matrix whose leg
+  # never got a runner (ADR 041). Add a skill that gains tooling to SKILLS by hand, and
+  # to the `changes` job's python arm: validate_manifests.py only looks for each skill
+  # directory anywhere in this file, and that arm already names it, so the manifest
+  # check passes with the skill missing here. A change to any one skill checks every skill,
+  # which is cheap and keeps the filter simple. One uv workspace (ADR 031) resolves every
+  # skill against a shared root uv.lock, so sync runs once at the repo root and each
+  # check scopes itself with `--directory` rather than a per-skill `uv sync`, which would
+  # prune the venv down to that skill's own dependency closure and undo the shared
+  # install.
   python:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      # Report every leg, rather than hiding the later failures behind the first.
-      fail-fast: false
-      matrix:
-        skill:
-          - skills/creative-commits
-          - skills/dependency-supply-chain-check
-          - skills/nz-english
-          - skills/writing-adrs
+    env:
+      SKILLS: >-
+        skills/creative-commits
+        skills/dependency-supply-chain-check
+        skills/nz-english
+        skills/writing-adrs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -173,18 +172,42 @@ jobs:
         run: uv lock --check
 
       - name: Install dependencies
+        id: sync
         run: uv sync --locked
 
+      # Each check runs every skill and then fails if any did, and the later checks
+      # run even after an earlier check fails, so one run reports every failure rather
+      # than hiding the rest behind the first. None runs once setup has failed
       - name: Lint
-        run: uv run --directory ${{ matrix.skill }} ruff check .
+        run: |
+          status=0
+          for skill in $SKILLS; do
+            echo "▶️ ruff: $skill"
+            uv run --directory "$skill" ruff check . || { echo "❌ ruff: $skill"; status=1; }
+          done
+          exit "$status"
 
       - name: Check formatting
-        run: uv run --directory ${{ matrix.skill }} black --check .
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: |
+          status=0
+          for skill in $SKILLS; do
+            echo "▶️ black: $skill"
+            uv run --directory "$skill" black --check . || { echo "❌ black: $skill"; status=1; }
+          done
+          exit "$status"
 
       - name: Test
-        run: uv run --directory ${{ matrix.skill }} pytest
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: |
+          status=0
+          for skill in $SKILLS; do
+            echo "▶️ pytest: $skill"
+            uv run --directory "$skill" pytest || { echo "❌ pytest: $skill"; status=1; }
+          done
+          exit "$status"
 
-  # scripts/ declares no tooling, so the `python` matrix's mirror (ADR 005) never
+  # scripts/ declares no tooling, so the `python` job's mirror (ADR 005) never
   # reaches it. Lint and format only: nothing type-checks scripts/, and its tests run
   # in the `manifests` job.
   scripts:
@@ -217,6 +240,20 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Fail if any check failed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+      # Passes only on results known to be good, so a result GitHub adds later fails
+      # rather than slipping through. Keep every job here matrix-free (ADR 041). The
+      # results are printed even on a pass, so a red run with a green gate shows what
+      # needs reported
+      - name: Fail unless every needed job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "▶️ needed job results:"
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "❌ needed jobs that didn't pass:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "✅ every needed job passed or was skipped"
