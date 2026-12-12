@@ -18,7 +18,7 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "Never bump the GitHub provider's major in infra/github/: the todofixthis Terraform module owns that constraint, so a new major arrives with a module release, raised alongside the module pin (ADR 040; ADR 001 in todofixthis/terraform-github-repository).",
+      "description": "Never bump the GitHub provider's major in infra/github/: the todofixthis Terraform module owns that constraint, so a new major arrives with a module release, raised alongside the module pin (ADR 040; ADR 008 in todofixthis/terraform-github-repository).",
       "enabled": false,
       "matchPackageNames": ["integrations/github"],
       "matchUpdateTypes": ["major"]
