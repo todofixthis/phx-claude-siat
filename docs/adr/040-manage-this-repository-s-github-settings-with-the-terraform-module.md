@@ -1,7 +1,7 @@
 ---
 status: Accepted
 date: 2026-12-12
-scope: [.github/workflows/release.yml, .gitignore, AGENTS.md, docs/release-automation.md, infra/, renovate.json]
+scope: [.agents/skills/releasing/SKILL.md, .github/workflows/release.yml, .gitignore, AGENTS.md, docs/release-automation.md, infra/, renovate.json]
 summary: Provision this repository's GitHub settings, its rulesets and the release App's develop bypass included, through the todofixthis Terraform module from infra/github/, planned and applied by hand from the maintainer's machine with local state, and never changed outside Terraform (the UI, gh or the API); CI neither plans nor validates infra/, rather than running a credentialed plan or a validate job.
 revisit-when: A second person or machine needs to plan or apply; a change to infra/github/, a Renovate module or provider update included, merges without a plan; the module can no longer express a setting this repository's release automation needs.
 ---
@@ -94,14 +94,15 @@ skipped, Option 3 is the first remedy.
   Dependabot security updates stay off. With alerts on, Renovate raises security PRs from
   them, and its default `vulnerabilityAlerts` settings open those PRs at once, without the
   three-day wait `renovate.json` sets for other updates.
-- A plan shows drift only when someone runs one, which happens only for an infra PR. The
-  develop bypass can still disappear between infra PRs, and the symptom is still a
-  back-merge refused mid-release. The releasing skill's validation gate runs a plan
-  before each release, which catches it first.
+- A plan shows drift only when someone runs one: for each infra PR, and in the releasing
+  skill's validation gate, which runs one before each release or has the maintainer
+  confirm one. A develop bypass removed outside Terraform then stops the release before it
+  merges, instead of showing as a back-merge refused after. The same check also stops a
+  release while a merged infra PR is still unapplied.
 - The ruleset steps of `release-automation.md`, now step 3, point at `infra/github/`
-  instead of telling the maintainer to build the rulesets by hand. The release App's installation stays
-  manual, because the module can't install an App. Its secrets stay manual too, because
-  the module won't hold a secret ([module ADR 002][]).
+  instead of telling the maintainer to build the rulesets by hand. The release App's
+  installation stays manual, because the module can't install an App. Its secrets stay
+  manual too, because the module won't hold a secret ([module ADR 002][]).
 - Renovate's Terraform manager now covers `infra/github/`, so module and provider updates
   arrive as PRs. Every one needs a plan before it merges. That includes the weekly
   lock-file maintenance PR whenever it touches `.terraform.lock.hcl`, since it can change
