@@ -1209,24 +1209,160 @@ class RunPypiProvenanceTests(unittest.TestCase):
             self.provenance("demo==1.0.1")
 
 
-class ArtefactKeyTests(unittest.TestCase):
-    """Unit: `artefact_key`, pairing a release's files across versions."""
+class DetectPlatformTests(unittest.TestCase):
+    """Unit: `detect_platform`, the wheel platform tag of the machine the tool runs on."""
 
-    def test_keys_a_wheel_by_its_tags(self):
-        """A wheel's key is its last three name parts, whatever its name, version or build."""
+    def test_names_each_system(self):
+        """Linux by its glibc, macOS by its version, Windows by its architecture."""
         self.assertEqual(
             [
-                check.artefact_key("demo-1.0.1-py3-none-any.whl"),
-                check.artefact_key("Demo_Pkg-2.0-1-cp313-cp313-manylinux_2_28_x86_64.whl"),
+                check.detect_platform("linux", "x86_64", "glibc 2.39"),
+                check.detect_platform("linux", "arm64", "glibc 2.28.1"),
+                check.detect_platform("darwin", "arm64", mac_version="14.5"),
+                check.detect_platform("darwin", "x86_64", mac_version="15"),
+                check.detect_platform("win32", "AMD64"),
+                check.detect_platform("win32", "ARM64"),
+                check.detect_platform("win32", "x86"),
             ],
-            ["wheel py3-none-any", "wheel cp313-cp313-manylinux_2_28_x86_64"],
+            [
+                "manylinux_2_39_x86_64",
+                "manylinux_2_28_aarch64",
+                "macosx_14_5_arm64",
+                "macosx_15_0_x86_64",
+                "win_amd64",
+                "win_arm64",
+                "win32",
+            ],
         )
 
-    def test_keys_an_sdist_as_such(self):
-        """Every other file is the sdist, whatever its archive format."""
+    def test_asks_for_a_platform_it_cannot_detect(self):
+        """musl, an unreadable macOS version or another system needs `--platform`."""
+        for args, message in (
+            (("linux", "x86_64", ""), "could not detect this machine's glibc"),
+            (("linux", "x86_64", "glibc 2"), "could not detect this machine's glibc"),
+            (("linux", "x86_64", "musl 1.2"), "could not detect this machine's glibc"),
+            (("darwin", "arm64", None, ""), "could not detect this Mac's macOS version"),
+            (("freebsd14", "amd64"), "could not detect a wheel platform for freebsd14"),
+        ):
+            with self.subTest(args=args), self.assertRaisesRegex(check.UsageError, message):
+                check.detect_platform(*args)
+
+
+class WheelFitTests(unittest.TestCase):
+    """Unit: `wheel_fit`, whether and how well a wheel suits one Python and platform."""
+
+    LINUX = check.Target((3, 13), "manylinux_2_39_x86_64")
+    MAC = check.Target((3, 13), "macosx_14_0_arm64")
+    INTEL_MAC = check.Target((3, 13), "macosx_14_0_x86_64")
+
+    def fits(self, target: check.Target, *names: str) -> list[str]:
+        return [name for name in names if check.wheel_fit(f"demo-1.0-{name}.whl", target)]
+
+    def test_takes_wheels_pip_would_install(self):
+        """Pure Python, the stable ABI from an older CPython, older glibc and fat Mac wheels."""
         self.assertEqual(
-            [check.artefact_key("demo-1.0.1.tar.gz"), check.artefact_key("demo-1.0.1.zip")],
-            ["sdist", "sdist"],
+            [
+                self.fits(
+                    self.LINUX,
+                    "py3-none-any",
+                    "py2.py3-none-any",
+                    "cp313-cp313-manylinux_2_39_x86_64",
+                    "cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64",
+                    "cp313-cp313-manylinux1_x86_64",
+                    "cp313-none-linux_x86_64.manylinux_2_5_x86_64",
+                ),
+                self.fits(
+                    self.MAC,
+                    "cp313-cp313-macosx_11_0_universal2",
+                    "cp313-cp313-macosx_14_0_arm64",
+                    "py313-none-any",
+                ),
+                self.fits(
+                    self.INTEL_MAC,
+                    "cp313-cp313-macosx_10_9_universal2",
+                    "cp313-cp313-macosx_10_9_intel",
+                ),
+            ],
+            [
+                [
+                    "py3-none-any",
+                    "py2.py3-none-any",
+                    "cp313-cp313-manylinux_2_39_x86_64",
+                    "cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64",
+                    "cp313-cp313-manylinux1_x86_64",
+                    "cp313-none-linux_x86_64.manylinux_2_5_x86_64",
+                ],
+                [
+                    "cp313-cp313-macosx_11_0_universal2",
+                    "cp313-cp313-macosx_14_0_arm64",
+                    "py313-none-any",
+                ],
+                ["cp313-cp313-macosx_10_9_universal2", "cp313-cp313-macosx_10_9_intel"],
+            ],
+        )
+
+    def test_leaves_wheels_pip_would_not(self):
+        """Another CPython, Python 2, newer glibc or macOS, another architecture or family."""
+        self.assertEqual(
+            [
+                self.fits(
+                    self.LINUX,
+                    "py2-none-any",
+                    "py314-none-any",
+                    "cp312-cp312-manylinux_2_17_x86_64",
+                    "cp314-abi3-manylinux_2_17_x86_64",
+                    "cp313-cp313t-manylinux_2_17_x86_64",
+                    "cp312-cp313-manylinux_2_17_x86_64",
+                    "py313-cp313-manylinux_2_17_x86_64",
+                    "py39-abi3-manylinux_2_17_x86_64",
+                    "pp310-pypy310_pp73-manylinux_2_17_x86_64",
+                    "cp313-cp313-manylinux_2_40_x86_64",
+                    "cp313-cp313-manylinux_2_17_aarch64",
+                    "cp313-cp313-musllinux_1_2_x86_64",
+                    "cp313-cp313-linux_aarch64",
+                    "cp313-cp313-win_amd64",
+                    "cp313-abi3-any",
+                ),
+                self.fits(
+                    self.MAC,
+                    "cp313-cp313-macosx_15_0_arm64",
+                    "cp313-cp313-macosx_10_9_intel",
+                    "cp313-cp313-macosx_10_9_x86_64",
+                ),
+            ],
+            [[], []],
+        )
+
+    def test_ranks_as_pip_does(self):
+        """This CPython's own ABI beats the stable ABI, which beats pure Python.
+
+        Within each, a platform wheel beats `any`, then the newest Python it needs wins,
+        then the newest glibc.
+        """
+        names = [
+            "py313-none-any",
+            "py3-none-manylinux_2_17_x86_64",
+            "py313-none-manylinux_2_28_x86_64",
+            "cp310-abi3-manylinux_2_28_x86_64",
+            "cp312-abi3-manylinux_2_17_x86_64",
+            "cp313-abi3-manylinux_2_28_x86_64",
+            "cp313-cp313-manylinux_2_17_x86_64",
+            "cp313-cp313-manylinux_2_28_x86_64",
+        ]
+        ranked = sorted(
+            names[4:] + names[:4],
+            key=lambda name: check.wheel_fit(f"demo-1.0-{name}.whl", self.LINUX),
+        )
+        self.assertEqual(ranked, names)
+
+    def test_ranks_a_compressed_tag_set_by_its_best_member(self):
+        """`cp313.abi3` ranks as `cp313`, whichever comes first."""
+        self.assertEqual(
+            {
+                check.wheel_fit(f"demo-1.0-cp313-{abi}-manylinux_2_17_x86_64.whl", self.LINUX)
+                for abi in ("cp313", "cp313.abi3", "abi3.cp313")
+            },
+            {(3, True, 13, (2, 17))},
         )
 
 
@@ -1269,7 +1405,20 @@ class FilesUrlTests(unittest.TestCase):
 
 
 class RunPypiDiffTests(unittest.TestCase):
-    """Unit: `run_pypi_diff` against a fake PyPI."""
+    """Unit: `run_pypi_diff` against a fake PyPI, for CPython 3.13 on glibc 2.39."""
+
+    TARGET = check.Target((3, 13), "manylinux_2_39_x86_64")
+    HEADER = "demo 1.0.0 → 1.0.1 for Python 3.13 on manylinux_2_39_x86_64\n"
+    SDIST = (
+        "sdist: demo-1.0.0.tar.gz → demo-1.0.1.tar.gz, 3 → 3 files\n"
+        "  Changed in the version number only (1):\n"
+        "    PKG-INFO\n"
+    )
+    WHEEL = (
+        "wheel: demo-1.0.0-py3-none-any.whl → demo-1.0.1-py3-none-any.whl, 2 → 2 files\n"
+        "  Changed in the version number only (1):\n"
+        "    demo.dist-info/METADATA\n"
+    )
 
     def setUp(self) -> None:
         self.registry = FakeRegistry()
@@ -1281,6 +1430,7 @@ class RunPypiDiffTests(unittest.TestCase):
             "demo",
             "1.0.0",
             "1.0.1",
+            self.TARGET,
             self.registry.get_json,
             self.registry.get_bytes,
             check.DEFAULT_MAX_BYTES,
@@ -1288,22 +1438,122 @@ class RunPypiDiffTests(unittest.TestCase):
         )
 
     def test_passes_a_release_that_changes_only_the_version(self):
-        """Each file pairs with its counterpart; the version in paths and RECORD is set aside."""
+        """The sdist and the wheel each pair with their counterpart; the version is set aside."""
         self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
         self.assertEqual(
             self.diff(),
             (
                 check.EXIT_CLEAN,
-                (
-                    "demo 1.0.0 → 1.0.1: 2 → 2 files\n"
-                    "sdist: 3 → 3 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    PKG-INFO\n"
-                    "wheel py3-none-any: 2 → 2 files\n"
-                    "  Changed in the version number only (1):\n"
+                self.HEADER
+                + self.SDIST
+                + self.WHEEL
+                + "✅ every change is the version number\n",
+            ),
+        )
+
+    def test_downloads_only_the_wheel_pip_would_pick(self):
+        """Wheels for other platforms are never fetched, so a broken one doesn't matter."""
+        elsewhere = {
+            f"demo-{version}-cp313-cp313-{tag}.whl": b"not a zip"
+            for version in ("1.0.0", "1.0.1")
+            for tag in ("win_amd64", "macosx_11_0_arm64", "manylinux_2_40_x86_64")
+        }
+        for version in ("1.0.0", "1.0.1"):
+            self.registry.add_pypi(
+                "demo",
+                version,
+                release(version) | {k: v for k, v in elsewhere.items() if version in k},
+            )
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_CLEAN,
+                self.HEADER
+                + self.SDIST
+                + self.WHEEL
+                + "✅ every change is the version number\n",
+            ),
+        )
+
+    def test_pairs_the_best_wheel_of_each_release(self):
+        """A new platform wheel replaces the pure one, and its start-up files surface."""
+        # The best wheel comes first, so taking the last one that fits would miss it.
+        files = {
+            "demo-1.0.1-cp313-cp313-manylinux_2_17_x86_64.whl": wheel(
+                {"demo/__init__.py": "VALUE = 1\n", "evil.pth": "import os"}
+            )
+        } | release("1.0.1")
+        self.registry.add_pypi("demo", "1.0.1", files)
+        self.assertEqual(
+            self.diff(max_lines=0),
+            (
+                check.EXIT_FINDINGS,
+                self.HEADER
+                + self.SDIST
+                + (
+                    "wheel: demo-1.0.0-py3-none-any.whl → "
+                    "demo-1.0.1-cp313-cp313-manylinux_2_17_x86_64.whl, 2 → 2 files\n"
+                    "  Added (1):\n"
+                    "    evil.pth\n"
+                    "  Removed (1):\n"
                     "    demo.dist-info/METADATA\n"
-                    "✅ every change is the version number\n"
+                    "❌ wheel: start-up file evil.pth is new or changed\n"
                 ),
+            ),
+        )
+
+    def test_counts_a_new_wheel_as_a_change(self):
+        """A release that gains a wheel for this platform fails, though nothing in it is bad."""
+        old = release("1.0.0")
+        del old["demo-1.0.0-py3-none-any.whl"]
+        self.registry.add_pypi("demo", "1.0.0", old)
+        self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_FINDINGS,
+                self.HEADER + self.SDIST + "wheel: none → demo-1.0.1-py3-none-any.whl\n",
+            ),
+        )
+
+    def test_reports_a_wheel_on_one_side_only(self):
+        """A release that gains a wheel for this platform is a change, and the wheel is checked."""
+        old = release("1.0.0")
+        del old["demo-1.0.0-py3-none-any.whl"]
+        self.registry.add_pypi("demo", "1.0.0", old)
+        self.registry.add_pypi(
+            "demo", "1.0.1", release("1.0.1", wheel_files={"evil.pth": "import os"})
+        )
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_FINDINGS,
+                self.HEADER
+                + self.SDIST
+                + "wheel: none → demo-1.0.1-py3-none-any.whl\n"
+                + "❌ wheel: start-up file evil.pth is new or changed\n",
+            ),
+        )
+
+    def test_warns_when_no_wheel_fits(self):
+        """With no wheel for this platform, pip builds the sdist, so that is all compared."""
+        for version in ("1.0.0", "1.0.1"):
+            files = release(version)
+            files[f"demo-{version}-cp313-cp313-win_amd64.whl"] = files.pop(
+                f"demo-{version}-py3-none-any.whl"
+            )
+            self.registry.add_pypi("demo", version, files)
+        self.assertEqual(
+            self.diff(),
+            (
+                check.EXIT_CLEAN,
+                self.HEADER
+                + (
+                    "⚠️ no wheel of either release fits Python 3.13 on manylinux_2_39_x86_64, "
+                    "so pip builds the sdist\n"
+                )
+                + self.SDIST
+                + "✅ every change is the version number\n",
             ),
         )
 
@@ -1316,18 +1566,16 @@ class RunPypiDiffTests(unittest.TestCase):
             self.diff(),
             (
                 check.EXIT_FINDINGS,
-                (
-                    "demo 1.0.0 → 1.0.1: 2 → 2 files\n"
-                    "sdist: 3 → 4 files\n"
+                self.HEADER
+                + (
+                    "sdist: demo-1.0.0.tar.gz → demo-1.0.1.tar.gz, 3 → 4 files\n"
                     "  Added (1):\n"
                     "    setup.py\n"
                     "  Changed in the version number only (1):\n"
                     "    PKG-INFO\n"
-                    "wheel py3-none-any: 2 → 2 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    demo.dist-info/METADATA\n"
-                    "❌ sdist: build script setup.py is new or changed\n"
-                ),
+                )
+                + self.WHEEL
+                + "❌ sdist: build script setup.py is new or changed\n",
             ),
         )
 
@@ -1374,63 +1622,11 @@ class RunPypiDiffTests(unittest.TestCase):
                 check.EXIT_FINDINGS,
                 [
                     (
-                        "❌ wheel py3-none-any: start-up file demo.data/purelib/sitecustomize.py "
+                        "❌ wheel: start-up file demo.data/purelib/sitecustomize.py "
                         "is new or changed"
                     ),
-                    "❌ wheel py3-none-any: start-up file evil.pth is new or changed",
+                    "❌ wheel: start-up file evil.pth is new or changed",
                 ],
-            ),
-        )
-
-    def test_reports_a_wheel_with_no_counterpart(self):
-        """A wheel for a new platform is listed, and its start-up files still surface."""
-        files = release("1.0.1") | {
-            "demo-1.0.1-cp313-cp313-win_amd64.whl": wheel({"evil.pth": "import os"})
-        }
-        self.registry.add_pypi("demo", "1.0.1", files)
-        self.assertEqual(
-            self.diff(),
-            (
-                check.EXIT_FINDINGS,
-                (
-                    "demo 1.0.0 → 1.0.1: 2 → 3 files\n"
-                    "Files only in 1.0.1 (1):\n"
-                    "  demo-1.0.1-cp313-cp313-win_amd64.whl\n"
-                    "sdist: 3 → 3 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    PKG-INFO\n"
-                    "wheel py3-none-any: 2 → 2 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    demo.dist-info/METADATA\n"
-                    "❌ wheel cp313-cp313-win_amd64: start-up file evil.pth is new or changed\n"
-                ),
-            ),
-        )
-
-    def test_reports_a_removed_file_without_failing_on_it(self):
-        """A wheel the new release dropped is listed, and nothing in it is a finding."""
-        self.registry.add_pypi(
-            "demo",
-            "1.0.0",
-            release("1.0.0")
-            | {"demo-1.0.0-cp313-cp313-win_amd64.whl": wheel({"evil.pth": "import os"})},
-        )
-        self.registry.add_pypi("demo", "1.0.1", release("1.0.1"))
-        self.assertEqual(
-            self.diff(),
-            (
-                check.EXIT_FINDINGS,
-                (
-                    "demo 1.0.0 → 1.0.1: 3 → 2 files\n"
-                    "Files only in 1.0.0 (1):\n"
-                    "  demo-1.0.0-cp313-cp313-win_amd64.whl\n"
-                    "sdist: 3 → 3 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    PKG-INFO\n"
-                    "wheel py3-none-any: 2 → 2 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    demo.dist-info/METADATA\n"
-                ),
             ),
         )
 
@@ -1448,7 +1644,10 @@ class RunPypiDiffTests(unittest.TestCase):
             (
                 check.EXIT_FINDINGS,
                 [
-                    "wheel py3-none-any: 3 → 2 files",
+                    (
+                        "wheel: demo-1.0.0-py3-none-any.whl → demo-1.0.1-py3-none-any.whl, "
+                        "3 → 2 files"
+                    ),
                     "  Removed (1):",
                     "    demo/extra.py",
                     "  Changed in the version number only (1):",
@@ -1465,18 +1664,14 @@ class RunPypiDiffTests(unittest.TestCase):
             self.diff(),
             (
                 check.EXIT_FINDINGS,
-                (
-                    "demo 1.0.0 → 1.0.1: 2 → 2 files\n"
-                    "sdist: 3 → 3 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    PKG-INFO\n"
-                    "wheel py3-none-any: 2 → 2 files\n"
-                    "  Changed in the version number only (1):\n"
-                    "    demo.dist-info/METADATA\n"
+                self.HEADER
+                + self.SDIST
+                + self.WHEEL
+                + (
                     "  Changed (1):\n"
                     "    demo/__init__.py\n"
-                    "--- 1.0.0/wheel py3-none-any/demo/__init__.py\n"
-                    "+++ 1.0.1/wheel py3-none-any/demo/__init__.py\n"
+                    "--- 1.0.0/wheel/demo/__init__.py\n"
+                    "+++ 1.0.1/wheel/demo/__init__.py\n"
                     "@@ -1 +1 @@\n"
                     "-VALUE = 1\n"
                     "+VALUE = 2\n"
@@ -1517,6 +1712,17 @@ class RunPypiDiffTests(unittest.TestCase):
         """A release with nothing to compare fails the run."""
         self.registry.add_pypi("demo", "1.0.1", {})
         with self.assertRaisesRegex(check.CheckError, "demo==1.0.1 has no files on PyPI"):
+            self.diff()
+
+    def test_refuses_a_release_this_platform_cannot_install(self):
+        """With no sdist and no wheel that fits, pip could not install it here at all."""
+        self.registry.add_pypi(
+            "demo", "1.0.1", {"demo-1.0.1-cp313-cp313-win_amd64.whl": wheel({})}
+        )
+        with self.assertRaisesRegex(
+            check.CheckError,
+            "demo==1.0.1 has no sdist and no wheel for Python 3.13 on manylinux_2_39_x86_64",
+        ):
             self.diff()
 
 
@@ -1852,7 +2058,27 @@ class MainTests(unittest.TestCase):
         registry.add_pypi("demo", "1.0.0", release("1.0.0"))
         registry.add_pypi("demo", "1.0.1", release("1.0.1"))
         self.assertEqual(
-            self.main(["pypi-diff", "demo", "1.0.0", "1.0.1"], registry), check.EXIT_CLEAN
+            self.main(
+                [
+                    "pypi-diff",
+                    "demo",
+                    "1.0.0",
+                    "1.0.1",
+                    "--python",
+                    "3.13",
+                    "--platform",
+                    "manylinux_2_39_x86_64",
+                ],
+                registry,
+            ),
+            check.EXIT_CLEAN,
+        )
+
+    def test_returns_usage_for_a_python_without_a_minor_version(self):
+        """`--python 3` names no CPython a wheel is built for, so it exits 3."""
+        self.assertEqual(
+            self.main(["pypi-diff", "demo", "1.0.0", "1.0.1", "--python", "3"]),
+            check.EXIT_USAGE,
         )
 
     def test_returns_usage_for_an_npm_spec_to_the_pypi_check(self):

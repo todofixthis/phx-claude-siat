@@ -35,6 +35,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -86,6 +87,17 @@ PYPI_SEPARATORS_RE = re.compile(r"[-_.]+")
 STARTUP_FILE_RE = re.compile(
     r"^(?:[^/]+\.data/(?:purelib|platlib)/)?(?:[^/]+\.pth|sitecustomize\.py|usercustomize\.py)$"
 )
+# A wheel platform tag's family, version and architecture, as `manylinux_2_28_x86_64`.
+PLATFORM_TAG_RE = re.compile(
+    r"^(?P<family>manylinux|musllinux|macosx)_(?P<major>\d+)_(?P<minor>\d+)_(?P<arch>\w+)$"
+)
+# The versions of glibc the legacy manylinux tags stand for (PEP 600).
+LEGACY_MANYLINUX = {"manylinux1": (2, 5), "manylinux2010": (2, 12), "manylinux2014": (2, 17)}
+# The macOS architectures a wheel's architecture covers, beyond its own.
+MACOS_ARCHES = {"universal2": {"arm64", "x86_64"}, "intel": {"x86_64"}}
+# `platform.machine()` names that wheel tags spell differently.
+MACHINES = {"amd64": "x86_64", "arm64": "aarch64"}
+
 # A wheel's `.dist-info` or `.data` directory, whose name carries the version.
 WHEEL_DIR_RE = re.compile(r"^(?P<name>[^/]+)-[^-/]+\.(?P<kind>dist-info|data)(?P<rest>/.*)$")
 # The `[build-system]` table of a `pyproject.toml`, up to the next table.
@@ -846,25 +858,163 @@ class Artefact:
     url: str
 
 
-def artefact_key(filename: str) -> str:
-    """What pairs a file with its counterpart in another release: `sdist`, or a wheel's tags.
+@dataclass(frozen=True)
+class Target:
+    """The environment a wheel is picked for: a CPython version and a platform tag."""
 
-    A wheel's name ends in its Python, ABI and platform tags, which stay the same across
-    releases while its name and version change.
+    python: tuple[int, int]
+    platform: str
+
+    def __str__(self) -> str:
+        return f"Python {self.python[0]}.{self.python[1]} on {self.platform}"
+
+
+def detect_platform(
+    system: str | None = None,
+    machine: str | None = None,
+    libc: str | None = None,
+    mac_version: str | None = None,
+) -> str:
+    """The wheel platform tag of the machine the tool runs on.
+
+    Each argument stands in for what the environment reports, so a test can give any
+    machine; left out, it is read from the environment.
     """
-    if filename.endswith(".whl"):
-        return "wheel " + "-".join(filename.removesuffix(".whl").split("-")[-3:])
-    return "sdist"
+    system = sys.platform if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    if system.startswith("linux"):
+        if libc is None:
+            try:
+                libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
+            except (OSError, ValueError):
+                # musl and other C libraries have no such name.
+                libc = ""
+        name, _, version = libc.partition(" ")
+        major, _, minor = version.partition(".")
+        if name != "glibc" or not major.isdigit() or not minor.split(".")[0].isdigit():
+            raise UsageError("could not detect this machine's glibc; give --platform")
+        arch = MACHINES.get(machine, machine)
+        return f"manylinux_{major}_{minor.split('.')[0]}_{arch}"
+    if system == "darwin":
+        version = platform.mac_ver()[0] if mac_version is None else mac_version
+        major, _, minor = version.partition(".")
+        minor = minor.split(".")[0] or "0"
+        if not major.isdigit() or not minor.isdigit():
+            raise UsageError("could not detect this Mac's macOS version; give --platform")
+        return f"macosx_{major}_{minor}_{machine}"
+    if system == "win32":
+        return {"amd64": "win_amd64", "x86_64": "win_amd64", "arm64": "win_arm64"}.get(
+            machine, "win32"
+        )
+    raise UsageError(f"could not detect a wheel platform for {system}; give --platform")
 
 
-def pypi_artefacts(name: str, version: str, get_json: FetchJson) -> dict[str, Artefact]:
-    """A release's files keyed by `artefact_key`."""
-    artefacts = {}
-    for file in get_json(pypi_release_url(name, version))["urls"]:
-        artefact = Artefact(file["filename"], file["digests"]["sha256"], file["url"])
-        artefacts[artefact_key(artefact.filename)] = artefact
-    if not artefacts:
+def parse_platform(tag: str) -> tuple[str, tuple[int, int], str] | None:
+    """A platform tag as (family, version, architecture), or None for one with no version.
+
+    A Windows tag, or a bare `linux_x86_64`, has no version to compare and only matches
+    itself.
+    """
+    for legacy, version in LEGACY_MANYLINUX.items():
+        if tag.startswith(f"{legacy}_"):
+            return "manylinux", version, tag.removeprefix(f"{legacy}_")
+    match = PLATFORM_TAG_RE.match(tag)
+    if not match:
+        return None
+    return match["family"], (int(match["major"]), int(match["minor"])), match["arch"]
+
+
+def platform_fit(tag: str, target: str) -> tuple[int, int] | None:
+    """How well one wheel platform tag fits `target`: None where it doesn't fit at all.
+
+    A fitting tag ranks by the version it needs, so the newest glibc or macOS that the
+    target still meets wins, as pip picks it.
+    """
+    if tag == "any":
+        return (0, 0)
+    if tag == target:
+        return parse_platform(tag)[1] if parse_platform(tag) else (0, 0)
+    wheel, wanted = parse_platform(tag), parse_platform(target)
+    if wheel is None or wanted is None or wheel[0] != wanted[0] or wheel[1] > wanted[1]:
+        return None
+    if wheel[2] != wanted[2] and wanted[2] not in MACOS_ARCHES.get(wheel[2], set()):
+        return None
+    return wheel[1]
+
+
+def interpreter_fit(python: str, abi: str, target: tuple[int, int]) -> tuple[int, int] | None:
+    """How well one wheel's Python and ABI tags fit a CPython version: None where they don't.
+
+    A wheel built for this exact CPython beats one using the stable ABI (`abi3`), which
+    beats a pure-Python one; within each, the newest Python it needs wins, then the newest
+    platform, much as pip orders them.
+    """
+    major, minor = target
+    match = re.fullmatch(r"(?P<impl>cp|py)(?P<major>\d)(?P<minor>\d*)", python)
+    if not match or int(match["major"]) != major:
+        return None
+    needs = int(match["minor"] or 0)
+    if needs > minor:
+        return None
+    if abi == f"cp{major}{minor}" and match["impl"] == "cp" and needs == minor:
+        return (3, needs)
+    if abi == "abi3" and match["impl"] == "cp":
+        return (2, needs)
+    if abi == "none":
+        return (1, needs)
+    return None
+
+
+def wheel_fit(filename: str, target: Target) -> tuple | None:
+    """How well a wheel fits `target`, from its compressed tag sets: None where it can't.
+
+    A wheel name ends in Python, ABI and platform tags, each of which may list several
+    with dots, as in `py2.py3-none-any`; the wheel fits if any combination does.
+    """
+    python_tags, abi_tags, platform_tags = (
+        part.split(".") for part in filename.removesuffix(".whl").split("-")[-3:]
+    )
+    best = None
+    for python in python_tags:
+        for abi in abi_tags:
+            interpreter = interpreter_fit(python, abi, target.python)
+            if interpreter is None:
+                continue
+            for tag in platform_tags:
+                # pip pairs `any` only with no ABI: a built extension needs a platform.
+                if tag == "any" and abi != "none":
+                    continue
+                fit = platform_fit(tag, target.platform)
+                if fit is not None:
+                    rank = (interpreter[0], tag != "any", interpreter[1], fit)
+                    best = rank if best is None or rank > best else best
+    return best
+
+
+def pypi_artefacts(
+    name: str, version: str, target: Target, get_json: FetchJson
+) -> dict[str, Artefact]:
+    """A release's sdist and the one wheel pip would pick for `target`, each where it has one.
+
+    Every other wheel is left alone: it is never installed here, so its downloads and its
+    changes are noise.
+    """
+    files = get_json(pypi_release_url(name, version))["urls"]
+    if not files:
         raise CheckError(f"{name}=={version} has no files on PyPI")
+    artefacts: dict[str, Artefact] = {}
+    best = None
+    for file in files:
+        artefact = Artefact(file["filename"], file["digests"]["sha256"], file["url"])
+        if not artefact.filename.endswith(".whl"):
+            artefacts["sdist"] = artefact
+            continue
+        fit = wheel_fit(artefact.filename, target)
+        if fit is not None and (best is None or fit > best):
+            best = fit
+            artefacts["wheel"] = artefact
+    if not artefacts:
+        raise CheckError(f"{name}=={version} has no sdist and no wheel for {target}")
     return artefacts
 
 
@@ -962,45 +1112,50 @@ def run_pypi_diff(
     name: str,
     old: str,
     new: str,
+    target: Target,
     get_json: FetchJson,
     get_bytes: FetchBytes,
     max_bytes: int,
     max_lines: int,
 ) -> int:
-    """Report what changed between each file of two PyPI releases of `name`."""
-    old_label, new_label = f"{name}=={old}", f"{name}=={new}"
-    old_artefacts = pypi_artefacts(name, old, get_json)
-    new_artefacts = pypi_artefacts(name, new, get_json)
+    """Report what changed between two PyPI releases of `name`, as `target` installs them.
+
+    That is the sdist, which pip builds where no wheel fits, and the wheel pip would pick.
+    """
+    labels = {old: f"{name}=={old}", new: f"{name}=={new}"}
+    old_artefacts = pypi_artefacts(name, old, target, get_json)
+    new_artefacts = pypi_artefacts(name, new, target, get_json)
     findings = []
     diff = []
     changed = False
 
-    added = sorted(new_artefacts.keys() - old_artefacts.keys())
-    removed = sorted(old_artefacts.keys() - new_artefacts.keys())
-    print(f"{name} {old} → {new}: {len(old_artefacts)} → {len(new_artefacts)} files")
-    for line in listed(
-        f"Files only in {new}", [new_artefacts[k].filename for k in added]
-    ) + listed(f"Files only in {old}", [old_artefacts[k].filename for k in removed]):
-        print(line)
-    # A file with no counterpart is compared with nothing, so its start-up and build code
-    # still surfaces.
-    for key in sorted(new_artefacts.keys() | old_artefacts.keys()):
-        old_files, new_files = {}, {}
-        if key in old_artefacts:
-            old_files, matched = download(old_label, old_artefacts[key], get_bytes, max_bytes)
-            if not matched:
-                findings.append(f"{old_artefacts[key].filename} does not match PyPI's sha256")
-        if key in new_artefacts:
-            new_files, matched = download(new_label, new_artefacts[key], get_bytes, max_bytes)
-            if not matched:
-                findings.append(f"{new_artefacts[key].filename} does not match PyPI's sha256")
-        findings += install_time_code(key, old_files, new_files)
-        if key not in old_artefacts or key not in new_artefacts:
-            changed = True
+    print(f"{name} {old} → {new} for {target}")
+    if "wheel" not in old_artefacts and "wheel" not in new_artefacts:
+        print(f"⚠️ no wheel of either release fits {target}, so pip builds the sdist")
+    for key in ("sdist", "wheel"):
+        if key not in old_artefacts and key not in new_artefacts:
             continue
-        changes = compare_files(old, new, old_files, new_files)
+        before, after = old_artefacts.get(key), new_artefacts.get(key)
+        files = {old: {}, new: {}}
+        for version, artefact in ((old, before), (new, after)):
+            if artefact is None:
+                continue
+            files[version], matched = download(labels[version], artefact, get_bytes, max_bytes)
+            if not matched:
+                findings.append(f"{artefact.filename} does not match PyPI's sha256")
+        # A file with no counterpart is compared with nothing, so its build and start-up
+        # code still surfaces.
+        findings += install_time_code(key, files[old], files[new])
+        names = (
+            f"{before.filename if before else 'none'} → {after.filename if after else 'none'}"
+        )
+        if before is None or after is None:
+            changed = True
+            print(f"{key}: {names}")
+            continue
+        changes = compare_files(old, new, files[old], files[new])
         changed = changed or changes.any()
-        print(f"{key}: {len(old_files)} → {len(new_files)} files")
+        print(f"{key}: {names}, {len(files[old])} → {len(files[new])} files")
         for line in changes.report():
             print(f"  {line}")
         diff += changes.diff(f"{old}/{key}", f"{new}/{key}")
@@ -1042,6 +1197,14 @@ def positive(text: str) -> int:
     return value
 
 
+def python_version(text: str) -> tuple[int, int]:
+    """An argument naming a CPython version as MAJOR.MINOR."""
+    major, _, minor = text.partition(".")
+    if not major.isdigit() or not minor.isdigit():
+        raise ValueError(text)
+    return int(major), int(minor)
+
+
 def build_parser() -> Parser:
     """The command line: one subcommand per check."""
     parser = Parser(prog="check.py", description=__doc__.splitlines()[0])
@@ -1069,6 +1232,12 @@ def build_parser() -> Parser:
     pypi_diff.add_argument("new", help="the version replacing it")
     pypi_diff.add_argument("--max-bytes", type=positive, default=DEFAULT_MAX_BYTES)
     pypi_diff.add_argument("--max-lines", type=non_negative, default=DEFAULT_MAX_LINES)
+    pypi_diff.add_argument(
+        "--python", type=python_version, help="the CPython to pick a wheel for, as 3.13"
+    )
+    pypi_diff.add_argument(
+        "--platform", help="the wheel platform tag to pick for, as manylinux_2_28_x86_64"
+    )
     return parser
 
 
@@ -1100,8 +1269,21 @@ def main(
             return run_pypi_provenance(
                 args.spec, args.repo, args.workflow, args.previous, get_json
             )
-        diff = run_pypi_diff if args.command == "pypi-diff" else run_diff
-        return diff(
+        if args.command == "pypi-diff":
+            target = Target(
+                args.python or sys.version_info[:2], args.platform or detect_platform()
+            )
+            return run_pypi_diff(
+                args.name,
+                args.old,
+                args.new,
+                target,
+                get_json,
+                get_bytes,
+                args.max_bytes,
+                args.max_lines,
+            )
+        return run_diff(
             args.name, args.old, args.new, get_json, get_bytes, args.max_bytes, args.max_lines
         )
     except UsageError as exc:
