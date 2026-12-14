@@ -20,7 +20,7 @@ back. The file stays mutated only where the tool itself is killed, and then the 
 restores it from the ref, as [ADR 042][] describes.
 
 macOS rejects the address-space cap. [The backlog file on generalising the tool][] records,
-in its item on macOS, what was measured on macOS 27.2, arm64, with Python 3.13, 3.14 and
+in its footprint watchdog item, what was measured on macOS 27.2, arm64, with Python 3.13, 3.14 and
 3.15:
 
 - Every run refuses at the baseline with "the test command could not be started". The
@@ -31,8 +31,8 @@ in its item on macOS, what was measured on macOS 27.2, arm64, with Python 3.13, 
   [`RLIMIT_DATA`][] limit the whole virtual map, and the kernel rejects any value below
   the map's current size. That size is about 466 GiB for a fresh Python on arm64.
 
-A rejected cap and a missing program reach the tool as the same refusal (checked in the
-code), so the reader cannot tell the two apart.
+A rejected cap and a missing program produce the same refusal, which blames the command in
+both cases; only the system error quoted in it differs.
 
 The maintainer works on a Mac. While every run there refuses, this repository's own rule
 in [`.agents/rules/testing.md`][], to mutation-test each check before committing it,
@@ -40,9 +40,9 @@ cannot be followed on the maintainer's machine. Separately, a plugin consumer on
 cannot use the skill at all, whatever [`SKILL.md`][] tells them.
 
 The tool is POSIX-only. Windows has no `resource` module, so the import fails there. The
-backlog file sends the Windows question, and whether to keep the fallback for a platform
-without [`os.waitid`][], to "the ADR recording which platforms the tool supports". This is
-that ADR.
+backlog file sends the Windows question to "the ADR recording which platforms the tool
+supports", and the question of keeping the fallback for a platform without [`os.waitid`][]
+to the platform decision. This ADR is both.
 
 ## Options
 
@@ -72,11 +72,10 @@ line on stderr to say that the test command runs without a cap on address space.
 
 The probe runs the tool's own interpreter, not the test command's program. That is enough,
 because macOS rejects the cap inside the `setrlimit` call in the child, before any program
-is executed, whatever that program is. The probe is a child, rather than a test of the cap
-on the tool itself, because the call sets the hard limit as well as the soft one, and a
-process cannot raise its hard limit again: checked on Linux, where raising it back failed
-with "not allowed to raise maximum limit" even for root. A probe in the tool would leave
-the tool capped for the rest of the run.
+is executed, whatever that program is. The probe is a child because a child runs exactly
+the call the test command gets. That call sets the hard limit as well as the soft one, and
+an unprivileged process cannot raise its hard limit again, so making it in the tool would
+leave the tool capped for the rest of the run.
 
 **Pros:** The tool runs on macOS, and Linux keeps the address-space cap. A rejected cap no
 longer reaches the reader as a command that failed to start.
