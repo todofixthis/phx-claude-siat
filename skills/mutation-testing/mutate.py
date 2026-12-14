@@ -34,8 +34,8 @@ After a kill the tool cannot catch, such as `SIGKILL` or an out-of-memory kill, 
 may still hold the mutation, and the ref stays. The tool prints three commands as soon as
 it holds the ref, and the next run's refusal prints them again:
 
-    git --no-pager -C <top> diff <ref> -- <path>
-    git -C <top> restore --source=<ref> --worktree -- <path>
+    git --literal-pathspecs --no-pager -C <top> diff <ref> -- <path>
+    git --literal-pathspecs -C <top> restore --source=<ref> --worktree -- <path>
     git -C <top> update-ref -d <ref>
 
 The first shows what the restore will undo, the second puts the file back from the
@@ -154,6 +154,16 @@ MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 # covers a suite the tool is watching; this covers one orphaned by a kill the tool cannot
 # catch, which would otherwise spin in the mutation's endless loop with nothing over it.
 CPU_LIMIT_SECONDS = int(2 * DEFAULT_TIMEOUT_SECONDS)
+
+# Said where the test command ended as the CPU cap ends it: a guess, since the
+# out-of-memory killer's SIGKILL looks the same.
+CPU_CAP_CAUSE = f"the tool's cap of {CPU_LIMIT_SECONDS} seconds of CPU time is the likely cause"
+
+# What the probe runs under the tool's own interpreter: nothing, so only the set-up can fail.
+PROBE_SCRIPT = "pass"
+
+# Generous for an interpreter start; a probe that takes longer is killed and counts as failed.
+PROBE_TIMEOUT_SECONDS = 30.0
 
 # How long the tool goes on reading the test command's pipes once the command has exited
 # or been stopped. What the command wrote is already in the pipes by then; the wait is for
@@ -365,6 +375,21 @@ def ref_name(top: Path) -> str:
     return REF_PREFIX + digest[:REF_ID_LENGTH]
 
 
+def relative_to_top(resolved: Path, top: Path) -> str:
+    """Return the POSIX path of `resolved` from `top`, refusing where it is not under `top`.
+
+    Git can report a top that does not hold the path: `core.worktree` aimed elsewhere, or
+    on a file system that ignores case, a path spelled in another case than on disk.
+    """
+    try:
+        return resolved.relative_to(top).as_posix()
+    except ValueError as error:
+        raise Refusal(
+            f"{resolved} is not under the work tree Git reports, {top}; give the path as "
+            f"it is spelled on disk; {NOTHING_DONE}"
+        ) from error
+
+
 def refuse_leftover_ref(resolved: Path) -> None:
     """Refuse with the existing-ref message where the work tree that would hold `resolved`
     has its ref; return where it has none, or where no work tree holds it.
@@ -379,7 +404,7 @@ def refuse_leftover_ref(resolved: Path) -> None:
     if top_result.returncode != 0:
         return
     top = Path(os.fsdecode(top_result.stdout.rstrip(b"\n"))).resolve()
-    relative = resolved.relative_to(top).as_posix()
+    relative = relative_to_top(resolved, top)
     refuse_existing_ref(Tracked(path=resolved, top=top, relative=relative, ref=ref_name(top)))
 
 
@@ -404,7 +429,7 @@ def locate(path: Path) -> Tracked:
     top = Path(os.fsdecode(top_result.stdout.rstrip(b"\n"))).resolve()
     if git(top, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
         raise Refusal(f"the repository at {top} has no commit yet; {NOTHING_DONE}")
-    relative = resolved.relative_to(top).as_posix()
+    relative = relative_to_top(resolved, top)
     listing = git(
         top, "--literal-pathspecs", "ls-files", "-v", "-z", "--error-unmatch", "--", relative
     )
@@ -518,7 +543,9 @@ def recovery_commands(top: Path, ref: str, relative: str) -> str:
 
     In order: show what the restore will undo, put the file back from the snapshot, delete
     the ref. Each is indented four spaces and quoted for a shell, since the reader pastes
-    them, and `-C` makes them work from any directory.
+    them, and `-C` makes them work from any directory. The two that take the path take it
+    literally: as a pattern, `m[1].py` also matches `m1.py`, which the restore would
+    delete, since the snapshot holds only the one file.
     """
     directory = shlex.quote(str(top))
     name = shlex.quote(relative)
@@ -526,8 +553,8 @@ def recovery_commands(top: Path, ref: str, relative: str) -> str:
         f"    {command}"
         for command in (
             # Without `--no-pager`, a diff to a terminal waits on a pager for a keypress.
-            f"git --no-pager -C {directory} diff {ref} -- {name}",
-            f"git -C {directory} restore --source={ref} --worktree -- {name}",
+            f"git --literal-pathspecs --no-pager -C {directory} diff {ref} -- {name}",
+            f"git --literal-pathspecs -C {directory} restore --source={ref} --worktree -- {name}",
             f"git -C {directory} update-ref -d {ref}",
         )
     )
@@ -660,16 +687,16 @@ def release_ref(tracked: Tracked, snapshot: str) -> None:
         return
     if target is not None and target != snapshot:
         raise NotRestored(
-            f"{tracked.path} was put back, but the ref {tracked.ref} no longer points at "
-            "this run's snapshot, so something else moved it and it was left alone. Run "
-            "the tool again to be told what the ref holds now"
+            f"{tracked.path} holds its original bytes, but the ref {tracked.ref} no longer "
+            "points at this run's snapshot, so something else moved it and it was left "
+            "alone. Run the tool again to be told what the ref holds now"
         )
     result = git(tracked.top, "update-ref", "-d", tracked.ref, snapshot)
     if result.returncode != 0:
         reason = result.stderr.decode("utf-8", "replace").strip()
         raise NotRestored(
-            f"{tracked.path} was put back, but the ref {tracked.ref} was not deleted "
-            f"({reason}). Delete it with:\n"
+            f"{tracked.path} holds its original bytes, but the ref {tracked.ref} was not "
+            f"deleted ({reason}). Delete it with:\n"
             f"{recovery_commands(tracked.top, tracked.ref, tracked.relative).splitlines()[2]}"
         )
 
@@ -847,7 +874,8 @@ def unexpected_failure_message(path: Path) -> str:
     try:
         tracked = locate(path)
         left = ref_exists(tracked)
-    except (Refusal, OSError) as error:
+    # Any exception: one escaping here would leave `main` as exit 1, which is a verdict.
+    except Exception as error:  # noqa: BLE001
         left = None
         reason = f" ({error})"
     else:
@@ -948,13 +976,6 @@ def start_child(mask: set[signal.Signals], memory: bool) -> None:
     """
     signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     bound_child(memory)
-
-
-# What the probe runs under the tool's own interpreter: nothing, so only the set-up can fail.
-PROBE_SCRIPT = "pass"
-
-# Generous for an interpreter start; a probe that takes longer is killed and counts as failed.
-PROBE_TIMEOUT_SECONDS = 30.0
 
 
 def probe_starts(memory: bool) -> bool:
@@ -1203,13 +1224,14 @@ def run_tests(
     return code, stdout, stderr
 
 
-def killed_by_sigkill(code: int) -> bool:
-    """Return whether `code` is a kill by SIGKILL, seen directly or through a wrapper.
+def ended_like_the_cpu_cap(code: int) -> bool:
+    """Return whether `code` is how a test command stopped by the CPU cap ends.
 
-    A wrapper such as `uv run` or `sh -c` exits 128 plus the signal's number where the
-    process it ran was killed.
+    That is SIGKILL, seen directly or through a wrapper such as `uv run` or `sh -c`, which
+    exits 128 plus the signal's number where the process it ran was killed; or SIGXCPU,
+    which the kernel sends for that cap alone, and which macOS is expected to send.
     """
-    return code in (-signal.SIGKILL, WRAPPED_SIGKILL_EXIT)
+    return code in (-signal.SIGKILL, WRAPPED_SIGKILL_EXIT, -signal.SIGXCPU)
 
 
 def summary_counts(stderr: str) -> tuple[int, int] | None:
@@ -1240,7 +1262,7 @@ def check_baseline(
     runs nothing, or skips everything it runs, reports MISSED for a check that is covered,
     so none of them can be judged against a mutation.
 
-    Where the command failed, was killed by `SIGKILL`, or printed no `Ran N tests` line,
+    Where the command failed, ended as the CPU cap ends it, or printed no `Ran N tests` line,
     the end of its output goes to stderr first: the refusal says that it failed, and only
     the output says why. `memory_cap` is passed to `run_tests`, and only where it is set
     does a failing suite's refusal name that cap as the likely cause.
@@ -1258,12 +1280,11 @@ def check_baseline(
             "file; nothing was mutated. Narrow it to the tests that cover the check"
         )
     # Before the summary line is looked for: a suite killed mid-run has not printed one.
-    if killed_by_sigkill(code):
+    if ended_like_the_cpu_cap(code):
         show_tail(stdout, stderr)
         raise Refusal(
             f"the test command {how_it_ended(code)} on the unmutated file; nothing was "
-            f"mutated. The tool's cap of {CPU_LIMIT_SECONDS} seconds of CPU time is the "
-            "likely cause. Narrow it to the tests that cover the check"
+            f"mutated; {CPU_CAP_CAUSE}. Narrow it to the tests that cover the check"
         )
     counts = summary_counts(stderr)
     if counts is None:
@@ -1337,6 +1358,11 @@ def how_it_ended(code: int | None) -> str:
     return f"exited {code}"
 
 
+def cpu_cap_clause(code: int) -> str:
+    """Return a clause naming the CPU cap where `code` ended as the cap ends a run, else ""."""
+    return f"; {CPU_CAP_CAUSE}" if ended_like_the_cpu_cap(code) else ""
+
+
 def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]) -> int:
     """Print the verdict and return the exit code the caller should use.
 
@@ -1370,7 +1396,8 @@ def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]
         # pass proves nothing was tested and a failure proves nothing was caught.
         print_stdout(
             f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} with no `Ran N tests` "
-            "line, so it did not run `python -m unittest` to the end; read its output"
+            "line, so it did not run `python -m unittest` to the end"
+            f"{cpu_cap_clause(code)}; read its output"
         )
         show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
@@ -1395,7 +1422,7 @@ def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]
         # that CAUGHT would report the check as covered on the strength of a timeout.
         print_stdout(
             f"{VERDICT_UNKNOWN}  the test command {how_it_ended(code)} but named no failing "
-            "test; read its output"
+            f"test{cpu_cap_clause(code)}; read its output"
         )
         show_tail(stdout, stderr)
         return EXIT_NOT_CAUGHT
@@ -1442,14 +1469,19 @@ def handler_or_default(handler: SignalHandler) -> SignalHandler:
     return signal.SIG_DFL if handler is None else handler
 
 
+def ignore_caught_signals() -> None:
+    """Set every signal the tool catches to be ignored."""
+    for caught in CAUGHT_SIGNALS:
+        signal.signal(caught, signal.SIG_IGN)
+
+
 def raise_interrupted(number: int, _frame: FrameType | None) -> None:
     """Ignore the caught signals from here on, then raise `Interrupted` for this one.
 
     Ignored first, so no second signal interrupts the `finally` blocks that stop the test
     command, put the file back and release the ref. `reinstate_handlers` undoes it.
     """
-    for caught in CAUGHT_SIGNALS:
-        signal.signal(caught, signal.SIG_IGN)
+    ignore_caught_signals()
     raise Interrupted(number)
 
 
@@ -1477,8 +1509,7 @@ def file_lock(path: Path) -> Iterator[None]:
         descriptor = os.open(path, os.O_RDWR)
     except OSError as error:
         raise Refusal(
-            f"{path} cannot be written ({error}), so it cannot be mutated; nothing was "
-            "mutated and the test command was not run"
+            f"{path} cannot be written ({error}), so it cannot be mutated; {NOTHING_DONE}"
         ) from error
     try:
         try:
@@ -1493,13 +1524,9 @@ def file_lock(path: Path) -> Iterator[None]:
             if error.errno in (errno.ENOLCK, errno.EOPNOTSUPP):
                 raise Refusal(
                     f"this file system cannot lock {path}, and the tool needs the lock to "
-                    "tell a live run from one that did not finish; nothing was mutated and "
-                    "the test command was not run"
+                    f"tell a live run from one that did not finish; {NOTHING_DONE}"
                 ) from error
-            raise Refusal(
-                f"cannot lock {path} ({error}); nothing was mutated and the test "
-                "command was not run"
-            ) from error
+            raise Refusal(f"cannot lock {path} ({error}); {NOTHING_DONE}") from error
         yield
     finally:
         os.close(descriptor)
@@ -1723,6 +1750,9 @@ def main(argv: list[str]) -> int:
         print_stderr(f"Error: {failure}")
         return EXIT_NOT_RESTORED
     except Interrupted as interrupted:
+        # The handlers are reinstated by now, and the exit is by this signal whatever
+        # comes next, so a second one must not raise while the message prints.
+        ignore_caught_signals()
         name = signal.Signals(interrupted.number).name
         print_stderr(f"stopped by signal {name}; the file is as it was")
         return 128 + interrupted.number

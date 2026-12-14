@@ -130,11 +130,12 @@ says it printed none. Act on the first of these that applies:
   mutated file: the mutation does not import. A test command that names a module rather
   than discovering tests reports this as UNKNOWN; an `ImportError` still reports INVALID.
   Choose a replacement that parses.
-- It was killed by `SIGKILL`, or exited 137, after running for minutes: on Linux it most
-  likely reached the tool's cap on CPU time, which a test command that keeps several
-  cores busy reaches sooner. On macOS the same cap most likely shows as `SIGXCPU` instead,
-  which is not yet verified. Narrow the test command and run again. Where it cannot be
-  narrowed, report that the tests use more CPU time than the tool allows, and stop.
+- The verdict line names the tool's cap on CPU time: the test command was killed by
+  `SIGKILL` or `SIGXCPU`, or exited 137, and most likely reached that cap, which a test
+  command that keeps several cores busy reaches sooner. Which of the two signals macOS
+  sends for the cap is not yet verified. Narrow the test command and run again. Where it
+  cannot be narrowed, report that the tests use more CPU time than the tool allows, and
+  stop.
 - Anything else is a crash. Run the same command once more. If it reports UNKNOWN again,
   pick a different mutation of the same check, and say in your report that the first one
   crashed the test command.
@@ -172,8 +173,8 @@ Where the refusal says that an earlier run did not finish, it prints three comma
 the work tree's top directory, the ref and the file's path filled in:
 
 ```
-git --no-pager -C <top> diff refs/mutation-testing/<id> -- <path>
-git -C <top> restore --source=refs/mutation-testing/<id> --worktree -- <path>
+git --literal-pathspecs --no-pager -C <top> diff refs/mutation-testing/<id> -- <path>
+git --literal-pathspecs -C <top> restore --source=refs/mutation-testing/<id> --worktree -- <path>
 git -C <top> update-ref -d refs/mutation-testing/<id>
 ```
 
