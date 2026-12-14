@@ -3,7 +3,8 @@
 > Recorded 2026-12-05, from the final review of the `mutation-testing` skill
 > (`skills/mutation-testing/`). Phoenix decided that day to finish the in-place design
 > and then investigate the alternatives as a possible pivot. The in-place tool may still
-> be released if it works reliably enough. Not a GitHub issue (ADR 020).
+> be released if it works reliably enough. The list of guards was rewritten 2026-12-14,
+> when the tool moved its safety copy into Git. Not a GitHub issue (ADR 020).
 
 ## What
 
@@ -26,18 +27,29 @@ The alternatives:
 ## Why it is still worth doing
 
 Building the in-place design took more guards than ADR 042 foresaw, and each guards a
-state that exists only because the tool writes the real file:
+state that exists only because the tool writes the real file. On 2026-12-14 the tool moved
+its safety copy into Git, which removed the copy store, the state directory, its run lock,
+`--restore` and `--discard`. The guards that remain:
 
-- a saved copy of the original under the user's state directory, with a hash;
-- a refusal while any saved copy exists;
-- a run lock on the state directory, and a second lock on the source file;
-- handlers for `SIGINT`, `SIGTERM`, and `SIGHUP`;
-- `--restore` and `--discard`;
+- a snapshot of the file committed under a ref in `refs/mutation-testing/`, named for the
+  work tree, and a refusal while that ref exists;
+- a lock on the source file, which tells a live run from one that did not finish;
+- handlers for `SIGINT`, `SIGTERM`, and `SIGHUP` that put the file back and delete the
+  ref;
+- three Git commands, printed by the tool, to recover after a kill it cannot catch;
+- refusals of a file that Git does not track or cannot restore byte for byte, and of a
+  file system that cannot lock;
 - a moved modification time and `PYTHONDONTWRITEBYTECODE`, to keep stale bytecode from
   running;
-- caps on the suite's CPU time and address space, so that an orphaned suite stops.
+- caps on the suite's CPU time and, where the system accepts it, its address space, so
+  that an orphaned suite stops.
 
-A test analyst found ten faults in the tool on 2026-12-05. Four of them exist only
+The move to Git also added a cost that a design which never writes the file would not
+have: the file must be tracked, in a repository with a commit. And as before, every other
+reader of the tree sees the mutation while a run is in progress, or after one that did not
+finish.
+
+A test analyst found ten faults in the tool on 2026-12-05. Four of them existed only
 because the tool edits the real file:
 
 - two runs under different state directories left one file mutated with no copy;
@@ -46,8 +58,10 @@ because the tool edits the real file:
   copy that refused every later run;
 - a relative `XDG_STATE_HOME` put the copy inside the consumer's tree.
 
-The final fix wave closed all four. One case stays open: a run killed under one state
-directory, followed by a run under another, sees no lock and no copy.
+The fix wave that followed closed all four, and the move to Git removed the state
+directory that the first and last depended on. Its own design left new cases open: a work
+tree moved after a kill is not refused, and an editor's rename-style save moves the file
+off the locked inode. `docs/backlog/generalise-the-mutation-tool.md` lists both.
 
 The final reviewer wrote an overlay prototype of about 20 lines. It ran the mutated code
 although a valid, stale `.pyc` for the original existed. The file's checksum did not
