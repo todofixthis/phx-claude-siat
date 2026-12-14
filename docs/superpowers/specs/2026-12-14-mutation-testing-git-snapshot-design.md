@@ -30,7 +30,8 @@ is the only record of a user's file fits none of those.
 
 ## The design
 
-The tool asks Git for a snapshot before it edits, and points a ref at the snapshot.
+The tool stores a snapshot of the file in Git before it edits, and points a ref at the
+snapshot.
 Recovery is `git restore` from that ref. The tool keeps no state of its own. Where Git
 could not put the file back byte for byte, the tool refuses before it edits anything.
 
@@ -47,16 +48,14 @@ a submodule uses the submodule's repository.
    commands fail or show no difference. The tool then takes the lock on the file that it
    takes today, and holds it for the whole run. Where the file system cannot lock the
    file, the tool refuses. Today it carries on without the lock.
-2. **Take the snapshot.** The tool runs `git stash create`, which builds a commit that
-   holds every tracked file as it is now, staged and unstaged changes included. Where
-   the tree has no changes, the command prints nothing, and the tool uses `HEAD`. The
-   tool then wraps that commit's tree in a commit of its own with `git commit-tree`,
-   with `HEAD` as the parent and a message that names the file by its path from the top
-   of the work tree. The tool supplies the author and committer for that commit, so it
-   needs no Git identity from the user. Where `git stash create` fails, the tool
-   refuses and shows Git's own message. That happens while another Git command holds
-   the index lock, and where any file in the tree is added with `git add -N` or is
-   unmerged.
+2. **Take the snapshot.** The tool builds a commit that holds only this file, from
+   Git plumbing. `git hash-object -w --path` writes the file's blob. A temporary index,
+   `git update-index --add --cacheinfo`, and `git write-tree` give a tree that holds
+   only this path. `git commit-tree` wraps the tree, with `HEAD` as the parent and a
+   message that names the file by its path from the top of the work tree. The file's
+   mode in the tree comes from the file itself, or from the index where `core.fileMode`
+   is false. The tool supplies the author and committer for the commit, so it needs no
+   Git identity from the user. None of this reads or writes the repository's own index.
 3. **Check that Git can put the file back.** The tool runs
    `git cat-file --filters <snapshot>:<path>`, which prints the bytes that a restore
    from the snapshot would write. It compares them with the file's bytes. Where they
@@ -65,8 +64,8 @@ a submodule uses the submodule's repository.
    clean filter does not round-trip.
 4. **Claim the ref.** The tool creates `refs/mutation-testing/<id>`, which points at its
    commit. `<id>` is a short hash of the resolved path of the work tree's top
-   directory, so each work tree of a repository has its own ref. Git creates the ref only where none exists, and
-   does so atomically. Where the ref exists, the tool refuses with exit 2, as "When the
+   directory, so each work tree of a repository has its own ref. Git creates the ref
+   only where none exists, and does so atomically. Where the ref exists, the tool refuses with exit 2, as "When the
    ref is already there" describes. The tool prints the recovery commands on stderr as
    soon as it holds the ref.
 5. **Run the baseline.** This step is unchanged.
@@ -94,20 +93,28 @@ The shared ref has two costs that a private one did not:
 
 - **It can leave the machine.** `git push --mirror` pushes every ref, this one included.
   The ref exists only during a run and after a run that did not finish. In that window,
-  a mirror push sends the snapshot, which holds every uncommitted change to a tracked
-  file. An ordinary `git push` does not send it.
+  a mirror push sends the snapshot, which holds this one file as it stood, uncommitted
+  changes included. An ordinary `git push` does not send it.
 - **It is tied to the work tree's path.** After a run that did not finish, a work tree
   that is moved or renamed gets a new `<id>`. The next run there finds no ref and takes
   the file as it stands for the original. Recover before moving a work tree. A work
   tree that is removed leaves its ref behind, and
   `git for-each-ref refs/mutation-testing` lists such refs.
 
-### What `git stash create` changes
+### What the snapshot changes
 
-The command changes no file in the work tree, and adds nothing to `git stash list`. It
-does refresh the index, as `git status` does: the bytes of `.git/index` can change, and
-a `post-index-change` hook runs. It also adds objects to the repository, which stay
-until the ref is released and Git next prunes.
+The snapshot adds objects to the repository, which stay until the ref is released and
+Git next prunes. It changes no file in the work tree, and it does not touch the index.
+
+### Why not `git stash create`
+
+`git stash create` builds the same kind of commit for the whole tree in one command,
+and the design first used it. A review found four costs. It refreshes the index and
+runs a `post-index-change` hook. It fails while another Git command holds the index
+lock. It fails where any file in the tree is added with `git add -N` or is unmerged,
+even an unrelated one. Its snapshot holds every uncommitted change in the tree, which
+is what a mirror push would send. The tool restores one file, so a snapshot of one file
+is enough.
 
 ### When the ref is already there
 
@@ -131,6 +138,10 @@ there, so the commands work from any directory. The first command shows what the
 restore will undo. The file can hold the mutation, or it can hold the user's own later
 edits, and only the user can tell which. The second puts the file back to the snapshot
 and leaves the index alone. The third releases the work tree for the next run.
+
+The printed text also says to retry where `git restore` fails because another Git
+command holds the index lock. The path in each command is required: without it,
+`git diff` against a one-path tree lists every other file.
 
 ### When the run ends early
 
@@ -168,8 +179,8 @@ run's refusal.
 
 These were run in scratch repositories on Git 2.43, on Linux:
 
-- `git stash create` left file modification times unchanged and the index's content
-  unchanged, including for a file with both staged and unstaged changes.
+- The one-file snapshot was built while `.git/index.lock` existed and with a
+  `git add -N` entry elsewhere in the tree. The bytes of `.git/index` did not change.
 - For a file with staged and unstaged changes, the three recovery commands after a
   mutation put the file back byte for byte, and left `git status` and
   `git diff --cached` unchanged.
@@ -182,12 +193,15 @@ These were run in scratch repositories on Git 2.43, on Linux:
   `refs/worktree/` reaches did not.
 - Creating a ref that exists failed, and `git update-ref -d <ref> <old>` refused a ref
   that had moved.
-- `git stash create` printed nothing for a clean tree, and failed for a repository with
-  no commit, for a tree with a `git add -N` or unmerged entry, and while
-  `.git/index.lock` existed.
 - A command with a relative path failed from another directory. The `git -C <top>` form
   worked.
-
+- Recovery from a one-file snapshot was exact, and changed no other path, for a path
+  with spaces and non-ASCII characters, a file in a submodule, a sparse checkout, CRLF
+  line endings, and a clean filter that round-trips.
+- A fixed mode in the snapshot made recovery turn an executable script into a plain
+  file. A mode taken from the index restored an executable bit that the user had
+  removed and not staged.
+- `git restore --source` failed while `.git/index.lock` existed.
 - A `flock` on the file read as held while its holder lived, and as free after the
   holder was killed with `SIGKILL`, even with the holder's child still running.
 - With the skip-worktree bit and no local edits, `git restore --source` failed with
@@ -205,8 +219,8 @@ during a run, and that assumption stays.
 - **ADR 042** is rewritten on this branch, not superseded, because it has not merged.
   Three parts change. Its condition changes from "save a copy outside the consumer's
   tree" to "edit only a file that Git tracks and can restore exactly, after a ref
-  points at a snapshot of it". Its list of what the tool may write gains the ref, the
-  snapshot's objects, and the index refresh. Its statement that only the tool puts the
+  points at a snapshot of it". Its list of what the tool may write gains the ref and
+  the snapshot's objects. Its statement that only the tool puts the
   file back, and never `git restore`, becomes: the tool puts the file back on every
   exit it can catch, and after any other exit the caller does, with `git restore` from
   the ref.
@@ -238,8 +252,6 @@ while a run is in progress.
   snapshot.
 - A work tree moved after a run that did not finish loses the tool's refusal, as "Why
   the ref is named for the work tree" describes.
-- A tree with a `git add -N` or unmerged entry anywhere cannot run until that is
-  resolved.
 - After a kill, recovery is three Git commands that the tool printed, not one flag.
 - Recovery no longer refuses where the file changed after the mutation. The first
   command shows the difference, and the caller decides.
@@ -248,90 +260,40 @@ while a run is in progress.
 A consumer gains one thing beyond the simpler tool: runs in other projects, and in
 other work trees of the same repository, no longer wait for each other.
 
-## Open question 1: snapshot the whole tree, or only the file
-
-Step 2 uses `git stash create`, as agreed. The review found that the command costs more
-than it first appeared:
-
-- It refreshes the index and runs a `post-index-change` hook.
-- It fails while another Git command holds the index lock.
-- It fails where any file in the tree is added with `git add -N` or is unmerged, even
-  an unrelated one.
-- Its snapshot holds every uncommitted change in the tree, which is what a mirror push
-  would send.
-
-The tool restores one file, so it needs a snapshot of one file. It can build one from
-plumbing: `git hash-object -w --path` writes the file's blob, a temporary index and
-`git write-tree` give a tree that holds only that path, and `git commit-tree` wraps it.
-In a scratch repository, with an index lock held and a `git add -N` entry elsewhere,
-this built the commit, the three recovery commands put the file back byte for byte,
-the index and `git status` did not change, and the commit survived
-`git gc --prune=now`. The step 3 check still caught a file with mixed line endings.
-
-The one-file snapshot adds one duty. `git stash create` records the file's mode, and
-the plumbing does not. The tool must take the mode from the file itself, or from the
-index where `core.fileMode` is false. A fixed mode made recovery turn an executable
-script into a plain file. The end-to-end test must compare the mode as well as the
-bytes.
-
-A second review tested the one-file snapshot with a path that holds spaces and
-non-ASCII characters, a file in a submodule, a sparse checkout, CRLF line endings, and
-a clean filter. Recovery was exact in each case, and no other path changed.
-
-Two points apply to either snapshot. `git restore` fails while another Git command
-holds the index lock, so the recovery text says to retry. The path in the printed
-commands is required: without it, `git diff` against a one-path tree lists every other
-file.
-
-Recommendation: the one-file snapshot. Steps 3 to 8, the ref, and the recovery commands
-are unchanged. Step 2 loses the clean-tree case and both `git stash create` failures,
-"What `git stash create` changes" shrinks to "adds objects", and a mirror push would
-send one file. The cost is three plumbing commands in place of one familiar one.
-
-## Open question 2: the caps on the test command
+## The caps on the test command
 
 The tool caps the test command's address space at 2 GiB and its CPU time at 600 seconds.
-macOS rejects the address-space cap, so every run there refuses (backlog item 26). The
-CPU cap exists to stop a test command that outlives a killed tool.
+macOS rejects the address-space cap, so every run there refuses today (backlog item 26).
 
-The constraints above make both caps less necessary: a kill is now recoverable, and
-`SKILL.md` already tells the caller how to find and stop a test command left running.
-The address-space cap still protects a Linux machine from a mutation that allocates
-without bound.
+The maintainer's decision: the tool applies each cap where the system accepts it. On
+macOS the test command runs without a memory cap, and Linux keeps its protection. The
+footprint watchdog that backlog item 26 describes stays in the backlog.
 
-There are three ways to settle it:
+These follow from running on macOS at all:
 
-1. **Apply each cap where the system accepts it.** The tool runs on macOS without a
-   memory cap, and Linux keeps its protection. This is the least work.
-2. **Add the footprint watchdog that backlog item 26 describes.** macOS then has a
-   memory cap too, at the cost of a polling loop and a `ctypes` call into `libproc`.
-3. **Refuse on macOS by name.** The tool stays Linux-only, with an honest message.
-
-Recommendation: the first, with the second left in the backlog. Whichever is chosen,
-these follow from running on macOS at all:
-
-- The cap fails inside `preexec_fn`, so the tool must probe for it or catch the failure
-  there.
-- The baseline refusals that name the 2 GiB cap, and the drift test that pins it, become
-  per platform.
+- The cap fails inside `preexec_fn`, so the tool must probe for it before the run, or
+  catch the failure there.
+- The baseline refusals that name the 2 GiB cap, and the drift test that pins it, apply
+  only where the cap does.
+- `SKILL.md` and the README say that macOS has no memory cap.
 - Python 3.12 on macOS has no `os.waitid`, so the fallback that backlog items 24 and 28
   describe becomes reachable.
 
-This needs the maintainer's decision, since backlog item 26 routes platform support to
-an ADR of its own.
+This container cannot run macOS. The plan tests the probe and the fallback on Linux
+with the system call stubbed, and the maintainer's Mac confirms a real run.
 
 ## How it is tested
 
 - The unit tests for the copy store, the state-directory lock, `--restore`, and
   `--discard` are deleted with the code.
-- New tests cover each refusal in steps 1 to 4, the clean tree, the claimed ref, the
+- New tests cover each refusal in steps 1 to 4, the file's mode, the claimed ref, the
   ref's release on every caught exit, the live and dead cases of a ref that is already
   there, and the printed recovery commands. Each fixture is a real Git repository in a
   temporary directory.
 - One test for each kind of file that step 3 refuses.
 - An end-to-end test kills the tool with `SIGKILL` during the mutated run, runs the
-  three printed commands from another directory, and compares the file, the index, and
-  `git status` with their state before the run.
+  three printed commands from another directory, and compares the file's bytes and
+  mode, the index, and `git status` with their state before the run.
 - One end-to-end test leaves a ref in a linked work tree, runs `git gc --prune=now` in
   the main work tree, and then recovers. It also shows that a run in the main work tree
   is not refused meanwhile.
