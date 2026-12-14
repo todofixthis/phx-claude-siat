@@ -134,8 +134,21 @@ class ExitCodeTests(unittest.TestCase):
 
 
 class ToolSourceTests(unittest.TestCase):
-    """The tool's own text never sends the reader to `git restore`."""
+    """The tool's own text sends the reader to a restore from the snapshot, never a bare one."""
 
-    def test_never_prescribes_git_restore(self):
-        """mutate.py does not mention `git restore`, which discards an unstaged check."""
-        self.assertNotIn("git restore", MUTATE_FILE.read_text(encoding="utf-8"))
+    def lines(self) -> list[str]:
+        """Return the lines of mutate.py."""
+        return MUTATE_FILE.read_text(encoding="utf-8").splitlines()
+
+    def test_every_restore_names_the_snapshot(self):
+        """A line holding `restore --` also holds `--source=`: a restore without a source
+        takes the index, and discards an unstaged check."""
+        bare = [
+            line for line in self.lines() if "restore --" in line and "--source=" not in line
+        ]
+        self.assertEqual(bare, [])
+
+    def test_never_prescribes_a_bare_git_restore(self):
+        """No line holds `git restore` followed by anything but a backtick or a full stop."""
+        bare = [line for line in self.lines() if re.search(r"git restore[^`.]", line)]
+        self.assertEqual(bare, [])
