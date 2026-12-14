@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-14
 scope: [skills/mutation-testing/]
-summary: The mutation tool always caps the test command's CPU time, and caps its address space unless a probe shows that the system rejects that cap alone — a child fails with the cap and the same call without it succeeds — in which case the test command runs without it and the tool says so once; a memory bound is not required on every platform the tool supports (Linux and macOS, POSIX only), so the tool neither refuses on macOS nor adds a footprint watchdog, and building a watchdog needs a new ADR that supersedes this one.
+summary: Always cap the mutation tool's test command's CPU time, and cap its address space unless a probe shows the system rejects that cap alone; where it does, run without it and say so once. The tool neither refuses on macOS nor adds a footprint watchdog, which needs a new ADR superseding this one. Supported platforms are Linux and macOS.
 revisit-when: A run without the memory cap leaves a host unusable or a file mutated; a platform rejects the CPU cap; a real run on macOS contradicts the stubbed behaviour, with the probe passing there or a run giving no verdict; macOS gains a kernel memory limit an unprivileged process can set.
 ---
 
@@ -123,8 +123,7 @@ once the cap was removed.
 Option 2. The address-space cap protects against one failure, a runaway allocation. It is
 not what makes a verdict correct, and the measured runs on macOS gave verdicts without it.
 Losing the tool on every Mac, under Options 1 and 4, costs more than losing that one bound
-there. The time limit still applies on macOS, and a run that leaves the file mutated can
-still be restored from the ref.
+there.
 
 The watchdog gives macOS a weaker bound, with different semantics from Linux. It would make
 a memory bound required on every platform, which reverses this decision, so building it
