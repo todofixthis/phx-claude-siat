@@ -287,9 +287,7 @@ class ProjectTestCase(GitTestCase):
 
     def printed_commands(self, stderr: str) -> list[str]:
         """Return the recovery commands in what the tool printed, failing unless there are three."""
-        commands = [
-            line.strip() for line in stderr.splitlines() if line.startswith("    git -C ")
-        ]
+        commands = [line.strip() for line in stderr.splitlines() if line.startswith("    git ")]
         self.assertEqual(len(commands), 3, stderr)
         return commands
 
@@ -619,6 +617,22 @@ class RecoveryTests(ProjectTestCase):
                 mutate.EXIT_CAUGHT,
                 before[0],
             ),
+            again.stderr,
+        )
+
+    def test_a_file_deleted_after_a_kill_is_refused_by_the_ref_and_recreated(self):
+        """Where the file is deleted after the kill, the next run still refuses with the
+        three commands rather than "is not a file", and they bring the file back as it
+        was before the run."""
+        before = self.calc_bytes()
+        commands = self.printed_commands(self.kill_mid_run(self.project))
+        self.calc.unlink()
+        again = self.mutate_under_calc_tests(self.project)
+        refused = (again.returncode, self.printed_commands(again.stderr))
+        self.run_from_elsewhere(commands)
+        self.assertEqual(
+            (refused, self.calc_bytes(), self.refs()),
+            ((mutate.EXIT_REFUSED, commands), before, []),
             again.stderr,
         )
 

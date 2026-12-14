@@ -16,6 +16,13 @@ SKILL_FILE = Path(mutate.__file__).resolve().parent / "SKILL.md"
 MUTATE_FILE = Path(mutate.__file__).resolve()
 
 
+# `restore` as a Git subcommand, after any `-C <directory>` or `--no-pager`.
+RE_GIT_RESTORE = re.compile(r"\bgit(?:\s+-C\s+\S+|\s+--no-pager)*\s+restore\b")
+
+# The one sentence in SKILL.md that names the plain restore, to forbid it.
+PLAIN_RESTORE_BAN = "Never use a plain `git restore <file>`"
+
+
 def skill_text() -> str:
     """Return SKILL.md's text."""
     return SKILL_FILE.read_text(encoding="utf-8")
@@ -116,25 +123,33 @@ class RecoveryTests(unittest.TestCase):
         """SKILL.md names the namespace the tool keeps its snapshot refs in."""
         self.assertIn(mutate.REF_PREFIX, skill_text())
 
-    def test_shows_the_three_recovery_commands(self):
-        """Each command the tool prints to put a file back appears in SKILL.md, in the
-        tool's own words, with its shell quoting removed."""
-        commands = mutate.recovery_commands(
-            Path("<top>"), mutate.REF_PREFIX + "<id>", "<path>"
-        ).splitlines()
-        self.assertEqual(len(commands), 3)
-        for line in commands:
-            command = " ".join(shlex.split(line))
-            with self.subTest(command=command):
-                self.assertIn(command, skill_text())
+    def test_shows_the_three_recovery_commands_in_order(self):
+        """The commands the tool prints to put a file back appear in SKILL.md in the tool's
+        own words, with shell quoting removed, and in the tool's order."""
+        commands = [
+            " ".join(shlex.split(line))
+            for line in mutate.recovery_commands(
+                Path("<top>"), mutate.REF_PREFIX + "<id>", "<path>"
+            ).splitlines()
+        ]
+        text = skill_text()
+        positions = [text.find(command) for command in commands]
+        self.assertEqual(
+            (len(commands), -1 in positions, positions == sorted(positions)),
+            (3, False, True),
+            commands,
+        )
 
     def test_never_prescribes_a_plain_git_restore(self):
-        """A line of SKILL.md holding `restore --` also holds `--source=`: a restore without
-        a source takes the index, and discards an unstaged check."""
+        """No line of SKILL.md uses `restore` as a Git subcommand without `--source=`, which
+        restores from the index and discards an unstaged check. The one sentence that
+        forbids the plain form is exempt, and must be there."""
+        text = skill_text()
+        self.assertEqual(text.count(PLAIN_RESTORE_BAN), 1)
         bare = [
             line
-            for line in skill_text().splitlines()
-            if "restore --" in line and "--source=" not in line
+            for line in text.replace(PLAIN_RESTORE_BAN, "").splitlines()
+            if RE_GIT_RESTORE.search(line) and "--source=" not in line
         ]
         self.assertEqual(bare, [])
 

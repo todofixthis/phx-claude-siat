@@ -32,6 +32,7 @@ import io
 import json
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -3596,6 +3597,43 @@ class LocateTests(GitRepoTestCase):
         missing = self.repo / "missing.py"
         self.assertEqual(self.refusal(missing), f"{missing} is not a file")
 
+    def test_refuses_a_missing_file_with_the_ref_message_where_a_ref_is_left(self):
+        """After a kill, a file deleted since is refused as a present one would be: the
+        earlier run did not finish, with the commands that bring the file back."""
+        tracked = self.leave_killed()
+        self.path.unlink()
+        self.assertEqual(
+            self.refusal(self.path), existing_ref_message(tracked, holds_lock=False)
+        )
+
+    def test_refuses_a_file_whose_directory_went_with_it_by_the_ref(self):
+        """A file whose directory was deleted after the kill is found from the nearest
+        directory that still exists, and refused by the ref."""
+        nested = self.repo / "pkg" / "sub"
+        nested.mkdir(parents=True)
+        inner = nested / "module.py"
+        inner.write_text(SOURCE, encoding="utf-8")
+        self.git("add", "pkg")
+        self.commit("add nested")
+        tracked = locate(inner)
+        claim_ref(tracked, take_snapshot(tracked))
+        shutil.rmtree(self.repo / "pkg")
+        message = self.refusal(inner)
+        self.assertEqual(message, existing_ref_message(tracked, holds_lock=False))
+        self.assertIn("pkg/sub/module.py", message)
+
+    def test_refuses_a_missing_file_outside_a_work_tree_as_not_a_file(self):
+        """A missing file in a directory no repository holds is still not a file."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        missing = directory / "module.py"
+        self.assertEqual(self.refusal(missing), f"{missing} is not a file")
+
+    def test_refuses_a_directory_as_not_a_file_where_no_ref_is_left(self):
+        """A directory in the work tree, with no ref, is not a file."""
+        directory = self.repo / "pkg"
+        directory.mkdir()
+        self.assertEqual(self.refusal(directory), f"{directory} is not a file")
+
     def test_refuses_a_file_outside_a_work_tree(self):
         """A file in a directory no repository holds is refused with the tool untouched."""
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -3975,7 +4013,7 @@ class RecoveryCommandsTests(unittest.TestCase):
         top = Path("/work/tree")
         self.assertEqual(
             recovery_commands(top, REF_PREFIX + "abc", "pkg/mod.py"),
-            f"    git -C /work/tree diff {REF_PREFIX}abc -- pkg/mod.py\n"
+            f"    git --no-pager -C /work/tree diff {REF_PREFIX}abc -- pkg/mod.py\n"
             f"    git -C /work/tree restore --source={REF_PREFIX}abc --worktree -- pkg/mod.py\n"
             f"    git -C /work/tree update-ref -d {REF_PREFIX}abc",
         )
@@ -4024,6 +4062,30 @@ class RecoveryCommandsRunTests(GitRepoTestCase):
             (awkward.read_bytes(), snapshot_path(tracked.top, tracked.ref)),
             (SOURCE.encode(), None),
         )
+
+    def test_no_command_starts_a_pager_on_a_terminal(self):
+        """With stdout on a pseudo-terminal and a pager configured, none of the three
+        commands starts it, so none waits for a keypress in a harness that gives one."""
+        tracked = self.leave_killed()
+        marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "paged"
+        for line in recovery_commands(tracked.top, tracked.ref, tracked.relative).splitlines():
+            with self.subTest(line=line.strip()):
+                marker.unlink(missing_ok=True)
+                primary, secondary = os.openpty()
+                try:
+                    result = subprocess.run(
+                        ["sh", "-c", line.strip()],
+                        stdin=subprocess.DEVNULL,
+                        stdout=secondary,
+                        stderr=subprocess.PIPE,
+                        env=os.environ | {"GIT_PAGER": f"touch {marker}; cat", "PAGER": ""},
+                        check=False,
+                        timeout=30,
+                    )
+                finally:
+                    os.close(secondary)
+                    os.close(primary)
+                self.assertEqual((result.returncode, marker.exists()), (0, False))
 
 
 class FileIsLockedTests(SourceFileTestCase):
