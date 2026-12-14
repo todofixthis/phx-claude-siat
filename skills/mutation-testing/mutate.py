@@ -285,6 +285,11 @@ GIT_IDENTITY: Mapping[str, str] = {
 # Ends every refusal that comes before the tool has touched anything.
 NOTHING_DONE = "nothing was mutated and the test command was not run"
 
+# Printed once per run, before the baseline, where the system rejects the memory cap.
+MEMORY_CAP_REJECTED_NOTE = (
+    "this system does not accept a cap on address space, so the test command runs without one"
+)
+
 
 class Tracked(NamedTuple):
     """A file Git tracks, and where to find it."""
@@ -891,9 +896,13 @@ def set_capped_limit(kind: int, wanted: int) -> None:
     resource.setrlimit(kind, (limit, limit))
 
 
-def bound_child() -> None:
-    """Cap the child's address space and CPU time, so a runaway mutation cannot take the
-    machine, nor spin for ever once a kill the tool cannot catch has orphaned it.
+def bound_child(memory: bool) -> None:
+    """Cap the child's CPU time, and its address space where `memory` is set, so a runaway
+    mutation cannot take the machine, nor spin for ever once a kill the tool cannot catch
+    has orphaned it.
+
+    `memory` is what `memory_cap_applies` found: macOS rejects the address-space cap, and
+    setting it there would stop the test command starting at all.
 
     Mutating this away reports MISSED rather than CAUGHT, and the test is still worth
     keeping. A mutation run is itself capped, so its child inherits the same limit and a
@@ -901,18 +910,43 @@ def bound_child() -> None:
     capped process. Run standalone the test does catch removal, and the cap was verified
     directly: a child asking for 3 GiB raises MemoryError instead of taking the host.
     """
-    set_capped_limit(resource.RLIMIT_AS, MEMORY_LIMIT_BYTES)
+    # ADR 043: never set the address-space cap where the system rejects it.
+    if memory:
+        set_capped_limit(resource.RLIMIT_AS, MEMORY_LIMIT_BYTES)
     set_capped_limit(resource.RLIMIT_CPU, CPU_LIMIT_SECONDS)
 
 
-def start_child(mask: set[signal.Signals]) -> None:
+def start_child(mask: set[signal.Signals], memory: bool) -> None:
     """Run in the child before the test command: set its signal mask to `mask`, then cap it.
 
     The tool blocks the signals it catches while it forks, and a mask is inherited through
     the fork and the exec, so without this the test command would never see an interrupt.
+    `memory` is passed to `bound_child`.
     """
     signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    bound_child()
+    bound_child(memory)
+
+
+def memory_cap_applies() -> bool:
+    """Return whether a child can start under the address-space cap.
+
+    Starts a throwaway Python with the same `start_child` call the test command gets, so
+    what it finds is what the test command would meet. The cap is set in that child only;
+    the tool's own limits are never touched.
+    """
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        probe = subprocess.run(
+            (sys.executable, "-c", "pass"),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            preexec_fn=functools.partial(start_child, mask, True),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
 
 
 def stop_group(process: subprocess.Popen) -> None:
@@ -1037,6 +1071,7 @@ def run_tests(
     command: tuple[str, ...],
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
+    memory_cap: bool,
     started: Callable[[subprocess.Popen], None] | None = None,
     extra_env: Mapping[str, str] | None = None,
 ) -> tuple[int | None, str, str]:
@@ -1051,7 +1086,8 @@ def run_tests(
     None rather than a number marks the timeout, since every negative number is already
     the code of a child killed by that signal.
 
-    Bounded in time, in the memory the suite may take and in the output the tool holds,
+    Bounded in time, in the memory the suite may take where `memory_cap` is set, and in the
+    output the tool holds,
     because the mutation being tested is by definition a deliberate breakage: disabling a
     loop guard is a normal thing to try, and the result is a suite that never returns, or
     never stops printing. Unbounded, either ends as an out-of-memory kill — which is a
@@ -1091,7 +1127,7 @@ def run_tests(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                preexec_fn=functools.partial(start_child, earlier),  # noqa: PLW1509
+                preexec_fn=functools.partial(start_child, earlier, memory_cap),  # noqa: PLW1509
                 start_new_session=True,
                 # Colour codes on the `FAIL:` line would hide a real catch from
                 # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.
@@ -1147,6 +1183,8 @@ def summary_counts(stderr: str) -> tuple[int, int] | None:
 def check_baseline(
     command: tuple[str, ...],
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    *,
+    memory_cap: bool,
 ) -> tuple[int, int]:
     """Run the command once on the unmutated source, refusing where it does not pass.
 
@@ -1159,10 +1197,11 @@ def check_baseline(
 
     Where the command failed, was killed by `SIGKILL`, or printed no `Ran N tests` line,
     the end of its output goes to stderr first: the refusal says that it failed, and only
-    the output says why.
+    the output says why. `memory_cap` is passed to `run_tests`, and only where it is set
+    does a failing suite's refusal name that cap as the likely cause.
     """
     try:
-        code, stdout, stderr = run_tests(command, timeout)
+        code, stdout, stderr = run_tests(command, timeout, memory_cap=memory_cap)
     except CommandNotStarted as error:
         raise Refusal(
             f"the test command could not be started ({error}); nothing was mutated. Check "
@@ -1203,8 +1242,9 @@ def check_baseline(
             "without the mutation; nothing was mutated. Narrow it to tests that pass"
         )
         # Only for an exit code: under the address-space cap Python raises MemoryError,
-        # which fails tests, and never ends the suite by a signal.
-        if code > 0:
+        # which fails tests, and never ends the suite by a signal. Only where the cap was
+        # set: a suite run without it cannot have failed under it.
+        if code > 0 and memory_cap:
             message += (
                 ". Where the tests pass when run by hand, the tool's "
                 f"{MEMORY_LIMIT_BYTES // 2**30} GiB cap on address space is the likely cause"
@@ -1489,11 +1529,14 @@ def run_claimed(
     mutated: bytes,
     mtime_ns: int,
     command: tuple[str, ...],
+    *,
+    memory_cap: bool,
 ) -> tuple[int | None, str, str, tuple[int, int]]:
     """Claim the ref, run the baseline, write `mutated`, run the tests, put `original` back.
 
     Returns the mutated run's exit code, stdout and stderr, and the baseline's counts,
     for `report`. The caller holds the lock on the file and has installed the handlers.
+    `memory_cap` is passed to both runs.
 
     However this exits once the claim is made, the file is back and the ref is released,
     or the ref is kept and `NotRestored` says how to recover. The put-back and the release
@@ -1512,7 +1555,7 @@ def run_claimed(
         print_stderr(
             f"{KILLED_RUN_NOTE}\n{recovery_text(tracked.top, tracked.ref, tracked.relative)}"
         )
-        baseline = check_baseline(command)
+        baseline = check_baseline(command, memory_cap=memory_cap)
         try:
             unchanged = path.read_bytes() == original
         except FileNotFoundError:
@@ -1538,7 +1581,7 @@ def run_claimed(
         # it; the restored modification time covers a cache written all the same.
         try:
             code, stdout, stderr = run_tests(
-                command, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
+                command, memory_cap=memory_cap, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
             )
         except CommandNotStarted as error:
             # A refusal, as at the baseline; the `finally` below puts the file back.
@@ -1587,13 +1630,17 @@ def mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...]) 
     with file_lock(tracked.path):
         snapshot = take_snapshot(tracked)
         refuse_unrestorable(tracked, snapshot, original)
+        # ADR 043: a cap the system rejects is dropped, never a reason to refuse the run.
+        memory_cap = memory_cap_applies()
+        if not memory_cap:
+            print_stderr(MEMORY_CAP_REJECTED_NOTE)
         previous: dict[int, SignalHandler] = {}
         try:
             # Installed before the claim, so from the moment the ref exists a signal
             # releases it, and long before the write, so the file is put back too.
             install_handlers(raise_interrupted, previous)
             code, stdout, stderr, baseline = run_claimed(
-                tracked, snapshot, original, mutated, mtime_ns, command
+                tracked, snapshot, original, mutated, mtime_ns, command, memory_cap=memory_cap
             )
         finally:
             reinstate_handlers(previous)
