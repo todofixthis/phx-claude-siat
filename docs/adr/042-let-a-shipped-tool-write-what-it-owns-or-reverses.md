@@ -95,15 +95,16 @@ A run may make several such edits one after another. Each meets the conditions i
 replacement. The edit a consumer can lose work to is made by code with tests, not typed.
 **Cons:** A shipped tool writes to a file it does not own. For the length of one test
 run, the working tree holds a change nobody asked to keep. Only one such edit can be in
-progress in a work tree, and putting the file back overwrites anything an editor, a formatter,
-or another agent wrote to it during the run.
+progress in a work tree, and putting the file back overwrites anything an editor, a
+formatter, or another agent wrote to it during the run.
 **Risks:** A kill the tool cannot catch leaves the file edited until the caller runs the
 recovery commands, or the next run in that work tree refuses. An output that no later
 run executes, such as coverage data or a snapshot file, keeps what the test command
 derived from the edited code. While the ref exists, `git push --mirror` sends the
 snapshot, and the snapshot's objects stay in the repository until Git prunes them.
 Nothing stops the caller running the recovery commands under a run that is still going,
-which gives that run a wrong verdict; `git restore` takes no lock of the tool's. A later tool cites this kind for an edit it only mostly reverses.
+which gives that run a wrong verdict; `git restore` takes no lock of the tool's. A later
+tool cites this kind for an edit it only mostly reverses.
 
 ### Option 3: Mutate a copy of the tree
 
@@ -199,7 +200,8 @@ name exist.
   a file on a file system that cannot lock cannot be mutated.
 - The skill tells the agent to make sure no run is still going before it recovers. A
   harness can move a long command to the background without a signal, and the tool's
-  refusal of a second run is what tells a live run from one that did not finish.
+  refusal of a second run is what tells a live run from one that did not finish, so the
+  check is to start the tool again.
 - The skill and `.agents/rules/testing.md` tell the agent to recover after a kill with
   the commands the tool printed, which name the ref. A plain `git restore` of the file
   is still wrong: it restores from the index and discards the check under test.
