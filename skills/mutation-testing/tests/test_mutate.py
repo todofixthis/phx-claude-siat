@@ -85,6 +85,7 @@ from mutate import (
     copy_not_removed_message,
     default_state_dir,
     discard_copy,
+    file_mode,
     find_occurrences,
     git,
     guard_against_recursion,
@@ -100,6 +101,7 @@ from mutate import (
     recovery_arguments,
     ref_name,
     refuse_unowned,
+    refuse_unrestorable,
     reinstate_handlers,
     report,
     require_python,
@@ -108,8 +110,10 @@ from mutate import (
     restore_from_copy,
     run_tests,
     save_copy,
+    snapshot_path,
     stop_group,
     summary_counts,
+    take_snapshot,
     unexpected_failure_message,
     untrusted_copy_message,
 )
@@ -3949,6 +3953,160 @@ class GitTests(GitRepoTestCase):
         """A non-zero exit is returned for the caller to read."""
         result = git(self.repo, "rev-parse", "--verify", "--quiet", "refs/nothing")
         self.assertNotEqual(result.returncode, 0)
+
+
+class TakeSnapshotTests(GitRepoTestCase):
+    """Unit tests for ``take_snapshot()``: what the commit holds and what it leaves alone."""
+
+    def snapshot(self) -> str:
+        """Snapshot `module.py` and return the commit's hash."""
+        return take_snapshot(locate(self.path))
+
+    def test_the_commit_holds_only_the_file(self):
+        """With a second tracked file present, the commit's tree lists just the one."""
+        (self.repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "other.py")
+        self.commit("add other")
+        commit = self.snapshot()
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", commit), "module.py\n")
+
+    def test_the_commit_holds_the_working_bytes_not_the_staged_ones(self):
+        """One edit staged and another unstaged: the commit holds the file as it is on disk."""
+        self.path.write_text(SOURCE + "# staged\n", encoding="utf-8")
+        self.git("add", "module.py")
+        self.path.write_text(SOURCE + "# staged\n# unstaged\n", encoding="utf-8")
+        commit = self.snapshot()
+        self.assertEqual(self.git("show", f"{commit}:module.py"), self.path.read_text())
+
+    def test_does_not_change_the_index(self):
+        """The repository's own index file is byte for byte as it was."""
+        index = self.repo / ".git" / "index"
+        before = index.read_bytes()
+        self.snapshot()
+        self.assertEqual(index.read_bytes(), before)
+
+    def test_works_while_the_index_is_locked(self):
+        """A held `index.lock` does not stop a snapshot, since the real index is not used."""
+        (self.repo / ".git" / "index.lock").write_bytes(b"")
+        commit = self.snapshot()
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", commit), "module.py\n")
+
+    def test_works_with_an_intent_to_add_entry_elsewhere(self):
+        """An intent-to-add entry for another file does not stop a snapshot."""
+        (self.repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "-N", "other.py")
+        commit = self.snapshot()
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", commit), "module.py\n")
+
+    def test_names_the_file_in_the_commit_message(self):
+        """A path with a space and an accent reads back from the ref as written."""
+        name = "my módule.py"
+        (self.repo / name).write_text(SOURCE, encoding="utf-8")
+        self.git("add", name)
+        self.commit("add accented")
+        tracked = locate(self.repo / name)
+        commit = take_snapshot(tracked)
+        self.git("update-ref", tracked.ref, commit)
+        self.assertEqual(snapshot_path(tracked.top, tracked.ref), name)
+
+    def test_snapshot_parent_is_head(self):
+        """The commit sits on HEAD, so the snapshot hangs off history that already exists."""
+        commit = self.snapshot()
+        self.assertEqual(self.git("rev-parse", f"{commit}^"), self.git("rev-parse", "HEAD"))
+
+    def test_a_failing_git_command_is_a_refusal_carrying_stderr(self):
+        """A file Git cannot hash raises `Refusal` with Git's own message."""
+        tracked = locate(self.path)
+        self.path.unlink()
+        with self.assertRaises(Refusal) as caught:
+            take_snapshot(tracked)
+        self.assertIn("module.py", str(caught.exception))
+
+    def test_restore_from_the_snapshot_keeps_the_mode(self):
+        """A restore from the snapshot brings back bytes and the execute bit alike."""
+        self.path.chmod(0o755)
+        original = self.path.read_bytes()
+        executable = self.path.stat().st_mode & 0o111
+        commit = self.snapshot()
+        self.path.write_text("changed\n", encoding="utf-8")
+        self.path.chmod(0o644)
+        self.git("restore", f"--source={commit}", "--worktree", "--", "module.py")
+        self.assertEqual(
+            (self.path.read_bytes(), self.path.stat().st_mode & 0o111),
+            (original, executable),
+        )
+
+
+class SnapshotPathTests(GitRepoTestCase):
+    """Unit tests for ``snapshot_path()``."""
+
+    def test_snapshot_path_is_none_for_a_missing_ref(self):
+        """A ref that does not resolve gives `None`, not an error."""
+        self.assertIsNone(snapshot_path(self.repo, REF_PREFIX + "missing"))
+
+
+class FileModeTests(GitRepoTestCase):
+    """Unit tests for ``file_mode()``: the mode the snapshot records."""
+
+    def test_takes_an_executable_bit_from_the_file(self):
+        """An unstaged chmod 755 is recorded as `100755`."""
+        self.path.chmod(0o755)
+        self.assertEqual(file_mode(locate(self.path)), "100755")
+
+    def test_takes_a_removed_bit_from_the_file(self):
+        """An index holding 755 and a file at 644, unstaged, gives `100644`."""
+        self.git("update-index", "--chmod=+x", "module.py")
+        self.path.chmod(0o644)
+        self.assertEqual(file_mode(locate(self.path)), "100644")
+
+    def test_takes_the_index_mode_where_file_mode_is_off(self):
+        """With `core.fileMode` false the index's mode wins over the file's."""
+        self.git("update-index", "--chmod=+x", "module.py")
+        self.git("config", "core.fileMode", "false")
+        self.path.chmod(0o644)
+        self.assertEqual(file_mode(locate(self.path)), "100755")
+
+
+class RefuseUnrestorableTests(GitRepoTestCase):
+    """Unit tests for ``refuse_unrestorable()``: whether Git can put the bytes back."""
+
+    def check(self, original: bytes) -> None:
+        """Write `original`, snapshot it and run the check as the tool would."""
+        self.path.write_bytes(original)
+        tracked = locate(self.path)
+        refuse_unrestorable(tracked, take_snapshot(tracked), original)
+
+    def test_accepts_a_plain_file(self):
+        """The untouched fixture passes, so each refusal below is the one thing broken."""
+        self.check(SOURCE.encode())
+
+    def test_accepts_crlf_under_autocrlf(self):
+        """A file wholly CRLF round-trips under `core.autocrlf`."""
+        self.git("config", "core.autocrlf", "true")
+        self.check(b"a\r\nb\r\n")
+
+    def test_refuses_mixed_line_endings_under_autocrlf(self):
+        """Mixed endings do not round-trip, and the message names line endings."""
+        self.git("config", "core.autocrlf", "true")
+        with self.assertRaises(Refusal) as caught:
+            self.check(b"a\r\nb\n")
+        self.assertIn("byte for byte", str(caught.exception))
+        self.assertIn("line endings", str(caught.exception))
+
+    def test_refuses_a_clean_filter_that_does_not_round_trip(self):
+        """A clean filter that upper-cases the file cannot be undone."""
+        (self.repo / ".gitattributes").write_text("*.py filter=upper\n", encoding="utf-8")
+        self.git("config", "filter.upper.clean", "tr a-z A-Z")
+        self.git("config", "filter.upper.smudge", "cat")
+        with self.assertRaises(Refusal) as caught:
+            self.check(b"abc\n")
+        self.assertIn("`filter`", str(caught.exception))
+
+    def test_refuses_unexpanded_ident(self):
+        """An `ident` attribute expands `$Id$` on checkout, so the bytes differ."""
+        (self.repo / ".gitattributes").write_text("*.py ident\n", encoding="utf-8")
+        with self.assertRaises(Refusal):
+            self.check(b"# $Id$\n")
 
 
 if __name__ == "__main__":
