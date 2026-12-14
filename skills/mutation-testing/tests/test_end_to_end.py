@@ -14,8 +14,11 @@ attempt fits in its second, and fail only where none has by a deadline, rather t
 without the cache ever being tested.
 
 Every path is absolute and the test command names the project with `-s` and `-t`, so
-nothing here chdirs. The tool's state directory is a second temporary directory, set
-through `XDG_STATE_HOME`, so no test reads or writes the user's real saved copies.
+nothing here chdirs; the tool finds the repository from the file it is given (ADR 024).
+Each project is a Git repository of its own in a temporary directory, built with the
+user's Git configuration kept out, so no test leaves a ref or a change anywhere else. The
+recovery tests run the commands the tool printed from `/`, as a caller in another
+directory would.
 """
 
 import os
@@ -29,7 +32,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 import mutate
-from tests.test_mutate import TOOL_SIGNALS, WAIT_SECONDS, kill_quietly, stopped
+from tests.test_mutate import (
+    TOOL_SIGNALS,
+    WAIT_FOR_LIVE_RUN,
+    WAIT_SECONDS,
+    GitTestCase,
+    kill_quietly,
+    stopped,
+)
 
 # The tool as a consumer runs it, rather than the imported module.
 MUTATE_PATH = Path(mutate.__file__)
@@ -82,6 +92,11 @@ COVERED_CASE = (
     "(test_calc.CalcTests.test_clamps_a_negative_value_to_zero)"
 )
 
+# A test module that passes against the original `clamp`; against a mutation of it, it
+# records its process ID and sleeps, so the tool can be killed while the file is mutated.
+HANG_TEST_NAME = "test_hang.py"
+HANG_SECONDS = 30
+
 # The bound on a whole run of the tool: two short suites and a restore.
 TOOL_TIMEOUT_SECONDS = 120.0
 
@@ -108,35 +123,40 @@ def start_of_a_second() -> float:
     return second
 
 
-class ProjectTestCase(unittest.TestCase):
-    """A project of `calc.py` and its unittest suite, plus a state directory for the tool."""
+class ProjectTestCase(GitTestCase):
+    """A Git repository holding a project of `calc.py` and its unittest suite, committed."""
 
     def setUp(self) -> None:
-        self.project = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.state_home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        super().setUp()
+        self.project = self.repo = self.make_repo()
+        self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.calc = self.project / "calc.py"
         self.calc.write_text(CALC_SOURCE, encoding="utf-8")
         (self.project / "test_calc.py").write_text(TEST_CALC_SOURCE, encoding="utf-8")
-        self.suite = (
+        self.git("add", "-A")
+        self.commit("add the project")
+        self.suite = self.discover(self.project)
+
+    def discover(self, project: Path) -> tuple[str, ...]:
+        """The command that runs every test module in `project`."""
+        return (
             sys.executable,
             "-m",
             "unittest",
             "discover",
             "-s",
-            str(self.project),
+            str(project),
             "-t",
-            str(self.project),
+            str(project),
         )
 
     def environment(self) -> dict[str, str]:
-        """The environment every process gets: bytecode allowed, the test's state directory."""
-        environment = {
+        """The environment every process gets: the fixture's Git settings, bytecode allowed."""
+        return {
             name: value
             for name, value in os.environ.items()
             if name != "PYTHONDONTWRITEBYTECODE"
         }
-        environment["XDG_STATE_HOME"] = str(self.state_home)
-        return environment
 
     def tool_command(self, *args: str) -> tuple[str, ...]:
         """The command line that runs the tool with `args`."""
@@ -193,6 +213,116 @@ class ProjectTestCase(unittest.TestCase):
         """Read `calc.py` back as bytes."""
         return self.calc.read_bytes()
 
+    def add_hanging_test(self) -> None:
+        """Commit `HANG_TEST_NAME` to the project, for a run that is to be killed."""
+        pid_file = self.scratch / "suite.pid"
+        partial = self.scratch / "suite.pid.partial"
+        (self.project / HANG_TEST_NAME).write_text(
+            "import os\n"
+            "import time\n"
+            "import unittest\n"
+            "\n"
+            "from calc import clamp\n"
+            "\n"
+            "\n"
+            "class HangTests(unittest.TestCase):\n"
+            "    def test_hangs_while_mutated(self):\n"
+            "        if clamp(-1) != 0:\n"
+            f"            with open({str(partial)!r}, 'w') as handle:\n"
+            "                handle.write(str(os.getpid()))\n"
+            f"            os.replace({str(partial)!r}, {str(pid_file)!r})\n"
+            f"            time.sleep({HANG_SECONDS})\n",
+            encoding="utf-8",
+        )
+        self.git("add", HANG_TEST_NAME)
+        self.commit("add the hanging test")
+
+    def kill_mid_run(self, project: Path) -> str:
+        """Kill the tool with `SIGKILL` while `calc.py` in `project` holds a mutation.
+
+        The run's test command is the hanging test alone, so `add_hanging_test` comes
+        first. The suite the kill orphaned is stopped too. Returns what the tool printed
+        to stderr before it died.
+        """
+        pid_file = self.scratch / "suite.pid"
+        log = self.scratch / "tool.stderr"
+        with log.open("wb") as stderr:
+            tool = subprocess.Popen(
+                self.tool_command(
+                    "--file",
+                    str(project / "calc.py"),
+                    "--anchor",
+                    SAME_LENGTH_ANCHOR,
+                    "--with",
+                    SAME_LENGTH_REPLACEMENT,
+                    "--",
+                    *self.discover(project),
+                    "-p",
+                    HANG_TEST_NAME,
+                ),
+                env=self.environment(),
+                # The test starts no threads, so a preexec_fn is safe here.
+                preexec_fn=reset_signals,  # noqa: PLW1509
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+            )
+        self.addCleanup(tool.wait, WAIT_SECONDS)
+        # `Popen.kill` does nothing once the tool is reaped, so it cannot reach a reused PID.
+        self.addCleanup(tool.kill)
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not pid_file.exists():
+            if tool.poll() is not None:
+                self.fail(f"the tool exited {tool.returncode} before the suite slept")
+            if time.monotonic() >= deadline:
+                self.fail("the mutated suite never started sleeping")
+            time.sleep(0.02)
+        suite = int(pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, suite)
+        tool.kill()
+        tool.wait(timeout=WAIT_SECONDS)
+        os.killpg(os.getpgid(suite), signal.SIGKILL)
+        self.assertTrue(stopped(suite))
+        return log.read_text(encoding="utf-8")
+
+    def printed_commands(self, stderr: str) -> list[str]:
+        """Return the recovery commands in what the tool printed, failing unless there are three."""
+        commands = [
+            line.strip() for line in stderr.splitlines() if line.startswith("    git -C ")
+        ]
+        self.assertEqual(len(commands), 3, stderr)
+        return commands
+
+    def run_from_elsewhere(self, commands: list[str]) -> None:
+        """Run each command with `sh -c` from `/`, as pasted into a shell in another directory."""
+        for command in commands:
+            result = subprocess.run(
+                ["sh", "-c", command],
+                capture_output=True,
+                check=False,
+                cwd="/",
+                env=self.environment(),
+                stdin=subprocess.DEVNULL,
+                text=True,
+                timeout=WAIT_SECONDS,
+            )
+            self.assertEqual(result.returncode, 0, f"{command}: {result.stderr}")
+
+    def mutate_under_calc_tests(self, project: Path) -> subprocess.CompletedProcess:
+        """Disable `clamp`'s check in `project`, with `test_calc.py` alone as the suite."""
+        return self.run_tool(
+            "--file",
+            str(project / "calc.py"),
+            "--anchor",
+            COVERED_ANCHOR,
+            "--with",
+            DISABLED,
+            "--",
+            *self.discover(project),
+            "-p",
+            "test_calc.py",
+        )
+
 
 class VerdictTests(ProjectTestCase):
     """Each verdict the tool gives, reached through a real unittest run."""
@@ -231,14 +361,15 @@ class VerdictTests(ProjectTestCase):
         )
 
     def test_writes_nothing_else_in_the_project(self):
-        """The tool keeps its copy outside the tree; only the interpreter's cache may appear."""
+        """The tool keeps its snapshot in the repository, not the work tree; only the
+        interpreter's cache may appear there."""
 
         def listing() -> list[str]:
-            """Name every path in the project, bar the interpreter's bytecode cache."""
+            """Name every path in the work tree, bar the interpreter's bytecode cache."""
             return sorted(
                 str(entry.relative_to(self.project))
                 for entry in self.project.rglob("*")
-                if "__pycache__" not in entry.relative_to(self.project).parts
+                if not {"__pycache__", ".git"} & set(entry.relative_to(self.project).parts)
             )
 
         before = listing()
@@ -434,66 +565,113 @@ class BytecodeTests(ProjectTestCase):
 
     def test_a_mutation_just_after_caching_runs_until_killed(self):
         """A mutation written soon after the original was cached must still be what runs, so
-        the suite hangs until killed; `--restore` then leaves a project whose suite passes."""
-        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        pid_file = scratch / "suite.pid"
-        partial = scratch / "suite.pid.partial"
-        # Passes against the original; against the mutation, records the suite's PID and
-        # sleeps, so the tool can be killed while the file is mutated.
-        (self.project / "test_hang.py").write_text(
-            "import os\n"
-            "import time\n"
-            "import unittest\n"
-            "\n"
-            "from calc import clamp\n"
-            "\n"
-            "\n"
-            "class HangTests(unittest.TestCase):\n"
-            "    def test_hangs_while_mutated(self):\n"
-            "        if clamp(-1) != 0:\n"
-            f"            with open({str(partial)!r}, 'w') as handle:\n"
-            "                handle.write(str(os.getpid()))\n"
-            f"            os.replace({str(partial)!r}, {str(pid_file)!r})\n"
-            "            time.sleep(30)\n",
-            encoding="utf-8",
-        )
+        the suite hangs until killed; the printed commands then leave a project whose suite
+        passes."""
+        self.add_hanging_test()
         self.cache_calc()
-        tool = subprocess.Popen(
-            self.tool_command(
-                "--file",
-                str(self.calc),
-                "--anchor",
-                SAME_LENGTH_ANCHOR,
-                "--with",
-                SAME_LENGTH_REPLACEMENT,
-                "--",
-                *self.suite,
-            ),
-            env=self.environment(),
-            # The test starts no threads, so a preexec_fn is safe here.
-            preexec_fn=reset_signals,  # noqa: PLW1509
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self.addCleanup(tool.wait, WAIT_SECONDS)
-        # `Popen.kill` does nothing once the tool is reaped, so it cannot reach a reused PID.
-        self.addCleanup(tool.kill)
-        deadline = time.monotonic() + WAIT_SECONDS
-        while not pid_file.exists():
-            if tool.poll() is not None:
-                self.fail(f"the tool exited {tool.returncode} before the suite slept")
-            if time.monotonic() >= deadline:
-                self.fail("the mutated suite never started sleeping")
-            time.sleep(0.02)
-        suite = int(pid_file.read_text(encoding="utf-8"))
-        self.addCleanup(kill_quietly, suite)
-        tool.kill()
-        tool.wait(timeout=WAIT_SECONDS)
-        os.killpg(os.getpgid(suite), signal.SIGKILL)
-        self.assertTrue(stopped(suite))
-        self.assertEqual(self.run_tool("--file", str(self.calc), "--restore").returncode, 0)
+        printed = self.kill_mid_run(self.project)
+        self.run_from_elsewhere(self.printed_commands(printed))
         self.assertEqual(self.run_suite().returncode, 0)
+
+
+class RecoveryTests(ProjectTestCase):
+    """After a kill the tool cannot catch, the commands it printed are the way back."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.add_hanging_test()
+
+    def test_recovers_with_the_printed_commands_after_sigkill(self):
+        """The file has a staged change, an unstaged one and an unstaged execute bit: after
+        the kill it holds the mutation and the ref exists, and the three printed commands
+        put back its bytes and its mode, leave the index and `git status` as they were,
+        and free the work tree for a run that gives a verdict."""
+        self.calc.write_text(CALC_SOURCE + "# staged\n", encoding="utf-8")
+        self.git("add", "calc.py")
+        self.calc.write_text(CALC_SOURCE + "# staged\n# unstaged\n", encoding="utf-8")
+        self.calc.chmod(0o755)
+        # Run once first, so the interpreter's cache is already in `git status`.
+        self.assertEqual(self.run_suite().returncode, 0)
+
+        def state() -> tuple[bytes, int, str, str]:
+            """The file's bytes and execute bit, `git status` and what is staged."""
+            return (
+                self.calc_bytes(),
+                self.calc.stat().st_mode & 0o100,
+                self.git("status", "--porcelain"),
+                self.git("diff", "--cached"),
+            )
+
+        before = state()
+        printed = self.kill_mid_run(self.project)
+        killed = (
+            SAME_LENGTH_REPLACEMENT.encode() in self.calc_bytes(),
+            self.refs(),
+        )
+        self.run_from_elsewhere(self.printed_commands(printed))
+        recovered = (state(), self.refs())
+        again = self.mutate_under_calc_tests(self.project)
+        self.assertEqual(
+            (killed, recovered, again.returncode, self.calc_bytes()),
+            (
+                (True, [mutate.ref_name(self.project)]),
+                (before, []),
+                mutate.EXIT_CAUGHT,
+                before[0],
+            ),
+            again.stderr,
+        )
+
+    def test_the_next_run_after_a_kill_refuses_with_the_same_commands(self):
+        """A caller that lost the commands gets them again by starting the tool again, with
+        exit 2 and the file left as the kill left it."""
+        commands = self.printed_commands(self.kill_mid_run(self.project))
+        mutated = self.calc_bytes()
+        again = self.mutate_under_calc_tests(self.project)
+        self.assertEqual(
+            (
+                again.returncode,
+                self.printed_commands(again.stderr),
+                WAIT_FOR_LIVE_RUN in again.stderr,
+                self.calc_bytes(),
+            ),
+            (mutate.EXIT_REFUSED, commands, False, mutated),
+        )
+
+
+class WorkTreeTests(ProjectTestCase):
+    """Each work tree of a repository has a ref of its own, which every work tree's `git gc` keeps."""
+
+    def test_a_linked_work_tree_has_its_own_ref_and_survives_gc(self):
+        """A run killed in a linked work tree leaves that tree's ref: a `git gc` in the main
+        work tree keeps the snapshot, a run in the main work tree is not refused, and the
+        commands printed in the linked tree still put its file back."""
+        self.add_hanging_test()
+        linked = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "linked"
+        self.git("worktree", "add", "--quiet", "-b", "linked", str(linked))
+        printed = self.kill_mid_run(linked)
+        left = self.refs()
+        self.git("gc", "--quiet", "--prune=now")
+        main = self.mutate_under_calc_tests(self.project)
+        mutated = SAME_LENGTH_REPLACEMENT.encode() in (linked / "calc.py").read_bytes()
+        self.run_from_elsewhere(self.printed_commands(printed))
+        self.assertEqual(
+            (
+                left,
+                main.returncode,
+                mutated,
+                (linked / "calc.py").read_bytes(),
+                self.refs(),
+            ),
+            (
+                [mutate.ref_name(linked)],
+                mutate.EXIT_CAUGHT,
+                True,
+                CALC_SOURCE.encode(),
+                [],
+            ),
+            main.stderr,
+        )
 
 
 if __name__ == "__main__":
