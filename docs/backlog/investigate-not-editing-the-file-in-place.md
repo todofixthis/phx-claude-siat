@@ -41,8 +41,9 @@ its safety copy into Git, which removed the copy store, the state directory, its
   file system that cannot lock;
 - a moved modification time and `PYTHONDONTWRITEBYTECODE`, to keep stale bytecode from
   running;
-- caps on the suite's CPU time and, where the system accepts it, its address space, so
-  that an orphaned suite stops.
+- a cap on the test command's CPU time, so that a test command orphaned by a kill stops;
+- a cap on its address space where the system accepts one, so that a runaway mutation
+  cannot take the host's memory.
 
 The move to Git also added a cost that a design which never writes the file would not
 have: the file must be tracked, in a repository with a commit. And as before, every other
