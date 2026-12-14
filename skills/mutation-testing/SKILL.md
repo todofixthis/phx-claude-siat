@@ -191,9 +191,9 @@ nothing where there is none:
 rm -f <top>/<directory>/__pycache__/<name>.*.pyc
 ```
 
-Here `<path>` is `<directory>/<name>.py`; for a file at the top, drop `<directory>/`. Then
-stop any test command the killed run left running, as below, and run the refused
-mutation again.
+Here `<path>` is `<directory>/<name>.py`; for a file at the top, drop `<directory>/`.
+Quote `<top>` as the printed commands do. Then stop any test command the killed run left
+running, as below, and run the refused mutation again.
 
 Never use a plain `git restore <file>`: it restores from the index and discards the check
 under test.
