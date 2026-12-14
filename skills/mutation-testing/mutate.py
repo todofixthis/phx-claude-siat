@@ -417,6 +417,82 @@ def locate(path: Path) -> Tracked:
     return Tracked(path=resolved, top=top, relative=relative, ref=ref_name(top))
 
 
+def file_mode(tracked: Tracked) -> str:
+    """Return the Git mode to record for the file: `100755` or `100644`.
+
+    The mode comes from the file itself, since an unstaged `chmod` is the change the
+    snapshot must keep. Where `core.fileMode` is false the file system's bits mean
+    nothing, so the mode the index holds is used instead.
+    """
+    setting = git(tracked.top, "config", "--type=bool", "core.fileMode")
+    if setting.stdout.strip() == b"false":
+        listing = git(
+            tracked.top, "--literal-pathspecs", "ls-files", "-s", "--", tracked.relative
+        )
+        fields = listing.stdout.split(maxsplit=1)
+        if fields and fields[0] == b"100755":
+            return "100755"
+        return "100644"
+    if tracked.path.stat().st_mode & 0o111:
+        return "100755"
+    return "100644"
+
+
+def take_snapshot(tracked: Tracked) -> str:
+    """Commit the file as it is on disk, alone, and return the commit's full hash.
+
+    The tree is built in a temporary index outside the repository, so the repository's
+    own index is neither read nor written and a lock on it does not matter. The commit's
+    message is the file's path from the top of the work tree.
+    """
+
+    def run(*arguments: str, env: Mapping[str, str] | None = None) -> str:
+        result = git(tracked.top, *arguments, env=env)
+        if result.returncode != 0:
+            reason = result.stderr.decode("utf-8", "replace").strip()
+            raise Refusal(f"git {arguments[0]} failed: {reason}; {NOTHING_DONE}")
+        return result.stdout.decode("utf-8", "replace").strip()
+
+    blob = run(
+        "--literal-pathspecs",
+        "hash-object",
+        "-w",
+        f"--path={tracked.relative}",
+        "--",
+        str(tracked.path),
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        index = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+        run(
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"{file_mode(tracked)},{blob},{tracked.relative}",
+            env=index,
+        )
+        tree = run("write-tree", env=index)
+    return run("commit-tree", tree, "-p", "HEAD", "-m", tracked.relative, env=GIT_IDENTITY)
+
+
+def snapshot_path(top: Path, ref: str) -> str | None:
+    """Return the file path a snapshot ref was taken of, or `None` where it does not resolve."""
+    result = git(top, "log", "-1", "--format=%B", ref, "--")
+    if result.returncode != 0:
+        return None
+    return os.fsdecode(result.stdout).rstrip("\n")
+
+
+def refuse_unrestorable(tracked: Tracked, snapshot: str, original: bytes) -> None:
+    """Refuse unless Git would give back exactly `original` from the snapshot."""
+    result = git(tracked.top, "cat-file", "--filters", f"{snapshot}:{tracked.relative}")
+    if result.returncode != 0 or result.stdout != original:
+        raise Refusal(
+            f"Git cannot restore {tracked.path} byte for byte: what it would write back "
+            f"differs from the file. Mixed line endings under `core.autocrlf`, or a "
+            f"`filter` or `ident` attribute, are the usual causes; {NOTHING_DONE}"
+        )
+
+
 class CommandNotStarted(Exception):
     """The test command did not start; `str()` is the error that stopped it.
 
