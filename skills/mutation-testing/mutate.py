@@ -493,6 +493,133 @@ def refuse_unrestorable(tracked: Tracked, snapshot: str, original: bytes) -> Non
         )
 
 
+def recovery_commands(top: Path, ref: str, relative: str) -> str:
+    """Return the three commands that undo a run that did not finish, one per line.
+
+    In order: show what the restore will undo, put the file back from the snapshot, delete
+    the ref. Each is indented four spaces and quoted for a shell, since the reader pastes
+    them, and `-C` makes them work from any directory.
+    """
+    directory = shlex.quote(str(top))
+    name = shlex.quote(relative)
+    return "\n".join(
+        f"    {command}"
+        for command in (
+            f"git -C {directory} diff {ref} -- {name}",
+            f"git -C {directory} restore --source={ref} --worktree -- {name}",
+            f"git -C {directory} update-ref -d {ref}",
+        )
+    )
+
+
+def recovery_text(top: Path, ref: str, relative: str) -> str:
+    """Say what the recovery commands do, give them, and say what to do on an index lock."""
+    return (
+        "Run these in order; the first shows what the restore will undo:\n"
+        f"{recovery_commands(top, ref, relative)}\n"
+        "If the second command reports that the index is locked, wait for the other Git "
+        "command and run it again."
+    )
+
+
+def file_is_locked(path: Path) -> bool:
+    """Return whether another descriptor holds the lock on `path`.
+
+    Tries the lock on a fresh descriptor and releases it at once. True only where the lock
+    is held; a file that is missing or cannot be opened holds none we can see.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def ref_resolves(tracked: Tracked) -> bool:
+    """Return whether the work tree's snapshot ref exists."""
+    return git(tracked.top, "rev-parse", "--verify", "--quiet", tracked.ref).returncode == 0
+
+
+def existing_ref_message(tracked: Tracked, *, holds_lock: bool) -> str:
+    """Say why the ref's presence stops this run, and what to do about it.
+
+    A lock held on the file the ref names means a live run is mutating it: wait, with no
+    commands, since the restore would undo that run's mutation under it. Otherwise the run
+    died, and the commands put its file back. `flock` conflicts between two descriptors in
+    one process, so where `holds_lock` and the ref names this run's own file, the lock seen
+    is this run's: it says nothing about the earlier run, which is taken as dead.
+    """
+    path = snapshot_path(tracked.top, tracked.ref)
+    if not path:
+        return (
+            f"the ref {tracked.ref} exists but names no file, so a run did not finish and "
+            "some file may still hold its mutation; nothing was changed. "
+            f"{recovery_text(tracked.top, tracked.ref, tracked.relative)}"
+        )
+    own_lock = holds_lock and path == tracked.relative
+    if not own_lock and file_is_locked(tracked.top / path):
+        return (
+            f"another run of this tool is mutating {path} in this work tree; nothing was "
+            "changed. That run puts the file back itself: wait for it to exit, then run "
+            "this one again"
+        )
+    return (
+        f"an earlier run on {path} did not finish, so that file may still hold its "
+        f"mutation; nothing was changed. {recovery_text(tracked.top, tracked.ref, path)}"
+    )
+
+
+def refuse_existing_ref(tracked: Tracked) -> None:
+    """Refuse where the work tree's snapshot ref exists.
+
+    Called before the file is read or locked: after a kill the file holds the mutation, so
+    the anchor lookup would otherwise refuse for the wrong reason.
+    """
+    if ref_resolves(tracked):
+        raise Refusal(existing_ref_message(tracked, holds_lock=False))
+
+
+def claim_ref(tracked: Tracked, snapshot: str) -> None:
+    """Point the ref at `snapshot`, refusing where the ref already exists.
+
+    The empty old value makes Git refuse an existing ref, so this is the guard against a
+    race lost after `refuse_existing_ref` looked. The caller holds the file's lock.
+    """
+    result = git(tracked.top, "update-ref", tracked.ref, snapshot, "")
+    if result.returncode == 0:
+        return
+    if ref_resolves(tracked):
+        raise Refusal(existing_ref_message(tracked, holds_lock=True))
+    reason = result.stderr.decode("utf-8", "replace").strip()
+    raise Refusal(f"git update-ref failed: {reason}; {NOTHING_DONE}")
+
+
+def release_ref(tracked: Tracked, snapshot: str) -> None:
+    """Delete the ref this run claimed; raise `NotRestored` where Git will not.
+
+    Returns where the ref does not resolve, since a signal can arrive before the claim
+    lands. Deleting with the snapshot as the old value leaves a ref that has moved.
+    """
+    if not ref_resolves(tracked):
+        return
+    result = git(tracked.top, "update-ref", "-d", tracked.ref, snapshot)
+    if result.returncode != 0:
+        reason = result.stderr.decode("utf-8", "replace").strip()
+        raise NotRestored(
+            f"{tracked.path} was put back, but the ref {tracked.ref} was not deleted "
+            f"({reason}). Delete it with:\n"
+            f"{recovery_commands(tracked.top, tracked.ref, tracked.relative).splitlines()[2]}"
+        )
+
+
 class CommandNotStarted(Exception):
     """The test command did not start; `str()` is the error that stopped it.
 
@@ -1588,22 +1715,15 @@ def run_lock(state_dir: Path) -> Iterator[None]:
 def file_lock(path: Path) -> Iterator[None]:
     """Hold a lock on the file to mutate itself, refusing where it cannot be written.
 
-    The run lock belongs to a state directory, and two runs under different state
-    directories share neither it nor a copy: the second would take the first one's
-    mutation for the original, and put that back. So the file is locked too, with
-    `flock`, from before the baseline until the file is back and its copy deleted.
+    The file is locked with `flock` from before the baseline until the file is back and
+    its copy deleted, so a second run sees a live one and not a dead one's leftovers.
 
     Opened for reading and writing, which is also how a file the user cannot write is
     found before the baseline runs and before a copy is saved. The descriptor is not
     inheritable, so the test command never holds the lock.
 
-    Where the file system cannot lock at all, the run goes on without this lock: it
-    guards a rare case, and the file has nowhere else to be.
-
-    What this lock does not close: a run killed under one state directory holds no lock
-    once it is dead, and its copy is in that state directory. A run started afterwards
-    under another state directory sees no lock and no copy, and takes the mutation the
-    killed run left for the original.
+    Where the file system cannot lock at all, the run is refused: the lock is how a live
+    run is told from one that did not finish.
     """
     try:
         descriptor = os.open(path, os.O_RDWR)
@@ -1617,16 +1737,21 @@ def file_lock(path: Path) -> Iterator[None]:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise Refusal(
-                f"another run of this tool, under another state directory, is mutating "
-                f"{path}; nothing was changed. That run puts the file back itself: wait "
-                "for it to exit, then run this one again"
+                f"another run of this tool is mutating {path} in this work tree; nothing was "
+                "changed. That run puts the file back itself: wait for it to exit, then run "
+                "this one again"
             ) from error
         except OSError as error:
-            if error.errno not in (errno.ENOLCK, errno.EOPNOTSUPP):
+            if error.errno in (errno.ENOLCK, errno.EOPNOTSUPP):
                 raise Refusal(
-                    f"cannot lock {path} ({error}); nothing was mutated and the test "
-                    "command was not run"
+                    f"this file system cannot lock {path}, and the tool needs the lock to "
+                    "tell a live run from one that did not finish; nothing was mutated and "
+                    "the test command was not run"
                 ) from error
+            raise Refusal(
+                f"cannot lock {path} ({error}); nothing was mutated and the test "
+                "command was not run"
+            ) from error
         yield
     finally:
         os.close(descriptor)

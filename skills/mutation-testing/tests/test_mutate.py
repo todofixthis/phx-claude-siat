@@ -77,14 +77,18 @@ from mutate import (
     NotRestored,
     OutputTail,
     Refusal,
+    Tracked,
     capped_limit,
     check_baseline,
     child_has_exited,
+    claim_ref,
     copy_dir,
     copy_exists_message,
     copy_not_removed_message,
     default_state_dir,
     discard_copy,
+    file_is_locked,
+    file_lock,
     file_mode,
     find_occurrences,
     git,
@@ -99,10 +103,14 @@ from mutate import (
     put_back,
     read_until_exit,
     recovery_arguments,
+    recovery_commands,
+    recovery_text,
     ref_name,
+    refuse_existing_ref,
     refuse_unowned,
     refuse_unrestorable,
     reinstate_handlers,
+    release_ref,
     report,
     require_python,
     resolve_command,
@@ -3028,30 +3036,6 @@ class MutateTests(StateDirTestCase):
                     (True, False, SOURCE, []),
                 )
 
-    def test_carries_on_where_the_file_itself_cannot_be_locked(self):
-        """A file system with no locks leaves no other place to keep the source, so the run
-        goes on without that lock."""
-        real_flock = fcntl.flock
-        source = os.stat(self.path)
-
-        for number in (errno.ENOLCK, errno.EOPNOTSUPP):
-
-            def no_lock_on_the_source(
-                descriptor: int, operation: int, number: int = number
-            ) -> None:
-                """Fail to lock the fixture, and lock anything else as usual."""
-                found = os.fstat(descriptor)
-                if (found.st_dev, found.st_ino) == (source.st_dev, source.st_ino):
-                    raise OSError(number, os.strerror(number))
-                real_flock(descriptor, operation)
-
-            with (
-                self.subTest(number=number),
-                unittest.mock.patch("mutate.fcntl.flock", side_effect=no_lock_on_the_source),
-            ):
-                code, printed = self.run_mutate(PASSES)
-                self.assertEqual((code, VERDICT_MISSED in printed), (1, True))
-
     def test_refuses_where_locking_the_file_fails_some_other_way(self):
         """Only a file system that cannot lock is passed over; any other failure stops the run."""
         real_flock = fcntl.flock
@@ -4107,6 +4091,304 @@ class RefuseUnrestorableTests(GitRepoTestCase):
         (self.repo / ".gitattributes").write_text("*.py ident\n", encoding="utf-8")
         with self.assertRaises(Refusal):
             self.check(b"# $Id$\n")
+
+
+class RecoveryCommandsTests(unittest.TestCase):
+    """Unit tests for ``recovery_commands()`` and ``recovery_text()``."""
+
+    def test_lists_diff_restore_and_delete_in_order(self):
+        """Three lines, four-space indented: the diff, the restore, then the ref's deletion."""
+        top = Path("/work/tree")
+        self.assertEqual(
+            recovery_commands(top, REF_PREFIX + "abc", "pkg/mod.py"),
+            f"    git -C /work/tree diff {REF_PREFIX}abc -- pkg/mod.py\n"
+            f"    git -C /work/tree restore --source={REF_PREFIX}abc --worktree -- pkg/mod.py\n"
+            f"    git -C /work/tree update-ref -d {REF_PREFIX}abc",
+        )
+
+    def test_the_text_says_what_the_first_command_shows_and_what_to_do_on_a_lock(self):
+        """The commands are framed by the diff's purpose and the index-lock advice."""
+        text = recovery_text(Path("/t"), REF_PREFIX + "abc", "m.py")
+        self.assertEqual(
+            (
+                recovery_commands(Path("/t"), REF_PREFIX + "abc", "m.py") in text,
+                "shows what the restore will undo" in text,
+                text.endswith(
+                    "If the second command reports that the index is locked, wait for the "
+                    "other Git command and run it again."
+                ),
+            ),
+            (True, True, True),
+        )
+
+
+class RecoveryCommandsRunTests(GitRepoTestCase):
+    """Integration tests: the printed commands, pasted into a shell, do what they say."""
+
+    def test_the_commands_run_from_another_directory_for_an_awkward_path(self):
+        """A space, an apostrophe and an accent survive quoting: the bytes return, the ref goes."""
+        name = "pkg dir/it's \u00e9.py"
+        awkward = self.repo / name
+        awkward.parent.mkdir()
+        awkward.write_bytes(SOURCE.encode())
+        self.git("add", name)
+        self.commit("add awkward")
+        tracked = locate(awkward)
+        claim_ref(tracked, take_snapshot(tracked))
+        awkward.write_bytes(b"mutated\n")
+        for line in recovery_commands(tracked.top, tracked.ref, tracked.relative).splitlines():
+            with self.subTest(line=line.strip()):
+                result = subprocess.run(
+                    ["sh", "-c", line.strip()],
+                    cwd="/",
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (awkward.read_bytes(), snapshot_path(tracked.top, tracked.ref)),
+            (SOURCE.encode(), None),
+        )
+
+
+class FileIsLockedTests(SourceFileTestCase):
+    """Unit tests for ``file_is_locked()``."""
+
+    def test_is_true_while_held(self):
+        """Another descriptor holding the lock makes the probe say so."""
+        hold_file_lock(self, self.path)
+        self.assertTrue(file_is_locked(self.path))
+
+    def test_is_false_once_released(self):
+        """An unheld file reads as free, and the probe leaves it free."""
+        self.assertEqual(
+            (file_is_locked(self.path), file_lock_is_free(self.path)), (False, True)
+        )
+
+    def test_is_false_for_a_missing_file(self):
+        """A file that is not there holds no lock."""
+        self.assertFalse(file_is_locked(self.path.parent / "gone.py"))
+
+
+class FileLockTests(SourceFileTestCase):
+    """Unit tests for ``file_lock()``."""
+
+    def test_holds_the_lock_inside_the_block(self):
+        """The untouched fixture: inside the block another descriptor sees the file locked."""
+        with file_lock(self.path):
+            self.assertTrue(file_is_locked(self.path))
+        self.assertTrue(file_lock_is_free(self.path))
+
+    def test_refuses_where_the_file_system_cannot_lock(self):
+        """No lock means no way to tell a live run from a dead one, so the run is refused."""
+        for number in (errno.ENOLCK, errno.EOPNOTSUPP):
+            with (
+                self.subTest(number=number),
+                unittest.mock.patch(
+                    "mutate.fcntl.flock", side_effect=OSError(number, os.strerror(number))
+                ),
+                self.assertRaises(Refusal) as raised,
+                file_lock(self.path),
+            ):
+                pass
+            self.assertIn("cannot lock", str(raised.exception))
+            self.assertIn("tell a live run from one that did not finish", str(raised.exception))
+
+    def test_refuses_a_held_file_without_naming_a_state_directory(self):
+        """The refusal for a live run on the file no longer mentions a state directory."""
+        hold_file_lock(self, self.path)
+        with self.assertRaises(Refusal) as raised, file_lock(self.path):
+            pass
+        self.assertEqual(
+            (
+                "is mutating" in str(raised.exception),
+                "state directory" in str(raised.exception),
+            ),
+            (True, False),
+        )
+
+
+# What only the live-run refusal says; the dead-run text also says "wait", for the index lock.
+WAIT_FOR_LIVE_RUN = "wait for it to exit"
+
+
+class RefTestCase(GitRepoTestCase):
+    """A Git repository with `module.py` located, for tests of the ref functions."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.tracked = locate(self.path)
+
+    def leave_ref(self, tracked: Tracked | None = None) -> str:
+        """Point the ref at a snapshot of `tracked`, as a run killed after the claim does."""
+        tracked = tracked or self.tracked
+        snapshot = take_snapshot(tracked)
+        self.git("update-ref", tracked.ref, snapshot)
+        return snapshot
+
+    def second_file(self) -> Tracked:
+        """Track `other.py` beside `module.py` and return it located."""
+        other = self.repo / "other.py"
+        other.write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "other.py")
+        self.commit("add other")
+        return locate(other)
+
+    def refusal(self, call: Callable[[], None]) -> str:
+        """Return the message `call` refuses with."""
+        with self.assertRaises(Refusal) as caught:
+            call()
+        return str(caught.exception)
+
+
+class ClaimRefTests(RefTestCase):
+    """Unit tests for ``claim_ref()`` and the refusal it gives where the ref is taken."""
+
+    def test_points_the_ref_at_the_snapshot(self):
+        """The ref resolves to the snapshot commit and names the file."""
+        snapshot = take_snapshot(self.tracked)
+        claim_ref(self.tracked, snapshot)
+        self.assertEqual(
+            (
+                self.git("rev-parse", self.tracked.ref).strip(),
+                snapshot_path(self.tracked.top, self.tracked.ref),
+            ),
+            (snapshot, "module.py"),
+        )
+
+    def test_refuses_and_prints_the_commands_where_a_dead_run_left_the_ref(self):
+        """A ref with no lock held is a dead run's: every recovery line is in the message."""
+        self.leave_ref()
+        message = self.refusal(lambda: claim_ref(self.tracked, take_snapshot(self.tracked)))
+        commands = recovery_commands(self.tracked.top, self.tracked.ref, "module.py")
+        self.assertEqual(
+            [line.strip() in message for line in commands.splitlines()], [True, True, True]
+        )
+
+    def test_refuses_and_says_wait_where_the_file_is_locked(self):
+        """A held lock on another file the ref names is a live run: wait, and no commands.
+
+        The lock is on a different file from the run's own, since a lock on the run's own
+        file is indistinguishable from the run's own lock (the next test).
+        """
+        other = self.second_file()
+        self.leave_ref(other)
+        hold_file_lock(self, other.path)
+        message = self.refusal(lambda: claim_ref(self.tracked, take_snapshot(self.tracked)))
+        self.assertEqual(
+            (WAIT_FOR_LIVE_RUN in message, "restore --source" in message), (True, False)
+        )
+
+    def test_names_the_file_the_earlier_run_mutated_not_this_one(self):
+        """A ref left for `a`, claimed by a run on `b`: the commands name `a`."""
+        other = self.second_file()
+        self.leave_ref(other)
+        message = self.refusal(lambda: claim_ref(self.tracked, take_snapshot(self.tracked)))
+        self.assertEqual(("-- other.py" in message, "module.py" in message), (True, False))
+
+    def test_treats_its_own_lock_as_no_sign_of_a_live_run(self):
+        """Inside this run's own lock on the same file, the ref is a dead run's."""
+        self.leave_ref()
+        with file_lock(self.path):
+            message = self.refusal(lambda: claim_ref(self.tracked, take_snapshot(self.tracked)))
+        self.assertEqual(
+            ("restore --source" in message, WAIT_FOR_LIVE_RUN in message), (True, False)
+        )
+
+    def test_says_the_ref_names_no_file_where_it_has_no_readable_path(self):
+        """A ref that resolves to a commit with an empty message gets the commands for this
+        file and a note."""
+        tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        empty = self.repo / ".git" / "empty-message"
+        empty.write_bytes(b"")
+        blank = self.git(
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=f@localhost",
+            "commit-tree",
+            tree,
+            "-F",
+            str(empty),
+        ).strip()
+        self.git("update-ref", self.tracked.ref, blank)
+        message = self.refusal(lambda: claim_ref(self.tracked, take_snapshot(self.tracked)))
+        self.assertEqual(
+            ("names no file" in message, "restore --source" in message), (True, True)
+        )
+
+    def test_refuses_with_gits_stderr_where_the_ref_cannot_be_written(self):
+        """A failure with no ref in place is a refusal carrying Git's own words."""
+        message = self.refusal(lambda: claim_ref(self.tracked, "nothex"))
+        self.assertNotIn("restore --source", message)
+        self.assertNotEqual(message, "")
+        self.assertIsNone(snapshot_path(self.tracked.top, self.tracked.ref))
+
+
+class RefuseExistingRefTests(RefTestCase):
+    """Unit tests for ``refuse_existing_ref()``."""
+
+    def test_passes_where_there_is_no_ref(self):
+        """The untouched fixture returns without raising."""
+        refuse_existing_ref(self.tracked)
+
+    def test_prints_the_commands_for_a_dead_run(self):
+        """A ref and no lock: the message carries each recovery line."""
+        self.leave_ref()
+        message = self.refusal(lambda: refuse_existing_ref(self.tracked))
+        commands = recovery_commands(self.tracked.top, self.tracked.ref, "module.py")
+        self.assertEqual(
+            [line.strip() in message for line in commands.splitlines()], [True, True, True]
+        )
+
+    def test_says_wait_for_a_live_run(self):
+        """A ref and a held lock on its file: wait, with no commands."""
+        self.leave_ref()
+        hold_file_lock(self, self.path)
+        message = self.refusal(lambda: refuse_existing_ref(self.tracked))
+        self.assertEqual(
+            (WAIT_FOR_LIVE_RUN in message, "restore --source" in message), (True, False)
+        )
+
+    def test_a_held_lock_counts_here_even_inside_this_process(self):
+        """Before the lock is taken, any lock seen is another run's, so this probe trusts it."""
+        self.leave_ref()
+        with file_lock(self.path):
+            message = self.refusal(lambda: refuse_existing_ref(self.tracked))
+        self.assertIn(WAIT_FOR_LIVE_RUN, message)
+
+
+class ReleaseRefTests(RefTestCase):
+    """Unit tests for ``release_ref()``."""
+
+    def test_deletes_the_ref(self):
+        """A claimed ref is gone afterwards."""
+        snapshot = take_snapshot(self.tracked)
+        claim_ref(self.tracked, snapshot)
+        release_ref(self.tracked, snapshot)
+        self.assertIsNone(snapshot_path(self.tracked.top, self.tracked.ref))
+
+    def test_returns_where_the_ref_was_never_made(self):
+        """A signal before the claim leaves no ref, and releasing it is a no-op."""
+        release_ref(self.tracked, take_snapshot(self.tracked))
+        self.assertIsNone(snapshot_path(self.tracked.top, self.tracked.ref))
+
+    def test_leaves_a_ref_that_points_elsewhere_and_raises_not_restored(self):
+        """A ref moved to HEAD is not ours to delete: it stays, and the message says so."""
+        snapshot = take_snapshot(self.tracked)
+        claim_ref(self.tracked, snapshot)
+        self.git("update-ref", self.tracked.ref, "HEAD")
+        with self.assertRaises(NotRestored) as caught:
+            release_ref(self.tracked, snapshot)
+        self.assertEqual(
+            (
+                self.git("rev-parse", self.tracked.ref),
+                "was put back" in str(caught.exception),
+                f"update-ref -d {self.tracked.ref}" in str(caught.exception),
+            ),
+            (self.git("rev-parse", "HEAD"), True, True),
+        )
 
 
 if __name__ == "__main__":
