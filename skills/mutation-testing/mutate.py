@@ -34,7 +34,7 @@ After a kill the tool cannot catch, such as `SIGKILL` or an out-of-memory kill, 
 may still hold the mutation, and the ref stays. The tool prints three commands as soon as
 it holds the ref, and the next run's refusal prints them again:
 
-    git -C <top> diff <ref> -- <path>
+    git --no-pager -C <top> diff <ref> -- <path>
     git -C <top> restore --source=<ref> --worktree -- <path>
     git -C <top> update-ref -d <ref>
 
@@ -365,15 +365,37 @@ def ref_name(top: Path) -> str:
     return REF_PREFIX + digest[:REF_ID_LENGTH]
 
 
+def refuse_leftover_ref(resolved: Path) -> None:
+    """Refuse with the existing-ref message where the work tree that would hold `resolved`
+    has its ref; return where it has none, or where no work tree holds it.
+
+    `resolved` is not a file, so the work tree is found from the nearest directory above
+    it that still exists.
+    """
+    directory = resolved.parent
+    while not directory.is_dir():
+        directory = directory.parent
+    top_result = git(directory, "rev-parse", "--show-toplevel")
+    if top_result.returncode != 0:
+        return
+    top = Path(os.fsdecode(top_result.stdout.rstrip(b"\n"))).resolve()
+    relative = resolved.relative_to(top).as_posix()
+    refuse_existing_ref(Tracked(path=resolved, top=top, relative=relative, ref=ref_name(top)))
+
+
 def locate(path: Path) -> Tracked:
     """Find the work tree holding `path`, and refuse unless Git can restore the file exactly.
 
     Refuses a path that is not a file, a file outside a work tree, a repository with no
     commit, a file Git does not track, and a file whose index entry carries the
     assume-unchanged or skip-worktree bit, since Git would not put those back.
+
+    A path that is not a file is refused with the existing-ref message where its work
+    tree's ref exists: a file deleted after a kill is brought back by the same commands.
     """
     resolved = path.resolve()
     if not resolved.is_file():
+        refuse_leftover_ref(resolved)
         raise Refusal(f"{path} is not a file")
     top_result = git(resolved.parent, "rev-parse", "--show-toplevel")
     if top_result.returncode != 0:
@@ -503,7 +525,8 @@ def recovery_commands(top: Path, ref: str, relative: str) -> str:
     return "\n".join(
         f"    {command}"
         for command in (
-            f"git -C {directory} diff {ref} -- {name}",
+            # Without `--no-pager`, a diff to a terminal waits on a pager for a keypress.
+            f"git --no-pager -C {directory} diff {ref} -- {name}",
             f"git -C {directory} restore --source={ref} --worktree -- {name}",
             f"git -C {directory} update-ref -d {ref}",
         )

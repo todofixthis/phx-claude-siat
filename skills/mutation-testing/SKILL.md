@@ -13,13 +13,13 @@ the verdict.
 
 After adding or changing a check, before committing it. The tool needs:
 
-- Python code, with a suite run by `python -m unittest`. Under any other runner the
+- Python code, with tests run by `python -m unittest`. Under any other runner the
   tool's first run of the test command prints no `Ran N tests` line, and the tool refuses
   before mutating anything.
 - Git, and a file to mutate that Git tracks, in a repository with at least one commit.
   Run `git add` on a new file first.
-- A POSIX system: Linux or macOS. The tool is tested on Linux only. On macOS it runs the
-  test command without a memory cap.
+- A POSIX system: Linux or macOS. The tool is tested on Linux only. macOS rejects the
+  tool's memory cap, so there the tool is built to run the test command without it.
 - `python3` 3.12 or newer to run the tool.
 - The file to mutate owned by the user running the tool, because the tool sets the file's
   modification time. The tool refuses a file it does not own, unless it runs as root.
@@ -51,12 +51,12 @@ The tool runs the test command twice: once on the unmutated file, which must pas
 at least one test that is not skipped, then once on the mutation. So pass the narrowest
 test command that covers the check, usually one test module.
 
-Each run stops at 300 seconds, so allow 660 seconds for one invocation. Run the tool in
-the background and wait for it to exit. Run it in the foreground only where two runs of
-the test command are known to fit inside the shell tool's time limit. The test command's
-CPU time is capped at 600 seconds, and its address space at 2 GiB where the system
-accepts that cap. macOS does not, so there the tool says once on stderr that the test
-command runs without it.
+Each run of the test command stops at 300 seconds, so allow 660 seconds for one run of
+the tool. Run the tool in the background and wait for it to exit. Run it in the
+foreground only where two runs of the test command are known to fit inside the shell
+tool's time limit. The test command's CPU time is capped at 600 seconds, and its address
+space at 2 GiB where the system accepts that cap. macOS was measured to reject it; where
+a system does, the tool drops the cap and says so once on stderr.
 
 Pick a mutation that still parses: `if False:` in place of a condition, `pass` in place
 of a statement, never a deleted line.
@@ -64,7 +64,8 @@ of a statement, never a deleted line.
 The verdict is the first word of the first line of stdout; exit 1 covers three verdicts,
 so a script reads that word as well as the exit code. To check several mutations, write a
 script that runs them one after another, never in parallel: the tool refuses a second run
-in a work tree while one is in progress there. Stop the script at the first exit 2 or 3.
+in a work tree while one is in progress there. Stop the script at the first exit other
+than 0 or 1.
 Run the script in the background, allow 660 seconds for each mutation in it, and split a
 long list so that each script fits inside the shell tool's limit on a background command.
 
@@ -86,19 +87,23 @@ long list so that each script fits inside the shell tool's limit on a background
   may still hold the mutation, or the tool's ref may be left. Fix the cause the message
   names, then go to "After a run that did not finish". Where the tool failed unexpectedly,
   also report the traceback, and stop once the file is back.
+- `128 + N` — a signal the tool catches stopped it: 129 for `SIGHUP`, 130 for `SIGINT`,
+  143 for `SIGTERM`. It prints "stopped by signal …; the file is as it was" on stderr and
+  nothing on stdout. The file is back and the ref is gone. There is no verdict: run it
+  again.
 
 **MISSED**: every test passed without the check. Where the test command was narrower than
 the whole suite, run again with the whole suite before believing MISSED: a narrow command
 shows only that it does not cover the check. Where you already know the whole suite takes
-longer than 300 seconds, don't run it to prove that: widen the test command to the test
-modules that import the file instead. Where the wider run is refused for any reason, widen
-instead to the passing test classes in the modules that import the file. Where that cannot
-be done, report the MISSED as "not covered by <the narrower command>", say that the wider
-run was refused and why, and stop. Once the widest run you could make
-reports MISSED, suspect the test before the check: the usual cause is an assertion that
-holds for the correct and the mutated code alike. Read it again and ask what value it
-takes under both, rather than adding a second test beside it. Where no test reaches the
-check at all, write one.
+longer than 300 seconds to run, don't run it to prove that: widen the test command to the
+test modules that import the file instead. Where the wider run is refused for any reason,
+widen instead to the passing test classes in the modules that import the file. Where that
+cannot be done, report the MISSED as "not covered by <the narrower command>", say that the
+wider run was refused and why, and stop. Once the widest run you could make reports
+MISSED, suspect the test before the check: the usual cause is an assertion that holds for
+the correct and the mutated code alike. Read it again and ask what value it takes under
+both, rather than adding a second test beside it. Where no test reaches the check at all,
+write one.
 
 **INVALID**: the mutated source does not import, so it tested nothing. The tool prints up
 to the last 40 lines of the test command's output, and at most 8192 bytes, to stderr under
@@ -115,20 +120,22 @@ says it printed none. Act on the first of these that applies:
   the mutation. The output shows which tests were skipped. Pick another mutation for that
   check, one that leaves the tests' skip conditions alone.
 - It timed out, and the same test command takes most of the 300 seconds on the unmutated
-  file: the mutated run was only slow. Narrow the test command and run again.
+  file: it was only slow on the mutation. Narrow the test command and run again.
 - It timed out otherwise: the mutation removed a loop guard or an exit condition. The
-  output shows where the suite was when it stopped. Pick another mutation for that check.
+  output shows where the test command was when it stopped. Pick another mutation for that
+  check.
 - The output ends in a `SyntaxError`, or another exception raised while importing the
   mutated file: the mutation does not import. A test command that names a module rather
   than discovering tests reports this as UNKNOWN; an `ImportError` still reports INVALID.
   Choose a replacement that parses.
-- It was killed by `SIGKILL`, or exited 137, after running for minutes: it most likely
-  reached the tool's cap on CPU time, which a suite that keeps several cores busy reaches
-  sooner. Narrow the test command and run again. Where it cannot be narrowed, report that
-  the suite uses more CPU time than the tool allows, and stop.
+- It was killed by `SIGKILL`, or exited 137, after running for minutes: on Linux it most
+  likely reached the tool's cap on CPU time, which a test command that keeps several
+  cores busy reaches sooner. On macOS the same cap most likely shows as `SIGXCPU` instead,
+  which is not yet verified. Narrow the test command and run again. Where it cannot be
+  narrowed, report that the tests use more CPU time than the tool allows, and stop.
 - Anything else is a crash. Run the same command once more. If it reports UNKNOWN again,
   pick a different mutation of the same check, and say in your report that the first one
-  crashed the suite.
+  crashed the test command.
 
 ## After a run that did not finish
 
@@ -146,20 +153,24 @@ any signal, so a run that seems to have ended may still be going, and a restore 
 live run gives it a wrong verdict.
 
 Instead, run the tool again with the same arguments, from the same directory. Where its
-refusal says that another run is mutating the file, that run is alive and puts the file
-back itself: wait for it to exit, then run again, and never recover under it. Where you
-cannot wait, stop it with `kill`, never `kill -9`, and wait for it to exit. Find it by
-the `--file` it was given:
+refusal says that another run is mutating a file, that run is alive and puts the file
+back itself: wait for it to exit, then run again, and never recover under it. The file
+it names, as a path from the top of the work tree, can be another file than yours. Where
+you cannot wait, stop that run with `kill <pid>`, never `kill -9`, and wait for it to
+exit. To find its process ID, filter by the file name at the end of that path:
 
 ```
-pgrep -af 'mutate.py --file src/pkg/module.py'
+ps -Ao pid,ppid,args | grep -F -- 'module.py'
 ```
+
+Stop only a `mutate.py` line whose `--file` is that file. Ignore the `grep` line itself,
+and any shell whose command line merely contains the name.
 
 Where the refusal says that an earlier run did not finish, it prints three commands, with
 the work tree's top directory, the ref and the file's path filled in:
 
 ```
-git -C <top> diff refs/mutation-testing/<id> -- <path>
+git --no-pager -C <top> diff refs/mutation-testing/<id> -- <path>
 git -C <top> restore --source=refs/mutation-testing/<id> --worktree -- <path>
 git -C <top> update-ref -d refs/mutation-testing/<id>
 ```
@@ -168,24 +179,49 @@ Run them in order, as printed. The first shows what the restore will undo, and e
 whatever it shows, so read its output. Where it shows anything beyond the `--anchor` text
 replaced by the `--with` text, the file holds later edits that the restore would lose:
 stop and ask the user before the second command. The second puts the file back from the
-snapshot and leaves the index alone; where it reports that the index is locked, wait for
-the other Git command and run it again. The third deletes the ref. Then stop any test
-command the killed run left running, as below, and run the refused mutation again.
+snapshot and leaves the index alone. Where it reports that the index is locked, wait for
+the other Git command and run it again; where it still reports the lock after a minute
+and no Git process is running, stop and ask the user. The third deletes the ref.
+
+The restore does not set the file's modification time back, so bytecode compiled from
+the mutation can still pass for current. Delete what is cached for the file; this does
+nothing where there is none:
+
+```
+rm -f <top>/<directory>/__pycache__/<name>.*.pyc
+```
+
+Here `<path>` is `<directory>/<name>.py`; for a file at the top, drop `<directory>/`. Then
+stop any test command the killed run left running, as below, and run the refused
+mutation again.
 
 Never use a plain `git restore <file>`: it restores from the index and discards the check
 under test.
 
-After a kill, the test command may still be running on the mutated code, in a session of
-its own. A suite using CPU stops by itself after 600 seconds of CPU time; one that is
-waiting never stops. Find it by its command line and stop it:
+Where the work tree was moved or renamed after the kill, the run finds no ref, as
+"Limits" says. List the tool's refs, and print the path of the file the ref names:
 
 ```
-pgrep -af 'unittest tests.test_module'
+git -C <top> for-each-ref refs/mutation-testing/
+git -C <top> log -1 --format=%B <ref>
+```
+
+Where the first lists one ref, run the three commands above with that ref, that path and
+the new top directory. Where it lists more than one, stop and ask the user: the refs of
+the repository's other work trees are listed too.
+
+After a kill, the test command may still be running on the mutated code, in a session of
+its own. A test command using CPU stops by itself after 600 seconds of CPU time; one that
+is waiting never stops. Find it by words from its command line and stop it:
+
+```
+ps -Ao pid,ppid,args | grep -F -- 'unittest tests.test_module'
 kill <pid>
 ```
 
-The pattern can also match other processes, such as another run of the tool or of the
-same tests. Stop only the lines that are the killed run's test command.
+Stop only the lines whose parent process ID is not a `mutate.py` process: those are the
+killed run's. Ignore the `grep` line itself, and any shell whose command line merely
+contains the words.
 
 ## Limits
 
@@ -201,8 +237,8 @@ same tests. Stop only the lines that are the killed run's test command.
 - The tool keeps one cache of the mutated code from running stale:
   CPython bytecode (`__pycache__`). It does not handle unchecked hash-based `.pyc`
   files, which a project has to opt into: where the project compiles them, a MISSED can
-  be false. Coverage data, snapshot files and other output a
-  mutated run writes stay as written; delete or regenerate them yourself.
+  be false. Coverage data, snapshot files and other output the test command writes on the
+  mutation stay as written; delete or regenerate them yourself.
 - Putting the file back overwrites anything else written to it during the run, so leave it
   alone until the tool exits.
 
@@ -210,7 +246,7 @@ A test command that passes when you run it by hand can fail under the tool's cap
 refusal names the cap that is the likely cause. Narrow the test command first, because a
 narrower one may fit under the cap. Where the narrowest test command that still covers the
 check also fails only under the tool, report the cap that refusal names, and stop: that
-the suite needs more address space than the tool allows where it names the 2 GiB cap on
+the tests need more address space than the tool allows where it names the 2 GiB cap on
 address space, or more CPU time than the tool allows where it names the cap on CPU time.
 
 ## Report
