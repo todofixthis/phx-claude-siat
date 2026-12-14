@@ -25,8 +25,11 @@ Where any of these does not hold, say so and stop. Don't mutate the file by hand
 
 ## Run it
 
-Run from the directory the test command expects. `${CLAUDE_SKILL_DIR}` is substituted
-before you see this text:
+This skill's directory is `${CLAUDE_SKILL_DIR}`. If that shows a variable's name and
+not a path, your harness has not filled it in: wherever the name appears below, use
+the directory your harness reported for this skill, the one holding this `SKILL.md`.
+
+Run from the directory the test command expects:
 
 ```
 python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py \

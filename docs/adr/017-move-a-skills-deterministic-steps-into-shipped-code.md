@@ -205,7 +205,7 @@ the matrix satisfies it.
   it wholly owns: a generated index, a field with one right value given the command, its
   own template, and text the agent passed it. It never writes a sentence the agent wrote.
   The other two clauses stand as written.
-- [ADR 036][] supersedes ADR 023 and admits one more kind of write: an edit to a
+- [ADR 042][] supersedes ADR 023 and admits one more kind of write: an edit to a
   consumer's file that the agent specified verbatim and the tool puts back before it
   exits.
 - **A sweep is slower than nine `rg` processes**, at about 28,000 lines a second in pure
@@ -236,7 +236,7 @@ the matrix satisfies it.
 [ADR 006]: 006-validate-the-declaration-to-catch-mirror-drift.md
 [ADR 022]: 022-ship-the-adr-tooling-and-hooks-with-the-skill.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
-[ADR 036]: 036-let-a-shipped-tool-write-what-it-owns-or-reverses.md
+[ADR 042]: 042-let-a-shipped-tool-write-what-it-owns-or-reverses.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [`nz-english`]: ../../skills/nz-english/SKILL.md
 [`pr.yml`]: ../../.github/workflows/pr.yml

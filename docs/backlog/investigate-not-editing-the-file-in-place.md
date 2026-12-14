@@ -8,7 +8,7 @@
 ## What
 
 [`mutate.py`][] writes the mutation into the consumer's source file, runs the test
-command, and puts the file back. ADR 036 admitted that edit as its Option 2. The work
+command, and puts the file back. ADR 042 admitted that edit as its Option 2. The work
 here is to compare two alternatives with the in-place tool on real suites, and record a
 decision. A spike has done that for the import overlay, and its results are below. The
 copy of the tree is still to build. Rebuild the overlay only where the decision needs a
@@ -16,7 +16,7 @@ mutation that the table below lacks.
 
 The alternatives:
 
-- **A copy of the tree.** This is ADR 036's Option 3. The tool copies the consumer's
+- **A copy of the tree.** This is ADR 042's Option 3. The tool copies the consumer's
   tree to a temporary directory, mutates the copy, and runs the test command there.
 - **An import overlay.** The tool writes the mutated source to a scratch file outside
   the tree. It puts a `sitecustomize.py` on `PYTHONPATH` for the mutated run. That
@@ -25,7 +25,7 @@ The alternatives:
 
 ## Why it is still worth doing
 
-Building the in-place design took more guards than ADR 036 foresaw, and each guards a
+Building the in-place design took more guards than ADR 042 foresaw, and each guards a
 state that exists only because the tool writes the real file:
 
 - a saved copy of the original under the user's state directory, with a hash;
@@ -145,7 +145,7 @@ interpreter loads it through the overlay:
   runs the original. A test command that runs `python -I` loses it too, though the tool
   can tell, because the overlay then never loads.
 
-The tree copy has the costs ADR 036 lists under Option 3: what Git ignores must be
+The tree copy has the costs ADR 042 lists under Option 3: what Git ignores must be
 copied or rebuilt, and a test command that names an absolute path runs against the
 original. In this repository the ignored `.venv` is 75 MB.
 
@@ -155,6 +155,6 @@ original. In this repository the ignored `.venv` is 75 MB.
   are added to that table.
 - Each difference in a verdict is explained.
 - A decision between the three designs is recorded as an ADR that supersedes or
-  confirms `docs/adr/036-let-a-shipped-tool-write-what-it-owns-or-reverses.md`.
+  confirms `docs/adr/042-let-a-shipped-tool-write-what-it-owns-or-reverses.md`.
 
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
