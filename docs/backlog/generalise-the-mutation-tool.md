@@ -7,9 +7,12 @@
 > Rewritten 2026-12-14, when the tool moved its safety copy into Git: the items that
 > existed only because of the copy store, the state directory, the run lock, `--restore`
 > or `--discard`, and two on signal handling that the rework closed, were deleted, the
-> rest renumbered, the footprint watchdog item rewritten after ADR 043, and items 23 to 25
-> added from the rework's design. The skill's design listed items 1 to 8, and its build
-> and reviews found items 9 to 22. Not a GitHub issue (ADR 020).
+> rest renumbered, the footprint watchdog item rewritten after ADR 043, and three items
+> added from the rework's design. The rework's final fix wave closed the item on the
+> narrow exception handler in `unexpected_failure_message` and deleted it, renumbering
+> the items after it. The skill's design listed items 1 to 8, its build and reviews found
+> items 9 to 21, and the rework's design added items 22 to 24. Not a GitHub issue
+> (ADR 020).
 
 ## What
 
@@ -46,8 +49,8 @@ Known when the skill was designed:
 
 ### Gaps on the stack it supports
 
-Items 9 to 22 were found during the build and reviews, 2026-12-01 to 2026-12-06. Items 23
-to 25 come from the design of the move to Git, 2026-12-14. Every path below is under
+Items 9 to 21 were found during the build and reviews, 2026-12-01 to 2026-12-06. Items 22
+to 24 come from the design of the move to Git, 2026-12-14. Every path below is under
 `skills/mutation-testing/`.
 
 9. Hash-based `.pyc` files are not handled. The tool moves the mutated file's
@@ -76,13 +79,13 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
     session, so a hung suite outlives the failed test.
 13. The CPU cap in `mutate.py`, twice the timeout in CPU seconds, kills a suite that keeps
     more than two cores busy for the whole 300 seconds, since CPU time counts every
-    thread. A `SIGKILL` is then read as the CPU cap in two places: `check_baseline`'s
-    refusal names the cap for any `SIGKILL` of the baseline, and for the mutated run it is
-    `SKILL.md`'s guidance on UNKNOWN that does. The kernel's out-of-memory killer also
-    sends `SIGKILL`, so that guess can be wrong, and nothing tells the two apart. Both
-    readings are verified on Linux only: on macOS the cap may deliver `SIGXCPU` instead
-    (item 18). The memory cap, where it applies, does not kill: under it Python raises
-    `MemoryError`, which shows as failing tests.
+    thread. `ended_like_the_cpu_cap` reads a `SIGKILL`, seen directly or as a wrapper's
+    exit 137, and a `SIGXCPU` as the cap, and both `check_baseline`'s refusal and the
+    UNKNOWN verdict line then name it. The kernel's out-of-memory killer also sends
+    `SIGKILL`, so that guess can be wrong, and nothing tells the two apart. The cap sends
+    `SIGKILL` on Linux; which signal it sends on macOS stays unverified until the first
+    real run on a Mac (item 18). The memory cap, where it applies, does not kill: under it
+    Python raises `MemoryError`, which shows as failing tests.
 14. One run at a time in each work tree is the work tree's ref: `refuse_existing_ref` and
     `claim_ref` in `mutate.py` refuse while it exists. Running several mutations in one
     work tree at once needs each run isolated from the others, so that one run's mutation
@@ -143,7 +146,7 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
       `MemoryError`, its tests fail, and the run reports CAUGHT. Under the watchdog the
       suite dies with no failing test named, which `report` reads as UNKNOWN. The tool
       knows when the watchdog fired, so it can name the memory cap for certain. That is
-      unlike the CPU cap, whose message guesses from any `SIGKILL` (item 13).
+      unlike the CPU cap, which the tool guesses at from a `SIGKILL` (item 13).
 
     The watchdog makes a memory bound required on every platform, which reverses ADR 043,
     so building it needs a new ADR that supersedes that one.
@@ -156,13 +159,11 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
     `os.waitid` exists. Without it, as on Python 3.12 on macOS, `child_has_exited` calls
     `Popen.poll()`, and CPython turns `ECHILD` into an exit code of 0. The tool then reads
     a run whose tests failed as one that passed, and can report MISSED.
-21. `unexpected_failure_message` in `mutate.py` catches only `Refusal` and `OSError` while
-    it resolves the path. Another exception there leaves `main` as a traceback and exit 1.
-22. A process the suite started in another session can keep writing to stderr during the
+21. A process the suite started in another session can keep writing to stderr during the
     two seconds `read_until_exit` in `mutate.py` waits after the test command exits. Enough
     of it pushes the `Ran N tests` line out of the kept output, and the run reports
     UNKNOWN.
-23. A work tree that is moved or renamed after a run that did not finish is not refused.
+22. A work tree that is moved or renamed after a run that did not finish is not refused.
     `ref_name` in `mutate.py` names the ref for the resolved path of the work tree's top
     directory, so the moved work tree gets another ref name, and the next run there finds
     no ref. A run on the file left mutated usually refuses because its anchor no longer
@@ -170,7 +171,7 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
     baseline and verdict test the mutation. The old ref stays, and so does the ref of a
     work tree that is removed; `git for-each-ref refs/mutation-testing` lists both.
     `SKILL.md` tells the reader to recover before moving a work tree.
-24. A program that saves the file by renaming a new file over it, as most editors do,
+23. A program that saves the file by renaming a new file over it, as most editors do,
     moves the file off the inode that `file_lock` in `mutate.py` holds the lock on.
     `file_is_locked` then reads the lock as free while the run is live, so a second run's
     refusal, from `existing_ref_message`, says that the earlier run did not finish and
@@ -181,8 +182,11 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
     prints the recovery commands instead of saying to wait. Today the reader is guarded
     only by `SKILL.md`: the first recovery command, the diff, shows the whole file
     removed, and `SKILL.md` says to stop and ask the user where the diff shows more than
-    the mutation.
-25. Bytecode compiled from the mutation can run after a `git restore` that lands in the
+    the mutation. A candidate fix, from the rework's final review: tell liveness by a
+    lock on a file in the Git directory named for the ref, which survives both a
+    rename-style save and a deletion. ADR 042 lets the tool write only the ref and the
+    snapshot's objects there today, so that needs a clause added to it first.
+24. Bytecode compiled from the mutation can run after a `git restore` that lands in the
     mutated file's second. The tool sets the mutated file's modification time
     `MUTATED_MTIME_OFFSET_NS` past the original's in `mutate.py`, and sets the original
     time back with the file. After a kill, the reader puts the file back with
@@ -202,8 +206,8 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 25 are cases where the tool's verdict, its clean-up or its report is
-wrong or thin on the platforms it supports. Items 9, 20, 23, 24 and 25 can produce a wrong
+stops. Items 9 to 24 are cases where the tool's verdict, its clean-up or its report is
+wrong or thin on the platforms it supports. Items 9, 20, 22, 23 and 24 can produce a wrong
 verdict, and item 18 leaves a runaway mutation on a Mac with no memory bound. The rest
 leave a process, a refusal or a message to deal with.
 
@@ -256,8 +260,8 @@ names another ADR.
 12. The end-to-end tests stop the suite's session as well as the tool when they time out.
 13. A suite that uses several cores is not killed before the wall-clock timeout. A kill at
     the CPU cap says that the cap was the cause, and a `SIGKILL` from anything else does
-    not name the cap, each shown by a test, in the tool's baseline refusal and in
-    `SKILL.md`'s guidance for the mutated run alike.
+    not name the cap, each shown by a test, in the tool's baseline refusal and its
+    verdict line alike.
 14. Decision first: the ADR's revisit condition on more than one edit in progress in a
     work tree. Then two runs at once in one work tree, on one file or two, each report a
     verdict about their own mutation only, shown by a test.
@@ -271,8 +275,10 @@ names another ADR.
     verdict, the tool saying once that the test command runs without a cap on address
     space; where it does not, ADR 043's `revisit-when` has fired, and that ADR is
     revisited first. That run, or another on that Mac, records which signal the CPU cap
-    delivers there. A `pr.yml` job on macOS runs the skill's whole suite. The watchdog is
-    decision first, as a new ADR that supersedes
+    delivers there, and covers a `--file` given in the wrong letter case below the top
+    and a parent directory whose name differs in Unicode normalisation. A `pr.yml` job
+    on macOS runs the skill's whole suite. The watchdog is decision first, as a new ADR
+    that supersedes
     `docs/adr/043-apply-the-memory-cap-only-where-the-system-accepts-it.md`; then a suite
     on macOS whose footprint passes the cap is stopped and the verdict names the memory
     cap, shown by a test, and `SKILL.md` and the drift test describe the bound each
@@ -281,17 +287,15 @@ names another ADR.
 20. A run whose parent ignores `SIGCHLD` ends with the right verdict, or refuses because
     it cannot read the exit code, with or without `os.waitid`, shown by a test. A
     fallback that reads the exit code as 0 does not count.
-21. Any exception while the unexpected-failure message is built still ends as exit 3
-    with that message, shown by a test.
-22. Output written after the test command exits cannot displace the summary the verdict
+21. Output written after the test command exits cannot displace the summary the verdict
     is read from, shown by a test.
-23. A run in a work tree moved after a run killed with `SIGKILL` refuses with the
+22. A run in a work tree moved after a run killed with `SIGKILL` refuses with the
     recovery commands, or recovers the file, shown by a test; and the ref a removed work
     tree leaves is reported by a later run, or removed.
-24. While a live run's file has been replaced by a rename, or deleted, a second run in
+23. While a live run's file has been replaced by a rename, or deleted, a second run in
     that work tree says to wait rather than printing the recovery commands, each shown by
     a test.
-25. After a run killed with `SIGKILL` and the recovery `SKILL.md` gives, no bytecode
+24. After a run killed with `SIGKILL` and the recovery `SKILL.md` gives, no bytecode
     compiled from the mutation can run, shown by a test that writes such bytecode and
     lands the restore in the mutated file's second.
 
