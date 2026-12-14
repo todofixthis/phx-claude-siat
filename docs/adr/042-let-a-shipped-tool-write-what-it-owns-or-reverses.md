@@ -66,8 +66,8 @@ where all of these hold:
 - The agent passes the file, the text to replace, and the replacement, and the tool
   writes the replacement verbatim. The text to replace must match exactly once, and the
   tool refuses where it does not.
-- The file is one that Git tracks and can put back byte for byte, mode included. The
-  tool checks this before the edit, and refuses where it does not hold.
+- The file is one that Git tracks and can put back byte for byte, the executable bit
+  included. The tool checks this before the edit, and refuses where it does not hold.
 - Before the edit, the tool stores a snapshot of the file in the repository and points
   a ref under `refs/mutation-testing/`, named for the work tree, at it. It refuses
   where that ref already exists. The refusal tells a run still in progress from one
@@ -83,11 +83,11 @@ where all of these hold:
 - Once the tool has put the file back, no later run executes the edited code. The tool
   handles every cache from which a later run would, on the stack it supports, and names
   those caches.
-- The tool writes nothing else in the consumer's work tree, except to remove a cache
-  file that holds the edited code. In the repository it writes the ref and the
-  snapshot's objects, and not the index. Outside the repository it writes only a
-  temporary file that it deletes before the edit, and it keeps no state. What the
-  command it runs writes is the command's, as it would be in a run without the tool.
+- The tool writes nothing else in the consumer's work tree. In the repository it writes
+  the ref and the snapshot's objects, and not the index. Outside the repository it
+  writes only a temporary file that it deletes before the edit, and it keeps no state.
+  What the command it runs writes is the command's, as it would be in a run without the
+  tool.
 
 A run may make several such edits one after another. Each meets the conditions in turn.
 
