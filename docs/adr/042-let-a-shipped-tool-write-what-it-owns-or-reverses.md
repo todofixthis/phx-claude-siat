@@ -6,7 +6,7 @@ summary: A tool shipped with a skill may write what it wholly owns — a generat
 revisit-when: A shipped tool needs to leave text outside the kinds listed here changed after it exits; a file a shipped tool edited and should have put back reaches a commit still changed; a shipped tool needs more than one such edit to a file in progress at once; a tool that makes such an edit must support a stack whose caches of the edited code it cannot clear; another tool needs to make such an edit; or nothing under scripts/ imports the frontmatter parser any longer.
 ---
 
-# 036: Let a shipped tool write what it owns, or what it reverses
+# 042: Let a shipped tool write what it owns, or what it reverses
 
 ## Context
 

@@ -202,7 +202,7 @@ process, a directory, a refusal or a message to deal with.
 
 ## Complications
 
-- ADR 036 admitted this tool's edit to a consumer's file on the strength of one mutation
+- ADR 042 admitted this tool's edit to a consumer's file on the strength of one mutation
   of one file at a time, for Python with `unittest`. Its `revisit-when` names a stack
   whose caches the tool cannot clear, and more than one edit to a file at once.
 - ADR 017 requires `SKILL.md` and the code to stay coupled. The drift test in
@@ -213,7 +213,7 @@ process, a directory, a refusal or a message to deal with.
 
 Each item is done on its own, and the branch that does it removes it from this file.
 An item marked "decision first" starts with a decision recorded against
-`docs/adr/036-let-a-shipped-tool-write-what-it-owns-or-reverses.md` (a new ADR, or a
+`docs/adr/042-let-a-shipped-tool-write-what-it-owns-or-reverses.md` (a new ADR, or a
 `## Revisit watch` entry saying why its `revisit-when` has not fired), unless the item
 names another ADR.
 
@@ -275,7 +275,7 @@ names another ADR.
     test is part of done.
 25. A CAUGHT run names and counts every unexpected success, shown by a test with two.
 26. Decision first, recorded as a new ADR, since platform support is not a question
-    ADR 036 covers: whether the tool supports macOS with a memory cap that works there,
+    ADR 042 covers: whether the tool supports macOS with a memory cap that works there,
     or refuses on macOS with a message naming the platform. Then either one mutation run
     on macOS ends with a verdict, with `SKILL.md` and the drift test describing the cap
     each platform has, or the refusal names macOS rather than the command and the
