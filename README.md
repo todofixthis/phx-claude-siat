@@ -73,28 +73,32 @@ is for Python code tested with `python -m unittest`. The tool refuses a suite th
 only under pytest.
 
 The skill ships a tool, so it needs **`python3` (3.12 or newer) and `git`** on your
-`PATH`, and a POSIX system. You install nothing else, because the tool uses only the
-standard library. The tool is tested on Linux. macOS is supported but not yet tested.
-macOS rejects the tool's cap on the test command's memory, so there the test command runs
-without one. The tool runs your test command twice and stops each run at 300 seconds. The
-file it edits must be tracked by Git, in a repository with at least one commit, and owned
-by the user who runs the tool, because the tool sets the file's modification time.
+`PATH`, on Linux or macOS. You install nothing else, because the tool uses only the
+standard library. The tool is tested on Linux. It runs your test command twice, and stops
+each run of the test command at 300 seconds. It caps each run of the test command at 600
+seconds of CPU time on every platform, and at 2 GiB of address space where the system
+accepts that cap. macOS was measured to reject the address-space cap. Where a system
+rejects it, the tool runs the test command without it and says so on stderr; that
+handling is tested only on Linux. The file the tool edits must be tracked by Git, in a
+repository with at least one commit, and owned by the user who runs the tool, because the
+tool sets the file's modification time.
 
-The tool edits the file in place and keeps the edit for the whole test run, so nothing
-else should write to that file until the tool exits. Before the edit, the tool commits a
-snapshot of the file and points a ref under `refs/mutation-testing/` at it. The snapshot
-does not change your work tree or your index, and the tool keeps no state outside the
-repository. The tool puts the file back and deletes the ref when it exits. While the ref
-exists, `git push --mirror` sends it, and with it the snapshot of that one file.
+The tool edits the file in place and keeps the edit until it exits, so nothing else
+should write to that file meanwhile. Before the edit, the tool commits a snapshot of the
+file and points a ref under `refs/mutation-testing/` at it. The snapshot does not change
+your work tree or your index, and the tool keeps no state outside the repository. The
+tool puts the file back and deletes the ref when it exits. While the ref exists,
+`git push --mirror` sends it, and with it the snapshot of that one file.
 
-The tool runs one mutation at a time in each work tree. While one run is in progress, the
-tool refuses a second run in the same work tree. If something kills the tool before it
-puts the file back, the ref stays, and the tool refuses every run in that work tree until
-you recover. Run the tool again. If the killed run is in fact still going, the refusal
-says to wait for it. Otherwise the refusal prints three Git commands that show the
-change, put the file back from the snapshot, and delete the ref. Don't recover with a
-plain `git restore`. It restores the file from the index, and the check under test is
-usually not staged, so it is lost with the edit.
+The tool runs one mutation at a time in each work tree. While one run of the tool is in
+progress, it refuses a second run in the same work tree. If something kills the tool
+before it puts the file back, the ref stays, and the tool refuses every run in that work
+tree until you recover. Run the tool again with the same arguments. If the killed run is
+in fact still going, the refusal says to wait for it. Otherwise the refusal prints three
+Git commands that show the change, put the file back from the snapshot, and delete the
+ref. Read the diff first: if it shows more than the mutation, restoring would lose your
+later edits. Don't recover with a plain `git restore`. It restores the file from the
+index, and the check under test is usually not staged, so it is lost with the edit.
 
 #### nz-english
 
