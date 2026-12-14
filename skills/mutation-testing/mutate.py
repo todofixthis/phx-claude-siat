@@ -291,6 +291,14 @@ class Refusal(Exception):
     """A request the tool will not act on; `str()` of it is the message for the user."""
 
 
+class CommandNotStarted(Exception):
+    """The test command did not start; `str()` is the error that stopped it.
+
+    Kept apart from an error raised once the command is running, which is the tool's own
+    fault and must not be reported as a fault in the command.
+    """
+
+
 class NotRestored(Exception):
     """Putting things back did not finish; `str()` says what is left and what to run.
 
@@ -850,9 +858,13 @@ def stop_group(process: subprocess.Popen) -> None:
     Decided by `returncode` rather than by probing the PID: once the child is reaped its
     PID, and so its group ID, may belong to an unrelated process. Until then the group ID
     cannot be reused, because the unreaped child still holds it.
+
+    macOS answers EPERM, not success, for a group that holds only exited, unreaped
+    processes, which is the group after any suite that left nothing behind. A group with a
+    live process in it is still stopped there.
     """
     if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(PermissionError, ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
 
 
@@ -993,24 +1005,34 @@ def run_tests(
 
     `extra_env` adds variables to the child's environment; it cannot override the ones
     this function sets itself.
+
+    Raises `CommandNotStarted` where the child cannot be started, its limits included;
+    any error after that propagates unchanged.
     """
     guard_against_recursion(command)
     # Its own session, so a timeout can kill the whole group: `uv run` spawns the
     # interpreter rather than exec'ing it, and SIGKILL to `uv` alone orphans the suite.
     # preexec_fn is unsafe only alongside threads, and this process starts none.
-    process = subprocess.Popen(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        preexec_fn=bound_child,  # noqa: PLW1509
-        start_new_session=True,
-        # Colour codes on the `FAIL:` line would hide a real catch from RE_FAILING_TEST,
-        # and Python 3.14 colours it where FORCE_COLOR is set.
-        env=os.environ
-        | dict(extra_env or {})
-        | {RECURSION_FLAG: json.dumps(list(command)), "PYTHON_COLORS": "0", "NO_COLOR": "1"},
-    )
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            preexec_fn=bound_child,  # noqa: PLW1509
+            start_new_session=True,
+            # Colour codes on the `FAIL:` line would hide a real catch from
+            # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.
+            env=os.environ
+            | dict(extra_env or {})
+            | {
+                RECURSION_FLAG: json.dumps(list(command)),
+                "PYTHON_COLORS": "0",
+                "NO_COLOR": "1",
+            },
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CommandNotStarted(error) from error
     try:
         if started is not None:
             started(process)
@@ -1071,7 +1093,7 @@ def check_baseline(
     """
     try:
         code, stdout, stderr = run_tests(command, timeout, started=started)
-    except (OSError, subprocess.SubprocessError) as error:
+    except CommandNotStarted as error:
         raise Refusal(
             f"the test command could not be started ({error}); nothing was mutated. Check "
             "the command: its program must exist and run from this directory"
@@ -1508,7 +1530,7 @@ def mutate_locked(
                 code, stdout, stderr = run_tests(
                     command, started=suite.append, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
                 )
-            except (OSError, subprocess.SubprocessError) as error:
+            except CommandNotStarted as error:
                 # A refusal, as at the baseline; the `finally` below puts the file back.
                 raise Refusal(
                     f"the test command could not be started on the mutated file ({error}); "

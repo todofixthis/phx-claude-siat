@@ -69,6 +69,7 @@ from mutate import (
     VERDICT_CAUGHT,
     VERDICT_MISSED,
     VERDICT_UNKNOWN,
+    CommandNotStarted,
     NotRestored,
     OutputTail,
     Refusal,
@@ -100,6 +101,7 @@ from mutate import (
     restore_from_copy,
     run_tests,
     save_copy,
+    stop_group,
     summary_counts,
     unexpected_failure_message,
     untrusted_copy_message,
@@ -982,14 +984,21 @@ class CheckBaselineTests(unittest.TestCase):
 
     def test_refuses_a_command_that_cannot_be_set_up(self):
         """A limit that cannot be set in the child is a refusal, not a traceback and exit 1."""
+        with unittest.mock.patch(
+            "mutate.bound_child", side_effect=ValueError("current limit exceeds maximum limit")
+        ):
+            message = self.refusal(PASSES)
+        self.assertIn("could not be started", message)
+
+    def test_lets_a_failure_after_the_start_propagate(self):
+        """A fault while the suite runs is the tool's, so it is not blamed on the command."""
         with (
             unittest.mock.patch(
-                "mutate.run_tests", side_effect=subprocess.SubprocessError("preexec_fn failed")
+                "mutate.read_until_exit", side_effect=PermissionError("Operation not permitted")
             ),
-            self.assertRaises(Refusal) as raised,
+            self.assertRaises(PermissionError),
         ):
             check_baseline(PASSES)
-        self.assertIn("could not be started", str(raised.exception))
 
 
 class RunTestsTests(unittest.TestCase):
@@ -1323,6 +1332,21 @@ class ReadUntilExitTests(unittest.TestCase):
             time.sleep(0.01)
         timed_out, _, stderr = read_until_exit(process, 0)
         self.assertEqual((timed_out, "Ran 1 test" in stderr), (False, True))
+
+
+class StopGroupTests(unittest.TestCase):
+    """Unit tests for ``stop_group()``."""
+
+    def test_tolerates_a_group_holding_only_exited_processes(self):
+        """macOS refuses to signal a group of zombies with EPERM; nothing is left to stop."""
+        # Never a real process's group: the mock stands between the call and the kernel.
+        pid = 2**22 + 1
+        process = unittest.mock.Mock(spec=subprocess.Popen, pid=pid, returncode=None)
+        with unittest.mock.patch(
+            "mutate.os.killpg", side_effect=PermissionError("Operation not permitted")
+        ) as killpg:
+            stop_group(process)
+        killpg.assert_called_once_with(pid, signal.SIGKILL)
 
 
 class OutputTailTests(unittest.TestCase):
@@ -2773,7 +2797,8 @@ class MutateTests(StateDirTestCase):
             with (
                 self.subTest(error=error),
                 unittest.mock.patch(
-                    "mutate.run_tests", side_effect=[(0, "", PASSES_OUTPUT), error]
+                    "mutate.run_tests",
+                    side_effect=[(0, "", PASSES_OUTPUT), CommandNotStarted(error)],
                 ),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -2787,6 +2812,22 @@ class MutateTests(StateDirTestCase):
                     ),
                     (True, SOURCE, []),
                 )
+
+    def test_puts_the_file_back_where_the_mutated_run_fails_after_starting(self):
+        """A fault while the mutated suite runs is the tool's: it propagates, file put back."""
+        with (
+            unittest.mock.patch(
+                "mutate.run_tests",
+                side_effect=[
+                    (0, "", PASSES_OUTPUT),
+                    PermissionError("Operation not permitted"),
+                ],
+            ),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(PermissionError),
+        ):
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        self.assertEqual((self.source(), copies(self.state_dir)), (SOURCE, []))
 
     def test_says_how_to_tell_whether_the_file_still_holds_the_mutation(self):
         """A reader told only to restore cannot tell a mutated file from one already put back."""
@@ -3363,7 +3404,8 @@ class MainTests(ToolProcessTestCase):
         err = io.StringIO()
         with (
             unittest.mock.patch(
-                "mutate.run_tests", side_effect=[(0, "", PASSES_OUTPUT), OSError("no memory")]
+                "mutate.run_tests",
+                side_effect=[(0, "", PASSES_OUTPUT), CommandNotStarted(OSError("no memory"))],
             ),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(err),
