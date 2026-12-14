@@ -927,26 +927,48 @@ def start_child(mask: set[signal.Signals], memory: bool) -> None:
     bound_child(memory)
 
 
-def memory_cap_applies() -> bool:
-    """Return whether a child can start under the address-space cap.
+# What the probe runs under the tool's own interpreter: nothing, so only the set-up can fail.
+PROBE_SCRIPT = "pass"
 
-    Starts a throwaway Python with the same `start_child` call the test command gets, so
-    what it finds is what the test command would meet. The cap is set in that child only;
-    the tool's own limits are never touched.
+# Generous for an interpreter start; a probe that takes longer is killed and counts as failed.
+PROBE_TIMEOUT_SECONDS = 30.0
+
+
+def probe_starts(memory: bool) -> bool:
+    """Return whether a throwaway child runs `PROBE_SCRIPT` to exit 0 after the same
+    `start_child` call the test command gets, with `memory` passed through.
+
+    A child that cannot be started, exits non-zero, or outlasts `PROBE_TIMEOUT_SECONDS` is
+    a failure; one that times out is killed. The caps are set in that child only, so the
+    tool's own limits are never touched.
     """
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
         probe = subprocess.run(
-            (sys.executable, "-c", "pass"),
+            (sys.executable, "-c", PROBE_SCRIPT),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            preexec_fn=functools.partial(start_child, mask, True),
+            preexec_fn=functools.partial(start_child, mask, memory),
             check=False,
+            timeout=PROBE_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
         return False
     return probe.returncode == 0
+
+
+def memory_cap_applies() -> bool:
+    """Return whether the test command should get the address-space cap.
+
+    False only where a child fails with the cap and the same call without it succeeds: the
+    cap alone is what the system rejects. Where the child fails both ways the fault is not
+    the cap's, so the cap stays on and the baseline's own refusal reports what is wrong.
+    """
+    if probe_starts(memory=True):
+        return True
+    # ADR 043: drop the cap only where it alone stops the child, never on any other failure.
+    return not probe_starts(memory=False)
 
 
 def stop_group(process: subprocess.Popen) -> None:
@@ -1089,9 +1111,10 @@ def run_tests(
     Bounded in time, in the memory the suite may take where `memory_cap` is set, and in the
     output the tool holds, because the mutation being tested is by definition a deliberate
     breakage: disabling a loop guard is a normal thing to try, and the result is a suite
-    that never returns, or never stops printing. Unbounded, either ends as an out-of-memory kill — which is a
-    SIGKILL, the one signal the restore cannot catch, so the run that most needs the
-    source put back is the one that leaves it mutated.
+    that never returns, never stops allocating, or never stops printing. A suite that is
+    killed is seen here, and the file is put back. Unbounded, the host can thrash first,
+    and the out-of-memory killer may pick the tool itself: a SIGKILL the tool cannot catch,
+    which leaves the file mutated.
 
     The suite's stdin is at end-of-file: a mutated path that reaches `input()` must fail
     at once, not wait out the timeout on the tool's own stdin.
