@@ -60,6 +60,7 @@ from mutate import (
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     MUTATED_MTIME_OFFSET_NS,
+    NOTHING_DONE,
     OUTPUT_CAPTURE_BYTES,
     OUTPUT_TAIL_BYTES,
     OUTPUT_TAIL_LINES,
@@ -3720,6 +3721,10 @@ class GitRepoTestCase(unittest.TestCase):
                 os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
             )
         )
+        # A hook runs the suite under `git commit`, which sets GIT_INDEX_FILE and more,
+        # and the fixture's commands would act on that repository instead.
+        for name in mutate_module.local_environment_names():
+            os.environ.pop(name, None)
         self.repo = self.make_repo()
         self.path = self.repo / "module.py"
         self.path.write_text(SOURCE, encoding="utf-8")
@@ -3807,7 +3812,8 @@ class LocateTests(GitRepoTestCase):
         outside.write_text(SOURCE, encoding="utf-8")
         message = self.refusal(outside)
         self.assertIn("not inside a Git work tree", message)
-        self.assertIn("nothing was mutated and the test command was not run", message)
+        self.assertIn("not a git repository", message)
+        self.assertIn(NOTHING_DONE, message)
 
     def test_refuses_a_repository_with_no_commit(self):
         """A repository whose file is staged but never committed has nothing to restore from."""
@@ -3816,7 +3822,7 @@ class LocateTests(GitRepoTestCase):
         self.git("add", "module.py", directory=empty)
         message = self.refusal(empty / "module.py")
         self.assertIn("no commit", message)
-        self.assertIn("nothing was mutated and the test command was not run", message)
+        self.assertIn(NOTHING_DONE, message)
 
     def test_refuses_an_untracked_file(self):
         """A file in the work tree that Git was never told about is refused, naming git add."""
@@ -3824,7 +3830,7 @@ class LocateTests(GitRepoTestCase):
         untracked.write_text(SOURCE, encoding="utf-8")
         message = self.refusal(untracked)
         self.assertIn("git add", message)
-        self.assertIn("nothing was mutated and the test command was not run", message)
+        self.assertIn(NOTHING_DONE, message)
 
     def test_accepts_a_file_added_with_intent_only(self):
         """A file added with `git add -N` is tracked, carries no bit, and Git restores it exactly."""
@@ -3833,19 +3839,28 @@ class LocateTests(GitRepoTestCase):
         self.git("add", "-N", "intended.py")
         self.assertEqual(locate(intended).relative, "intended.py")
 
+    def test_matches_the_path_literally(self):
+        """A file named `[a].py` beside a tracked `a.py` is untracked, not matched as a glob."""
+        (self.repo / "a.py").write_text(SOURCE, encoding="utf-8")
+        self.git("add", "a.py")
+        self.commit("add a")
+        bracketed = self.repo / "[a].py"
+        bracketed.write_text(SOURCE, encoding="utf-8")
+        self.assertIn("git add", self.refusal(bracketed))
+
     def test_refuses_the_skip_worktree_bit(self):
         """A file marked skip-worktree is refused, since Git would not restore it."""
         self.git("update-index", "--skip-worktree", "module.py")
         message = self.refusal(self.path)
         self.assertIn("skip-worktree", message)
-        self.assertIn("nothing was mutated and the test command was not run", message)
+        self.assertIn(NOTHING_DONE, message)
 
     def test_refuses_the_assume_unchanged_bit(self):
         """A file marked assume-unchanged is refused, since Git would not see it differ."""
         self.git("update-index", "--assume-unchanged", "module.py")
         message = self.refusal(self.path)
         self.assertIn("assume-unchanged", message)
-        self.assertIn("nothing was mutated and the test command was not run", message)
+        self.assertIn(NOTHING_DONE, message)
 
     def test_uses_the_submodule_for_a_file_in_one(self):
         """A file inside a submodule reports the submodule's directory as the top."""
@@ -3857,6 +3872,29 @@ class LocateTests(GitRepoTestCase):
         located = locate(self.repo / "sub" / "inner.py")
         self.assertEqual(
             (located.top, located.relative), ((self.repo / "sub").resolve(), "inner.py")
+        )
+
+
+class HookEnvironmentTests(GitRepoTestCase):
+    """Integration tests: the fixture builds its repository whatever Git variables are set."""
+
+    def setUp(self) -> None:
+        bogus = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bogus"
+        self.enterContext(
+            unittest.mock.patch.dict(
+                os.environ, {"GIT_DIR": str(bogus), "GIT_INDEX_FILE": str(bogus / "index")}
+            )
+        )
+        super().setUp()
+
+    def test_builds_its_repository_in_its_own_directory(self):
+        """With `GIT_DIR` and `GIT_INDEX_FILE` set, the fixture's repository still works."""
+        self.assertEqual(
+            (
+                Path(self.git("rev-parse", "--show-toplevel").strip()),
+                self.git("ls-files").strip(),
+            ),
+            (self.repo, "module.py"),
         )
 
 

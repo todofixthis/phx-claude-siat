@@ -393,7 +393,8 @@ def locate(path: Path) -> Tracked:
         raise Refusal(f"{path} is not a file")
     top_result = git(resolved.parent, "rev-parse", "--show-toplevel")
     if top_result.returncode != 0:
-        raise Refusal(f"{path} is not inside a Git work tree; {NOTHING_DONE}")
+        reason = top_result.stderr.decode("utf-8", "replace").strip()
+        raise Refusal(f"{path} is not inside a Git work tree ({reason}); {NOTHING_DONE}")
     top = Path(os.fsdecode(top_result.stdout.rstrip(b"\n"))).resolve()
     if git(top, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
         raise Refusal(f"the repository at {top} has no commit yet; {NOTHING_DONE}")
@@ -406,6 +407,7 @@ def locate(path: Path) -> Tracked:
             f"Git does not track {path}; run `git add` on it first, since the tool relies on "
             f"Git to put it back; {NOTHING_DONE}"
         )
+    # An empty listing never reaches here: `--error-unmatch` has already failed for it.
     tag = listing.stdout[:1].decode("ascii", "replace")
     if tag.islower() or tag == "S":
         raise Refusal(
