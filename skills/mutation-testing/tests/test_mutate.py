@@ -41,6 +41,7 @@ import unittest
 import unittest.mock
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import FrameType
 from typing import IO
 
 import mutate as mutate_module
@@ -72,6 +73,7 @@ from mutate import (
     Interrupted,
     NotRestored,
     OutputTail,
+    Progress,
     Refusal,
     Tracked,
     capped_limit,
@@ -100,6 +102,7 @@ from mutate import (
     recovery_text,
     ref_exists,
     ref_name,
+    ref_target,
     refuse_existing_ref,
     refuse_unowned,
     refuse_unrestorable,
@@ -392,6 +395,11 @@ def file_lock_is_free(path: Path) -> bool:
     finally:
         os.close(descriptor)
     return True
+
+
+def raise_as_keyboard_interrupt(_number: int, _frame: FrameType | None) -> None:
+    """A signal handler that raises, as the tool's own does, for a test to install."""
+    raise KeyboardInterrupt
 
 
 def blocked_signals() -> set[int]:
@@ -1018,6 +1026,78 @@ class CheckBaselineTests(unittest.TestCase):
 
 class RunTestsTests(unittest.TestCase):
     """Unit tests for ``run_tests()``."""
+
+    def setUp(self) -> None:
+        # A mask a test leaves blocked must not become the next test's starting point.
+        earlier = signal.pthread_sigmask(signal.SIG_UNBLOCK, TOOL_SIGNALS)
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, earlier)
+
+    def test_blocks_the_caught_signals_while_the_command_is_started(self):
+        """A handler raising inside `Popen`, after the fork, would leave a child nothing
+        stops: the signals wait until the child is in hand, and no longer."""
+        seen = []
+        real_popen = subprocess.Popen
+
+        def popen_recording(*args, **kwargs) -> subprocess.Popen:
+            """Record the blocked signals, then start the command as usual."""
+            seen.append(blocked_signals() & set(TOOL_SIGNALS))
+            return real_popen(*args, **kwargs)
+
+        with unittest.mock.patch("mutate.subprocess.Popen", side_effect=popen_recording):
+            run_tests(PASSES)
+        self.assertEqual(
+            (seen, blocked_signals() & set(TOOL_SIGNALS)), ([set(TOOL_SIGNALS)], set())
+        )
+
+    def test_stops_the_command_where_a_signal_arrived_while_it_was_started(self):
+        """The signal is delivered as the mask is set back, with the child already made: its
+        group must be stopped on the way out."""
+        children = []
+        real_popen = subprocess.Popen
+
+        def popen_then_signal(*args, **kwargs) -> subprocess.Popen:
+            """Start the command as usual, with a signal left waiting behind the mask."""
+            children.append(real_popen(*args, **kwargs))
+            signal.raise_signal(signal.SIGHUP)
+            return children[0]
+
+        def reap() -> None:
+            """Kill and reap the command, so a failing test leaves no process behind."""
+            for child in children:
+                child.kill()
+                child.wait()
+                child.stdout.close()
+                child.stderr.close()
+
+        self.addCleanup(reap)
+
+        def drain() -> None:
+            """Take a signal still waiting behind the mask while the raising handler is in
+            place: delivered after it, the signal would kill the test runner."""
+            with contextlib.suppress(KeyboardInterrupt):
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, TOOL_SIGNALS)
+
+        previous = signal.signal(signal.SIGHUP, raise_as_keyboard_interrupt)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
+        self.addCleanup(drain)
+        with (
+            unittest.mock.patch("mutate.subprocess.Popen", side_effect=popen_then_signal),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            run_tests(("python3", "-c", f"import time; time.sleep({SLEEP_SECONDS})"))
+        self.assertEqual(children[0].wait(timeout=WAIT_SECONDS), -signal.SIGKILL)
+
+    def test_the_command_runs_with_the_mask_the_tool_was_started_with(self):
+        """A mask is inherited through the exec, so a command left with the tool's block
+        could never be interrupted by its own caller."""
+        script = (
+            "import signal, sys\n"
+            "blocked = signal.pthread_sigmask(signal.SIG_BLOCK, ())\n"
+            "sys.stdout.write(' '.join(sorted(s.name for s in blocked)))\n"
+        )
+        signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGHUP,))
+        _, stdout, _ = run_tests(("python3", "-c", script))
+        self.assertEqual(stdout, "SIGHUP")
 
     def holding_the_pipes(self, pid_file: Path, then: str) -> tuple[str, ...]:
         """A command that leaves a process in a session of its own holding both pipes.
@@ -1946,9 +2026,11 @@ class QuotedPathTests(GitTestCase):
 
     def test_quotes_the_work_tree_where_only_the_ref_is_left(self):
         """The one command a failed release gives names the work tree, quoted."""
-        self.git("update-ref", self.tracked.ref, "HEAD")
+        snapshot = self.git("rev-parse", self.tracked.ref).strip()
+        lock = self.git("rev-parse", "--git-path", f"{self.tracked.ref}.lock").strip()
+        (self.repo / lock).touch()
         with self.assertRaises(NotRestored) as raised:
-            release_ref(self.tracked, take_snapshot(self.tracked))
+            release_ref(self.tracked, snapshot)
         self.assertIn(
             f"git -C '{self.repo}' update-ref -d {self.tracked.ref}", str(raised.exception)
         )
@@ -2704,7 +2786,7 @@ class SignalTests(ToolProcessTestCase):
             tool.wait(timeout=WAIT_SECONDS)
         self.assertEqual(
             log.read_text(encoding="utf-8").splitlines()[-1],
-            "stopped by signal SIGTERM; the file was put back",
+            "stopped by signal SIGTERM; the file is as it was",
         )
 
     def assert_stops_the_baseline_on(self, number: signal.Signals) -> None:
@@ -2818,18 +2900,51 @@ class SignalTests(ToolProcessTestCase):
         write goes on past it, and the signal is delivered once the file is back and the
         ref is gone."""
         continued = self.path.parent / "write-continued"
+        attempts = self.path.parent / "write-attempts"
         driven = self.drive(
             "write_durably = mutate.write_durably",
             "def signal_mid_write(path, data):",
+            f"    with open({str(attempts)!r}, 'a') as handle:",
+            "        handle.write('tried\\n')",
             "    with path.open('wb'):",
             "        signal.raise_signal(signal.SIGTERM)",
             f"        Path({str(continued)!r}).touch()",
             "    write_durably(path, data)",
             "mutate.write_durably = signal_mid_write",
         )
+        # One attempt: a signal that got through would cut the first write short, and the
+        # second pass would then write again and hide it.
         self.assertEqual(
-            (driven.returncode, self.source(), self.refs(), continued.exists()),
-            (128 + signal.SIGTERM, SOURCE, [], True),
+            (
+                driven.returncode,
+                self.source(),
+                self.refs(),
+                continued.exists(),
+                attempts.read_text(encoding="utf-8").splitlines(),
+            ),
+            (128 + signal.SIGTERM, SOURCE, [], True, ["tried"]),
+            driven.stderr,
+        )
+
+    def test_a_signal_waiting_out_the_put_back_does_not_write_the_file_again(self):
+        """The signal is delivered once the file is back and the ref is gone. A second
+        write then has nothing to restore from if it fails, so there must be none: here it
+        would truncate the file and run out of space."""
+        driven = self.drive(
+            "write_durably = mutate.write_durably",
+            "calls = []",
+            "def write_once_then_fail(path, data):",
+            "    calls.append(1)",
+            "    if len(calls) > 1:",
+            "        with path.open('wb'):",
+            "            raise OSError(28, 'No space left on device')",
+            "    write_durably(path, data)",
+            "    signal.raise_signal(signal.SIGTERM)",
+            "mutate.write_durably = write_once_then_fail",
+        )
+        self.assertEqual(
+            (driven.returncode, self.source(), self.refs()),
+            (128 + signal.SIGTERM, SOURCE, []),
             driven.stderr,
         )
 
@@ -3076,6 +3191,41 @@ class MainTests(ToolProcessTestCase):
                 + ["--with", TARGET_REPLACEMENT, "--", *PASSES]
             )
         self.assertEqual((code, self.refs()), (128 + signal.SIGHUP, []))
+
+    def test_a_signal_during_a_lost_claim_leaves_the_other_runs_ref(self):
+        """Another run made the ref first, and the signal lands before the claim can refuse:
+        the ref is that run's only way back, so it stays, nothing says to delete it, and
+        the exit is the signal's.
+
+        The first look is skipped, which is what losing the race to another run amounts to.
+        """
+        other = self.repo / "other.py"
+        other.write_bytes(SOURCE.encode("utf-8"))
+        self.git("add", "other.py")
+        self.commit("add other")
+        tracked = locate(other)
+        claim_ref(tracked, take_snapshot(tracked))
+        held = self.git("rev-parse", tracked.ref)
+        real_claim_ref = mutate_module.claim_ref
+
+        def lose_then_stop(tracked: Tracked, snapshot: str) -> None:
+            """Fail to claim as usual, then raise as the handler does."""
+            with self.assertRaises(Refusal):
+                real_claim_ref(tracked, snapshot)
+            raise Interrupted(signal.SIGTERM)
+
+        with (
+            unittest.mock.patch("mutate.refuse_existing_ref"),
+            unittest.mock.patch("mutate.claim_ref", side_effect=lose_then_stop),
+        ):
+            code, message = self.run_main_for_stderr(
+                ["--file", str(self.path), "--anchor", TARGET]
+                + ["--with", TARGET_REPLACEMENT, "--", *PASSES]
+            )
+        self.assertEqual(
+            (code, self.git("rev-parse", tracked.ref), "update-ref -d" in message),
+            (128 + signal.SIGTERM, held, False),
+        )
 
     def test_returns_the_refusal_exit_code_where_the_mutated_run_cannot_start(self):
         """As at the baseline: a command that cannot be started tested nothing, cleanly."""
@@ -3782,6 +3932,12 @@ class RefTestCase(GitRepoTestCase):
         self.git("update-ref", tracked.ref, snapshot)
         return snapshot
 
+    def jam_ref(self) -> None:
+        """Leave the lock file Git takes to change the ref, so the ref reads but cannot be
+        deleted, as after a Git that was killed while changing it."""
+        lock = self.git("rev-parse", "--git-path", f"{self.tracked.ref}.lock").strip()
+        (self.repo / lock).touch()
+
     def second_file(self) -> Tracked:
         """Track `other.py` beside `module.py` and return it located."""
         other = self.repo / "other.py"
@@ -3929,8 +4085,9 @@ class ReleaseRefTests(RefTestCase):
         release_ref(self.tracked, take_snapshot(self.tracked))
         self.assertIsNone(snapshot_path(self.tracked.top, self.tracked.ref))
 
-    def test_leaves_a_ref_that_points_elsewhere_and_raises_not_restored(self):
-        """A ref moved to HEAD is not ours to delete: it stays, and the message says so."""
+    def test_leaves_a_ref_that_points_elsewhere_and_never_says_to_delete_it(self):
+        """A ref moved to HEAD is not ours: it stays, the caller is told it moved, and no
+        command to delete it is given, since it may be a live run's only way back."""
         snapshot = take_snapshot(self.tracked)
         claim_ref(self.tracked, snapshot)
         self.git("update-ref", self.tracked.ref, "HEAD")
@@ -3940,9 +4097,27 @@ class ReleaseRefTests(RefTestCase):
             (
                 self.git("rev-parse", self.tracked.ref),
                 "was put back" in str(caught.exception),
-                f"update-ref -d {self.tracked.ref}" in str(caught.exception),
+                "left alone" in str(caught.exception),
+                "update-ref -d" in str(caught.exception),
             ),
-            (self.git("rev-parse", "HEAD"), True, True),
+            (self.git("rev-parse", "HEAD"), True, True, False),
+        )
+
+    def test_gives_the_delete_command_where_its_own_ref_cannot_be_deleted(self):
+        """The ref still points at this run's snapshot, so it is this run's to delete: the
+        message carries Git's words and the one command left to run."""
+        snapshot = take_snapshot(self.tracked)
+        claim_ref(self.tracked, snapshot)
+        self.jam_ref()
+        with self.assertRaises(NotRestored) as caught:
+            release_ref(self.tracked, snapshot)
+        self.assertEqual(
+            (
+                self.git("rev-parse", self.tracked.ref).strip(),
+                ".lock" in str(caught.exception),
+                str(caught.exception).splitlines()[-1].strip(),
+            ),
+            (snapshot, True, self.recovery_lines()[2].strip()),
         )
 
     def test_raises_not_restored_where_git_cannot_say_whether_the_ref_exists(self):
@@ -3964,6 +4139,25 @@ class ReleaseRefTests(RefTestCase):
             ),
             (True, True),
         )
+
+
+class RefTargetTests(RefTestCase):
+    """Unit tests for ``ref_target()``: the commit, no ref, or Git cannot say."""
+
+    def test_is_the_commit_the_ref_points_at(self):
+        """A claimed ref answers with the snapshot it was pointed at."""
+        snapshot = self.leave_ref()
+        self.assertEqual(ref_target(self.tracked), snapshot)
+
+    def test_is_empty_for_a_missing_ref(self):
+        """The untouched fixture has no ref, which is not the same as not knowing."""
+        self.assertEqual(ref_target(self.tracked), "")
+
+    def test_is_none_where_git_itself_fails(self):
+        """With the repository gone Git answers neither way."""
+        self.leave_ref()
+        (self.repo / ".git").rename(self.repo / "moved-away")
+        self.assertIsNone(ref_target(self.tracked))
 
 
 class RefExistsTests(RefTestCase):
@@ -3999,16 +4193,18 @@ class PutBackAndReleaseTests(RefTestCase):
         os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
         self.path.write_bytes(MUTATED_SOURCE.encode("utf-8"))
 
-    def settle(self, *, written: bool = True) -> None:
-        """Run the section on the fixture, as a run that reached the write does by default."""
+    def settle(self, progress: Progress | None = None) -> Progress:
+        """Run the section on the fixture, by default as a run that claimed and wrote."""
+        progress = progress or Progress(restored=False, released=False)
         put_back_and_release(
             self.tracked,
             self.snapshot,
             SOURCE.encode("utf-8"),
             OLD_MTIME_NS,
-            written=written,
+            progress,
             warn=True,
         )
+        return progress
 
     def test_puts_the_file_back_and_releases_the_ref(self):
         """The fixture passes: the file returns with its time, and the ref goes."""
@@ -4021,8 +4217,35 @@ class PutBackAndReleaseTests(RefTestCase):
     def test_leaves_the_file_alone_where_the_write_was_never_reached(self):
         """Before the write the file holds what its owner left, which is not the tool's to
         overwrite; the ref still goes."""
-        self.settle(written=False)
+        self.settle(Progress(restored=True, released=False))
         self.assertEqual((self.source(), self.refs()), (MUTATED_SOURCE, []))
+
+    def test_leaves_the_ref_alone_where_none_was_claimed(self):
+        """A run that never claimed has nothing to release, whatever ref is there."""
+        self.settle(Progress(restored=True, released=True))
+        self.assertEqual((self.source(), self.refs()), (MUTATED_SOURCE, [self.tracked.ref]))
+
+    def test_records_each_step_it_finishes(self):
+        """The caller reads the progress to know what a second pass has left to do."""
+        self.assertEqual(self.settle(), Progress(restored=True, released=True))
+
+    def test_records_the_file_as_back_where_only_the_release_fails(self):
+        """The file is right and the ref is not gone: a second pass must not write again."""
+        self.jam_ref()
+        progress = Progress(restored=False, released=False)
+        with self.assertRaises(NotRestored):
+            self.settle(progress)
+        self.assertEqual(progress, Progress(restored=True, released=False))
+
+    def test_a_second_pass_does_not_write_a_file_already_put_back(self):
+        """Writing opens by truncating, and after the first pass no ref is left to restore
+        from: a write that failed there would destroy a file that was right."""
+        progress = self.settle()
+        with unittest.mock.patch(
+            "mutate.write_durably", side_effect=OSError("disk full")
+        ) as write:
+            self.settle(progress)
+        self.assertEqual((write.call_count, self.source()), (0, SOURCE))
 
     def test_keeps_the_ref_where_the_write_fails(self):
         """The file may still hold the mutation, so the ref stays and the commands are given."""
