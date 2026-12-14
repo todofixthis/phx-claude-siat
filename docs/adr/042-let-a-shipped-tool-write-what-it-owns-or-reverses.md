@@ -252,8 +252,8 @@ name exist.
   ran the design against Git 2.43. They found that a ref under `refs/worktree/` is not
   kept by `git gc` in another work tree, and that `git stash create` fails on an
   unrelated `git add -N` entry, which is why the snapshot holds one file and the ref is
-  shared. macOS rejects the cap on address space, so the tool applies each cap only
-  where the system accepts it.
+  shared. macOS rejects the cap on address space, so the tool applies that cap only
+  where the system accepts it, as [ADR 043][] records.
 
   The comparison of this option with Option 3 and with an import overlay is recorded in
   [the backlog item on not editing the file in place][]. The decision stands until that
@@ -263,6 +263,7 @@ name exist.
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [ADR 039]: 039-spell-skill-text-one-way-for-every-harness.md
+[ADR 043]: 043-apply-the-memory-cap-only-where-the-system-accepts-it.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [the backlog item on generalising the tool]: ../backlog/generalise-the-mutation-tool.md
