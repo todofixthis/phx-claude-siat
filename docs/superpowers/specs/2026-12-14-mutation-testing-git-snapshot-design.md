@@ -268,6 +268,21 @@ this built the commit, the three recovery commands put the file back byte for by
 the index and `git status` did not change, and the commit survived
 `git gc --prune=now`. The step 3 check still caught a file with mixed line endings.
 
+The one-file snapshot adds one duty. `git stash create` records the file's mode, and
+the plumbing does not. The tool must take the mode from the file itself, or from the
+index where `core.fileMode` is false. A fixed mode made recovery turn an executable
+script into a plain file. The end-to-end test must compare the mode as well as the
+bytes.
+
+A second review tested the one-file snapshot with a path that holds spaces and
+non-ASCII characters, a file in a submodule, a sparse checkout, CRLF line endings, and
+a clean filter. Recovery was exact in each case, and no other path changed.
+
+Two points apply to either snapshot. `git restore` fails while another Git command
+holds the index lock, so the recovery text says to retry. The path in the printed
+commands is required: without it, `git diff` against a one-path tree lists every other
+file.
+
 Recommendation: the one-file snapshot. Steps 3 to 8, the ref, and the recovery commands
 are unchanged. Step 2 loses the clean-tree case and both `git stash create` failures,
 "What `git stash create` changes" shrinks to "adds objects", and a mirror push would
