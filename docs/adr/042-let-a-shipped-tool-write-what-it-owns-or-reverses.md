@@ -2,8 +2,8 @@
 status: Accepted
 date: 2026-11-27
 scope: [.agents/skills/, hooks/, scripts/frontmatter.py, skills/]
-summary: A tool shipped with a skill may write what it wholly owns — a generated index, a field with one right value given the command, a filename or heading number, its own fixed template, and text the agent passed to it verbatim — and the mutation tool may make an edit to a consumer's file that the agent specified verbatim, provided it first saves the original to a copy outside the consumer's tree, refuses a file that already has a copy, writes nothing else in that tree, and puts the file back byte for byte, before it exits or afterwards from the copy, so that no later run executes the edited code; no shipped tool leaves any other text in a consumer's file changed, a second tool making such an edit needs its own ADR, and the repository reaches the ADR frontmatter parser through a symlink into the skill, not a copy or an import by path.
-revisit-when: A shipped tool needs to leave text outside the kinds listed here changed after it exits; a file a shipped tool edited and should have put back reaches a commit still changed; a shipped tool needs more than one such edit to a file in progress at once; a tool that makes such an edit must support a stack whose caches of the edited code it cannot clear; another tool needs to make such an edit; or nothing under scripts/ imports the frontmatter parser any longer.
+summary: A tool shipped with a skill may write what it wholly owns — a generated index, a field with one right value given the command, a filename or heading number, its own fixed template, and text the agent passed to it verbatim — and the mutation tool may make an edit to a consumer's file that the agent specified verbatim, provided the file is one Git tracks and can restore byte for byte, the tool first points a ref under refs/mutation-testing/ at a snapshot of it and refuses where that ref exists, so one such edit is in progress in a work tree at a time, writes nothing else in the work tree, keeps no state outside the repository, and puts the file back before every exit it can catch, leaving the caller to run git restore from the ref after any other; no shipped tool leaves any other text in a consumer's file changed, a second tool making such an edit needs its own ADR, and the repository reaches the ADR frontmatter parser through a symlink into the skill, not a copy or an import by path.
+revisit-when: A shipped tool needs to leave text outside the kinds listed here changed after it exits; a file a shipped tool edited and should have put back reaches a commit still changed; a shipped tool needs more than one such edit in progress in a work tree at once; a shipped tool needs to make such an edit to a file Git does not track or cannot restore exactly; a tool that makes such an edit must support a stack whose caches of the edited code it cannot clear; another tool needs to make such an edit; or nothing under scripts/ imports the frontmatter parser any longer.
 ---
 
 # 042: Let a shipped tool write what it owns, or what it reverses
@@ -66,34 +66,44 @@ where all of these hold:
 - The agent passes the file, the text to replace, and the replacement, and the tool
   writes the replacement verbatim. The text to replace must match exactly once, and the
   tool refuses where it does not.
-- Before the edit, the tool saves the original bytes to a copy outside the consumer's
-  tree, in a place that a restart of the machine does not clear, and says where the copy
-  is. The tool refuses to edit a file that already has a copy.
-- The tool puts the file back, and nothing else does. It can do so from the moment the
-  edit is written, and it does so before it exits on every exit it can catch: a return,
-  an exception, and the signals `SIGINT`, `SIGTERM`, and `SIGHUP`. After any other exit,
-  the tool puts the file back from the copy when asked. The refusal above says how to
-  ask, how to tell whether the file still holds the edit, and how to discard a copy that
-  is no longer wanted.
-- Once the tool has put the file back, by either route, no later run executes the edited
-  code. The tool handles every cache from which a later run would, on the stack it
-  supports, and names those caches. It deletes the copy last.
-- The tool itself writes nothing else in the consumer's tree, except to remove a cache
-  file that holds the edited code. What the command it runs writes there is the
-  command's, as it would be in a run without the tool.
+- The file is one that Git tracks and can put back byte for byte, mode included. The
+  tool checks this before the edit, and refuses where it does not hold.
+- Before the edit, the tool stores a snapshot of the file in the repository and points
+  a ref under `refs/mutation-testing/`, named for the work tree, at it. It refuses
+  where that ref already exists. The refusal tells a run still in progress from one
+  that did not finish, and for the second it prints the commands that put the file
+  back.
+- The tool puts the file back and deletes the ref before it exits, on every exit it can
+  catch: a return, an exception, and the signals `SIGINT`, `SIGTERM`, and `SIGHUP`.
+  After any other exit the caller puts the file back, with `git restore` from the ref.
+  The caller is the agent that ran the tool, or the user where the agent's harness
+  ended first.
+- Where the tool cannot write the file back, it keeps the ref, says so, and exits with
+  a code of its own.
+- Once the tool has put the file back, no later run executes the edited code. The tool
+  handles every cache from which a later run would, on the stack it supports, and names
+  those caches.
+- The tool writes nothing else in the consumer's work tree, except to remove a cache
+  file that holds the edited code. In the repository it writes the ref and the
+  snapshot's objects, and not the index. Outside the repository it writes only a
+  temporary file that it deletes before the edit, and it keeps no state. What the
+  command it runs writes is the command's, as it would be in a run without the tool.
 
 A run may make several such edits one after another. Each meets the conditions in turn.
 
 **Pros:** The agent's judgement stays where it was, in choosing the check and the
 replacement. The edit a consumer can lose work to is made by code with tests, not typed.
 **Cons:** A shipped tool writes to a file it does not own. For the length of one test
-run, the working tree holds a change nobody asked to keep. Only one such edit to a file
-can be in progress, and putting the file back overwrites anything an editor, a formatter,
+run, the working tree holds a change nobody asked to keep. Only one such edit can be in
+progress in a work tree, and putting the file back overwrites anything an editor, a formatter,
 or another agent wrote to it during the run.
-**Risks:** A kill the tool cannot catch leaves the file edited until somebody notices. An
-output that no later run executes, such as coverage data or a snapshot file, keeps what
-the test command derived from the edited code. A later tool cites this kind for an edit
-it only mostly reverses.
+**Risks:** A kill the tool cannot catch leaves the file edited until the caller runs the
+recovery commands, or the next run in that work tree refuses. An output that no later
+run executes, such as coverage data or a snapshot file, keeps what the test command
+derived from the edited code. While the ref exists, `git push --mirror` sends the
+snapshot, and the snapshot's objects stay in the repository until Git prunes them.
+Nothing stops the caller running the recovery commands under a run that is still going,
+which gives that run a wrong verdict; `git restore` takes no lock of the tool's. A later tool cites this kind for an edit it only mostly reverses.
 
 ### Option 3: Mutate a copy of the tree
 
@@ -121,9 +131,19 @@ consumer's file after the tool exits, and that protection stands.
 Option 3 removes the risks that Option 2 only bounds, and it costs more than it buys at
 this size. The skill's first version runs one mutation on one file at a time, for Python
 with `unittest`. There the tool handles the one cache that matters, CPython's bytecode,
-and a copy of one file covers what a copy of the tree would. That copy lets the tool
-undo an edit that outlived it. It does not stop the edited file being committed first,
-and noticing depends on the agent seeing the kill or on a later run on the same file.
+and a snapshot of one file covers what a copy of the tree would. The snapshot lets the
+caller undo an edit that outlived the tool. It does not stop the edited file being
+committed first, and noticing depends on the agent seeing the kill or on a later run in
+the same work tree.
+
+Git holds the snapshot, and the tool holds nothing. The skill as first built kept the
+original in a per-user state directory and put the file back itself after a kill. That
+copy needed a hash, two locks, a refusal that blocked every project while any copy
+existed, and two recovery flags, and most faults that reviews found were in that
+machinery. It also could not follow [ADR 039][], whose fallback for per-user state is
+the temporary directory. The maintainer set three constraints that remove it: the
+caller owns the run and its recovery, a run and its recovery use one harness, and Git
+is the backstop. Recovery therefore covers the common failures and no more.
 The revisit conditions about a commit, about edits in progress at once, and about
 another stack name the arrivals that would move this decision to Option 3.
 
@@ -165,22 +185,30 @@ name exist.
 
 - ADR 023 is `Superseded` by this ADR. ADR 017 gains a Consequences bullet that points
   here, and its other two clauses stand as written.
-- Citations of ADR 023 in ADR 022, ADR 034, ADR 035, and one backlog item resolve through
+- Citations of ADR 023 in ADR 022, ADR 034, ADR 035, and two backlog items resolve through
   its `superseded-by`. ADR 034 cites the prohibition, which still holds for the ADR tool
   under this ADR. The others cite rules carried forward unchanged.
 - The mutation tool changes when it moves into the skill, because the tool in
-  `scripts/dev/` does not meet the conditions. It saves the copy before the edit, refuses
-  a file that already has one, installs its handlers before it writes, gains a command
-  that puts a file back from its copy, and keeps a later run from executing bytecode
-  compiled from the mutated source.
-- The tool's tests must cover each of those, and the restore on each exit the tool can
-  catch. When this ADR was written, no test sent `SIGTERM` or `SIGHUP`.
-- The skill and `.agents/rules/testing.md` tell the agent to recover after a kill the
-  tool cannot catch by asking the tool, and not with `git restore` or by moving the copy
-  into place. A review of this ADR moved a copy into place by hand, and the next run
-  executed the mutated bytecode. The by-hand mutation that
-  `testing.md` keeps for checks inside the tool itself stops prescribing `git restore`
-  too.
+  `scripts/dev/` does not meet the conditions. It checks that Git can restore the file,
+  claims the ref before the edit, installs its handlers before it writes, and keeps a
+  later run from executing bytecode compiled from the mutated source.
+- The tool's tests must cover each of those, the restore on each exit the tool can
+  catch, and a recovery by the printed commands after a `SIGKILL`.
+- Git joins Python as a prerequisite of the skill. A file outside a repository, a
+  repository with no commit, an untracked file, a file Git cannot restore exactly, and
+  a file on a file system that cannot lock cannot be mutated.
+- The skill tells the agent to make sure no run is still going before it recovers. A
+  harness can move a long command to the background without a signal, and the tool's
+  refusal of a second run is what tells a live run from one that did not finish.
+- The skill and `.agents/rules/testing.md` tell the agent to recover after a kill with
+  the commands the tool printed, which name the ref. A plain `git restore` of the file
+  is still wrong: it restores from the index and discards the check under test.
+- A recovery by `git restore` stamps the file with the time of the restore, where the
+  tool sets the original time back. Bytecode compiled from the edit, where something
+  wrote it in spite of the tool, then stays valid only if the restore lands in the
+  second the tool stamped on the mutated file.
+- A work tree moved after a run that did not finish gets a new ref name, so the next
+  run there is not refused. A removed work tree leaves its ref behind.
 - Which signal a harness sends when it stops a long command was not established. One
   observation in Claude Code on 2026-11-27 saw `SIGTERM` on an explicit stop, which the
   tool catches. The skill tells the agent to give the command more time than the tool's
@@ -214,6 +242,17 @@ name exist.
   sent. An explicit stop sent `SIGTERM`, and a process that ignored `SIGTERM` was gone
   within 5 seconds.
 
+- 2026-12-14: Before the skill merged, this ADR was rewritten to keep the snapshot in
+  Git. The saved copy, its hash, the lock on the state directory, the refusal while
+  any copy exists, `--restore`, and `--discard` in the entry above are gone, and so are
+  the faults that entry lists against state directories. The lock on the source file
+  stays, and it now tells a live run from one that did not finish. Three review rounds
+  ran the design against Git 2.43. They found that a ref under `refs/worktree/` is not
+  kept by `git gc` in another work tree, and that `git stash create` fails on an
+  unrelated `git add -N` entry, which is why the snapshot holds one file and the ref is
+  shared. macOS rejects the cap on address space, so the tool applies each cap only
+  where the system accepts it.
+
   The comparison of this option with Option 3 and with an import overlay is recorded in
   [the backlog item on not editing the file in place][]. The decision stands until that
   work records another.
@@ -221,6 +260,7 @@ name exist.
 [ADR 011]: 011-make-scripts-a-package.md
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
+[ADR 039]: 039-spell-skill-text-one-way-for-every-harness.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [the backlog item on generalising the tool]: ../backlog/generalise-the-mutation-tool.md
