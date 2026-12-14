@@ -8,8 +8,8 @@
 > existed only because of the copy store, the state directory, the run lock, `--restore`
 > or `--discard`, and two on signal handling that the rework closed, were deleted, the
 > rest renumbered, the footprint watchdog item rewritten after ADR 043, and items 23 to 25
-> added from the rework's design. The design listed the first group below; the build and
-> its reviews found the rest. Not a GitHub issue (ADR 020).
+> added from the rework's design. The skill's design listed items 1 to 8, and its build
+> and reviews found items 9 to 22. Not a GitHub issue (ADR 020).
 
 ## What
 
@@ -46,7 +46,8 @@ Known when the skill was designed:
 
 ### Gaps on the stack it supports
 
-Found during the build and reviews, 2026-12-01 to 2026-12-14. Every path below is under
+Items 9 to 22 were found during the build and reviews, 2026-12-01 to 2026-12-06. Items 23
+to 25 come from the design of the move to Git, 2026-12-14. Every path below is under
 `skills/mutation-testing/`.
 
 9. Hash-based `.pyc` files are not handled. The tool moves the mutated file's
@@ -75,10 +76,13 @@ Found during the build and reviews, 2026-12-01 to 2026-12-14. Every path below i
     session, so a hung suite outlives the failed test.
 13. The CPU cap in `mutate.py`, twice the timeout in CPU seconds, kills a suite that keeps
     more than two cores busy for the whole 300 seconds, since CPU time counts every
-    thread. The tool then names the CPU cap as the likely cause of any `SIGKILL`. The
-    kernel's out-of-memory killer also sends `SIGKILL`, so that guess can be wrong, and
-    nothing tells the two apart. The memory cap, where it applies, does not kill: under
-    it Python raises `MemoryError`, which shows as failing tests.
+    thread. A `SIGKILL` is then read as the CPU cap in two places: `check_baseline`'s
+    refusal names the cap for any `SIGKILL` of the baseline, and for the mutated run it is
+    `SKILL.md`'s guidance on UNKNOWN that does. The kernel's out-of-memory killer also
+    sends `SIGKILL`, so that guess can be wrong, and nothing tells the two apart. Both
+    readings are verified on Linux only: on macOS the cap may deliver `SIGXCPU` instead
+    (item 18). The memory cap, where it applies, does not kill: under it Python raises
+    `MemoryError`, which shows as failing tests.
 14. One run at a time in each work tree is the work tree's ref: `refuse_existing_ref` and
     `claim_ref` in `mutate.py` refuse while it exists. Running several mutations in one
     work tree at once needs each run isolated from the others, so that one run's mutation
@@ -182,8 +186,12 @@ Found during the build and reviews, 2026-12-01 to 2026-12-14. Every path below i
     original runs as the mutation where three things hold: bytecode was compiled from the
     mutation, which the mutated run's `PYTHONDONTWRITEBYTECODE` prevents unless the test
     command drops the environment, as `python -I` does; the mutation kept the file's size;
-    and the restore lands in the same second as the mutated file's time, which needs the
-    original's time to be about two seconds before the restore or in the future.
+    and the restore lands in the same second as the mutated file's time. That second is
+    the original's time plus two seconds, so the restore must come about two seconds
+    after the original was last written or, for an original stamped ahead of the clock,
+    whenever the clock reaches that second. `SKILL.md` now has the reader delete the
+    file's cached bytecode under `__pycache__` after the restore. That step misses a
+    cache that `PYTHONPYCACHEPREFIX` moves elsewhere, and no test covers it.
 
 ## Why it is still worth doing
 
@@ -243,7 +251,8 @@ names another ADR.
 12. The end-to-end tests stop the suite's session as well as the tool when they time out.
 13. A suite that uses several cores is not killed before the wall-clock timeout. A kill at
     the CPU cap says that the cap was the cause, and a `SIGKILL` from anything else does
-    not name the cap, each shown by a test.
+    not name the cap, each shown by a test, in the tool's baseline refusal and in
+    `SKILL.md`'s guidance for the mutated run alike.
 14. Decision first: the ADR's revisit condition on more than one edit in progress in a
     work tree. Then two runs at once in one work tree, on one file or two, each report a
     verdict about their own mutation only, shown by a test.
@@ -256,7 +265,8 @@ names another ADR.
 18. Three parts, each done on its own. A first real run of the tool on a Mac ends with a
     verdict, the tool saying once that the test command runs without a cap on address
     space; where it does not, ADR 043's `revisit-when` has fired, and that ADR is
-    revisited first. A `pr.yml` job on macOS runs the skill's whole suite. The watchdog is
+    revisited first. That run, or another on that Mac, records which signal the CPU cap
+    delivers there. A `pr.yml` job on macOS runs the skill's whole suite. The watchdog is
     decision first, as a new ADR that supersedes
     `docs/adr/043-apply-the-memory-cap-only-where-the-system-accepts-it.md`; then a suite
     on macOS whose footprint passes the cap is stopped and the verdict names the memory
