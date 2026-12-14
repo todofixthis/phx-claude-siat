@@ -73,25 +73,29 @@ the project for npm, or the `pypi-attestations` tool for PyPI.
 is for Python code tested with `python -m unittest`. The tool refuses a suite that runs
 only under pytest.
 
-The skill ships a tool, so it needs **`python3` (3.12 or newer)** on your `PATH` and a
-POSIX system; it is tested on Linux only. You install nothing else, because the tool uses
-only the standard library.
-The tool runs your test command twice and stops each run at 300 seconds. The file it
-edits must be owned by the user who runs the tool, because the tool sets the file's
-modification time.
+The skill ships a tool, so it needs **`python3` (3.12 or newer) and `git`** on your
+`PATH`, and a POSIX system. You install nothing else, because the tool uses only the
+standard library. The tool is tested on Linux. macOS is supported but not yet tested.
+macOS rejects the tool's cap on the test command's memory, so there the test command runs
+without one. The tool runs your test command twice and stops each run at 300 seconds. The
+file it edits must be tracked by Git, in a repository with at least one commit, and owned
+by the user who runs the tool, because the tool sets the file's modification time.
 
 The tool edits the file in place and keeps the edit for the whole test run, so nothing
-else should write to that file until the tool exits. Before the edit, the tool saves a
-copy of the file under `$XDG_STATE_HOME/phx-mutation-testing`, or
-`~/.local/state/phx-mutation-testing` where `XDG_STATE_HOME` is unset or is not an
-absolute path. The tool puts the file back when it exits.
+else should write to that file until the tool exits. Before the edit, the tool commits a
+snapshot of the file and points a ref under `refs/mutation-testing/` at it. The snapshot
+does not change your work tree or your index, and the tool keeps no state outside the
+repository. The tool puts the file back and deletes the ref when it exits. While the ref
+exists, `git push --mirror` sends it, and with it the snapshot of that one file.
 
-The tool runs one mutation at a time for each user, across every project. While one run
-is in progress, the tool refuses a second run. If something kills the tool before it puts
-the file back, the copy stays, and the tool refuses every mutation run, on that file or
-any other, while a copy exists. The refusal names the file. Run the tool with `--restore`
-on that file. Don't recover with `git restore`. The check under test is usually
-uncommitted, and `git restore` discards it with the edit.
+The tool runs one mutation at a time in each work tree. While one run is in progress, the
+tool refuses a second run in the same work tree. If something kills the tool before it
+puts the file back, the ref stays, and the tool refuses every run in that work tree until
+you recover. Run the tool again. If the killed run is in fact still going, the refusal
+says to wait for it. Otherwise the refusal prints three Git commands that show the
+change, put the file back from the snapshot, and delete the ref. Don't recover with a
+plain `git restore`. It restores the file from the index, and the check under test is
+usually not staged, so it is lost with the edit.
 
 #### nz-english
 
