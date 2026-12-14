@@ -48,6 +48,7 @@ from typing import IO
 import mutate as mutate_module
 from mutate import (
     CAUGHT_SIGNALS,
+    CPU_CAP_CAUSE,
     CPU_LIMIT_SECONDS,
     DRAIN_GRACE_SECONDS,
     DROPPED_HEAD_NOTE,
@@ -82,6 +83,7 @@ from mutate import (
     check_baseline,
     child_has_exited,
     claim_ref,
+    ended_like_the_cpu_cap,
     existing_ref_message,
     file_is_locked,
     file_lock,
@@ -420,6 +422,27 @@ def file_lock_is_free(path: Path) -> bool:
     finally:
         os.close(descriptor)
     return True
+
+
+def move_top_below(test: "GitRepoTestCase") -> Path:
+    """Aim the fixture's `core.worktree` at its `sub` directory; return its `other` one.
+
+    Git then reports `sub` as the top for any directory of the repository, `other`
+    included, so a file in `other` is outside the top Git reports.
+    """
+    (test.repo / "sub").mkdir()
+    other = test.repo / "other"
+    other.mkdir()
+    test.git("config", "core.worktree", str(test.repo / "sub"))
+    return other
+
+
+def outside_top_message(test: "GitRepoTestCase", path: Path) -> str:
+    """The refusal for `path`, a file `move_top_below` placed outside the top."""
+    return (
+        f"{path} is not under the work tree Git reports, {test.repo / 'sub'}; give the "
+        f"path as it is spelled on disk; {NOTHING_DONE}"
+    )
 
 
 def raise_as_keyboard_interrupt(_number: int, _frame: FrameType | None) -> None:
@@ -987,6 +1010,17 @@ class CheckBaselineTests(unittest.TestCase):
         script = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
         message = self.refusal(("python3", "-c", script))
         self.assertIn("CPU time is the likely cause", message)
+
+    def test_names_the_cpu_cap_for_a_suite_killed_by_sigxcpu(self):
+        """SIGXCPU is the CPU-time cap's own signal, which macOS is expected to send, so
+        it names the cap as SIGKILL does."""
+        with unittest.mock.patch(
+            "mutate.run_tests", return_value=(-signal.SIGXCPU, "", PASSES_OUTPUT)
+        ):
+            message = self.refusal(PASSES)
+        self.assertEqual(
+            ("was killed by SIGXCPU" in message, CPU_CAP_CAUSE in message), (True, True)
+        )
 
     def test_shows_why_a_suite_killed_by_sigkill_stopped(self):
         """What the suite printed before the kill says how far it had got."""
@@ -1579,6 +1613,29 @@ class OutputTailTests(unittest.TestCase):
         self.assertTrue(tail.text().endswith("the-end"))
 
 
+class EndedLikeTheCpuCapTests(unittest.TestCase):
+    """Unit tests for ``ended_like_the_cpu_cap()``: the exit codes the CPU cap can cause."""
+
+    def test_is_true_for_sigkill_seen_directly(self):
+        """Linux stops a process at the cap with SIGKILL."""
+        self.assertTrue(ended_like_the_cpu_cap(-signal.SIGKILL))
+
+    def test_is_true_for_sigkill_seen_through_a_wrapper(self):
+        """`uv run` and `sh -c` report a child's SIGKILL as 128 plus its number."""
+        self.assertTrue(ended_like_the_cpu_cap(128 + signal.SIGKILL))
+
+    def test_is_true_for_sigxcpu(self):
+        """SIGXCPU is sent for the cap alone, on any platform."""
+        self.assertTrue(ended_like_the_cpu_cap(-signal.SIGXCPU))
+
+    def test_is_false_for_another_signal_or_an_exit_code(self):
+        """A SIGTERM, a failing exit and a pass are not the cap."""
+        self.assertEqual(
+            [ended_like_the_cpu_cap(code) for code in (-signal.SIGTERM, 1, 0)],
+            [False, False, False],
+        )
+
+
 class SummaryCountsTests(unittest.TestCase):
     """Unit tests for ``summary_counts()``."""
 
@@ -1986,6 +2043,22 @@ class ReportTests(unittest.TestCase):
         ):
             self.assertEqual(report(1, "", REAL_FAILURE, ONE_TEST_RAN), EXIT_CAUGHT)
 
+    def test_names_the_cpu_cap_on_the_verdict_line_for_each_of_its_signals(self):
+        """A run killed by SIGKILL, by a wrapper's 137 or by SIGXCPU, with or without a
+        summary line, may have reached the CPU cap, and the verdict line says so."""
+        for code in (-signal.SIGKILL, 137, -signal.SIGXCPU):
+            for output in ("", "Ran 1 test in 0.001s\n\n"):
+                with self.subTest(code=code, output=output):
+                    out, _ = self.streams(code, output)
+                    self.assertEqual(
+                        (out.startswith(VERDICT_UNKNOWN), CPU_CAP_CAUSE in out), (True, True)
+                    )
+
+    def test_does_not_name_the_cpu_cap_for_another_signal(self):
+        """A SIGSEGV is a crash, not the cap, so the verdict line does not blame the cap."""
+        out, _ = self.streams(-signal.SIGSEGV, "")
+        self.assertNotIn("CPU time", out)
+
     def test_says_that_exit_137_is_a_kill(self):
         """`uv run` and `sh -c` report a child's SIGKILL as exit 137, which reads as a crash."""
         out, _ = self.streams(137, "")
@@ -2143,8 +2216,8 @@ class QuotedPathTests(GitTestCase):
         self.tracked = locate(path)
         claim_ref(self.tracked, take_snapshot(self.tracked))
         self.restore = (
-            f"git -C '{self.repo}' restore --source={self.tracked.ref} --worktree "
-            "-- 'the subject.py'"
+            f"git --literal-pathspecs -C '{self.repo}' restore "
+            f"--source={self.tracked.ref} --worktree -- 'the subject.py'"
         )
 
     def test_quotes_the_paths_in_each_message_that_gives_the_restore(self):
@@ -2240,6 +2313,13 @@ class UnexpectedFailureMessageTests(GitRepoTestCase):
             ("could not check" in message, "was not left mutated" in message), (True, False)
         )
 
+    def test_does_not_raise_whatever_the_lookup_raises(self):
+        """An exception of any kind while looking is reported as not knowing, never let out
+        of `main`, where it would exit 1, which means a verdict."""
+        with unittest.mock.patch("mutate.locate", side_effect=ValueError("odd path")):
+            message = unexpected_failure_message(self.path)
+        self.assertEqual(("could not check" in message, "(odd path)" in message), (True, True))
+
 
 class ReinstateHandlersTests(unittest.TestCase):
     """Unit tests for ``reinstate_handlers()``.
@@ -2284,6 +2364,39 @@ class RaiseInterruptedTests(unittest.TestCase):
     def test_is_not_an_ordinary_exception(self):
         """An `except Exception` on the way out must not swallow the signal."""
         self.assertFalse(issubclass(Interrupted, Exception))
+
+
+class MainInterruptedTests(unittest.TestCase):
+    """Unit tests for ``main()``'s exit once a caught signal stopped the run.
+
+    `mutate` is stubbed to raise `Interrupted`, as it does once the file is back and the
+    handlers are reinstated. The test sets the runner's own SIGINT disposition and puts
+    every caught signal's back in cleanup; the one signal it sends goes to its own
+    process while `main` prints.
+    """
+
+    def setUp(self) -> None:
+        for number in CAUGHT_SIGNALS:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+    def test_a_second_signal_while_it_reports_the_first_does_not_change_the_exit(self):
+        """A SIGINT landing as `main` reports a SIGTERM is ignored: the exit stays 128 plus
+        SIGTERM's number, never a `KeyboardInterrupt` and exit 1, which means a verdict."""
+
+        def second_signal(_text: str) -> None:
+            """Send SIGINT to this process, as a second signal arriving meanwhile does."""
+            os.kill(os.getpid(), signal.SIGINT)
+
+        try:
+            with (
+                unittest.mock.patch("mutate.mutate", side_effect=Interrupted(signal.SIGTERM)),
+                unittest.mock.patch("mutate.print_stderr", side_effect=second_signal),
+            ):
+                code = main(["--file", "x.py", "--anchor", "a", "--with", "b", "--", "c"])
+        except KeyboardInterrupt:
+            code = "KeyboardInterrupt"
+        self.assertEqual(code, 128 + signal.SIGTERM)
 
 
 class MutateTests(GitRepoTestCase):
@@ -3234,6 +3347,22 @@ class MainTests(ToolProcessTestCase):
             (EXIT_REFUSED, [True, True, True], MUTATED_SOURCE),
         )
 
+    def test_refuses_a_file_git_places_outside_the_top_without_a_verdict_code(self):
+        """A path outside the top Git reports exits 2 with one message on stderr and
+        nothing on stdout, never 1, which a script reads as a verdict."""
+        outside = move_top_below(self) / "module.py"
+        outside.write_text(SOURCE, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(
+                ["--file", str(outside), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
+                + ["--", *PASSES]
+            )
+        self.assertEqual(
+            (code, out.getvalue(), err.getvalue()),
+            (EXIT_REFUSED, "", f"Error: {outside_top_message(self, outside)}\n"),
+        )
+
     def test_returns_the_refusal_exit_code_for_a_command_that_cannot_start(self):
         """A missing test program is a refusal the caller can script on, not a traceback."""
         code, printed = self.run_main_for_stderr(
@@ -3257,7 +3386,7 @@ class MainTests(ToolProcessTestCase):
         )
 
     def test_says_the_file_is_back_when_only_the_ref_remains(self):
-        """Exit 3 with the one command that deletes the ref: the file itself was put back.
+        """Exit 3 with the one command that deletes the ref: the file holds its original bytes.
 
         The test command moves the ref during the mutated run, so the tool will not delete it.
         """
@@ -3277,7 +3406,7 @@ class MainTests(ToolProcessTestCase):
         self.assertEqual(
             (
                 code,
-                "was put back" in printed,
+                "holds its original bytes" in printed,
                 self.recovery_lines()[2] in printed,
                 "restore --source" in printed.partition("Error:")[2],
                 self.source(),
@@ -3703,6 +3832,19 @@ class LocateTests(GitRepoTestCase):
             (located.top, located.relative), ((self.repo / "sub").resolve(), "inner.py")
         )
 
+    def test_refuses_a_file_git_places_outside_the_top_it_reports(self):
+        """With `core.worktree` aimed at a subdirectory, a file beside it is under no top
+        Git reports: the refusal names both paths and says how to give the path."""
+        outside = move_top_below(self) / "module.py"
+        outside.write_text(SOURCE, encoding="utf-8")
+        self.assertEqual(self.refusal(outside), outside_top_message(self, outside))
+
+    def test_refuses_a_missing_file_git_places_outside_the_top_it_reports(self):
+        """A missing file there is looked up for a leftover ref first, and refused the same
+        way rather than raising."""
+        missing = move_top_below(self) / "missing.py"
+        self.assertEqual(self.refusal(missing), outside_top_message(self, missing))
+
 
 class HookEnvironmentTests(GitRepoTestCase):
     """Integration tests: the fixture builds its repository whatever Git variables are set."""
@@ -4009,12 +4151,15 @@ class RecoveryCommandsTests(unittest.TestCase):
     """Unit tests for ``recovery_commands()`` and ``recovery_text()``."""
 
     def test_lists_diff_restore_and_delete_in_order(self):
-        """Three lines, four-space indented: the diff, the restore, then the ref's deletion."""
+        """Three lines, four-space indented: the diff, the restore, then the ref's deletion;
+        the two that take a path take it literally, never as a glob."""
         top = Path("/work/tree")
         self.assertEqual(
             recovery_commands(top, REF_PREFIX + "abc", "pkg/mod.py"),
-            f"    git --no-pager -C /work/tree diff {REF_PREFIX}abc -- pkg/mod.py\n"
-            f"    git -C /work/tree restore --source={REF_PREFIX}abc --worktree -- pkg/mod.py\n"
+            f"    git --literal-pathspecs --no-pager -C /work/tree diff {REF_PREFIX}abc -- "
+            "pkg/mod.py\n"
+            f"    git --literal-pathspecs -C /work/tree restore --source={REF_PREFIX}abc "
+            "--worktree -- pkg/mod.py\n"
             f"    git -C /work/tree update-ref -d {REF_PREFIX}abc",
         )
 
@@ -4323,7 +4468,7 @@ class ReleaseRefTests(RefTestCase):
         self.assertEqual(
             (
                 self.git("rev-parse", self.tracked.ref),
-                "was put back" in str(caught.exception),
+                "holds its original bytes" in str(caught.exception),
                 "left alone" in str(caught.exception),
                 "update-ref -d" in str(caught.exception),
             ),
@@ -4342,9 +4487,10 @@ class ReleaseRefTests(RefTestCase):
             (
                 self.git("rev-parse", self.tracked.ref).strip(),
                 ".lock" in str(caught.exception),
+                "holds its original bytes" in str(caught.exception),
                 str(caught.exception).splitlines()[-1].strip(),
             ),
-            (snapshot, True, self.recovery_lines()[2].strip()),
+            (snapshot, True, True, self.recovery_lines()[2].strip()),
         )
 
     def test_raises_not_restored_where_git_cannot_say_whether_the_ref_exists(self):

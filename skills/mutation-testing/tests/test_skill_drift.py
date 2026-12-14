@@ -16,8 +16,11 @@ SKILL_FILE = Path(mutate.__file__).resolve().parent / "SKILL.md"
 MUTATE_FILE = Path(mutate.__file__).resolve()
 
 
-# `restore` as a Git subcommand, after any `-C <directory>` or `--no-pager`.
-RE_GIT_RESTORE = re.compile(r"\bgit(?:\s+-C\s+\S+|\s+--no-pager)*\s+restore\b")
+# `restore` as a Git subcommand, after any `-C <directory>`, `--literal-pathspecs` or
+# `--no-pager`.
+RE_GIT_RESTORE = re.compile(
+    r"\bgit(?:\s+-C\s+\S+|\s+--literal-pathspecs|\s+--no-pager)*\s+restore\b"
+)
 
 # The one sentence in SKILL.md that names the plain restore, to forbid it.
 PLAIN_RESTORE_BAN = "Never use a plain `git restore <file>`"

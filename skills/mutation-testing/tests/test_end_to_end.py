@@ -213,16 +213,33 @@ class ProjectTestCase(GitTestCase):
         """Read `calc.py` back as bytes."""
         return self.calc.read_bytes()
 
-    def add_hanging_test(self) -> None:
-        """Commit `HANG_TEST_NAME` to the project, for a run that is to be killed."""
+    def add_hanging_test(self, target: str = "calc.py") -> None:
+        """Commit `HANG_TEST_NAME` to the project, for a run that is to be killed.
+
+        The test hangs while `target`, a copy of `calc.py` beside it, is mutated. A target
+        other than `calc.py` is loaded from its file, since its name need not be one an
+        import statement can spell.
+        """
         pid_file = self.scratch / "suite.pid"
         partial = self.scratch / "suite.pid.partial"
+        if target == "calc.py":
+            load = "from calc import clamp\n"
+        else:
+            load = (
+                "import importlib.util\n"
+                "spec = importlib.util.spec_from_file_location(\n"
+                f"    'target', os.path.join(os.path.dirname(__file__), {target!r})\n"
+                ")\n"
+                "module = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "clamp = module.clamp\n"
+            )
         (self.project / HANG_TEST_NAME).write_text(
             "import os\n"
             "import time\n"
             "import unittest\n"
             "\n"
-            "from calc import clamp\n"
+            f"{load}"
             "\n"
             "\n"
             "class HangTests(unittest.TestCase):\n"
@@ -237,12 +254,12 @@ class ProjectTestCase(GitTestCase):
         self.git("add", HANG_TEST_NAME)
         self.commit("add the hanging test")
 
-    def kill_mid_run(self, project: Path) -> str:
-        """Kill the tool with `SIGKILL` while `calc.py` in `project` holds a mutation.
+    def kill_mid_run(self, project: Path, target: str = "calc.py") -> str:
+        """Kill the tool with `SIGKILL` while `target` in `project` holds a mutation.
 
         The run's test command is the hanging test alone, so `add_hanging_test` comes
-        first. The suite the kill orphaned is stopped too. Returns what the tool printed
-        to stderr before it died.
+        first, given the same `target`. The suite the kill orphaned is stopped too.
+        Returns what the tool printed to stderr before it died.
         """
         pid_file = self.scratch / "suite.pid"
         log = self.scratch / "tool.stderr"
@@ -250,7 +267,7 @@ class ProjectTestCase(GitTestCase):
             tool = subprocess.Popen(
                 self.tool_command(
                     "--file",
-                    str(project / "calc.py"),
+                    str(project / target),
                     "--anchor",
                     SAME_LENGTH_ANCHOR,
                     "--with",
@@ -650,6 +667,38 @@ class RecoveryTests(ProjectTestCase):
                 self.calc_bytes(),
             ),
             (mutate.EXIT_REFUSED, commands, False, mutated),
+        )
+
+
+class GlobNameRecoveryTests(ProjectTestCase):
+    """The printed commands take the file's path literally, never as a pattern."""
+
+    def test_the_printed_commands_leave_a_sibling_the_name_matches_as_a_glob(self):
+        """`calc[1].py` is mutated and killed beside `calc1.py`, which its name matches as
+        a glob and which holds an uncommitted edit: the printed commands put the first
+        back and leave the second, edit and all.
+
+        The sibling's name sorts before the target's. Git 2.43 matched the glob against
+        such a sibling, and deleted it, but not against one sorting after the target.
+        """
+        target = self.project / "calc[1].py"
+        sibling = self.project / "calc1.py"
+        target.write_text(CALC_SOURCE, encoding="utf-8")
+        sibling.write_text(CALC_SOURCE, encoding="utf-8")
+        self.git("add", target.name, sibling.name)
+        self.commit("add the glob-named copy and its sibling")
+        self.add_hanging_test(target.name)
+        edited = CALC_SOURCE + "# uncommitted\n"
+        sibling.write_text(edited, encoding="utf-8")
+        commands = self.printed_commands(self.kill_mid_run(self.project, target.name))
+        self.run_from_elsewhere(commands)
+        self.assertEqual(
+            (
+                target.read_text(encoding="utf-8"),
+                sibling.read_text(encoding="utf-8") if sibling.exists() else None,
+                self.refs(),
+            ),
+            (CALC_SOURCE, edited, []),
         )
 
 
