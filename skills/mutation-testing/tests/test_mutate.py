@@ -55,6 +55,7 @@ from mutate import (
     EXIT_NOT_CAUGHT,
     EXIT_NOT_RESTORED,
     EXIT_REFUSED,
+    GIT_IDENTITY,
     LOCK_FILE_NAME,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
@@ -63,6 +64,8 @@ from mutate import (
     OUTPUT_TAIL_BYTES,
     OUTPUT_TAIL_LINES,
     RECURSION_FLAG,
+    REF_ID_LENGTH,
+    REF_PREFIX,
     RESTORE_FLAG,
     STAGING_PREFIX,
     STATE_DIR_NAME,
@@ -82,7 +85,9 @@ from mutate import (
     default_state_dir,
     discard_copy,
     find_occurrences,
+    git,
     guard_against_recursion,
+    locate,
     main,
     mutate,
     not_restored_message,
@@ -92,6 +97,7 @@ from mutate import (
     put_back,
     read_until_exit,
     recovery_arguments,
+    ref_name,
     refuse_unowned,
     reinstate_handlers,
     report,
@@ -3698,6 +3704,213 @@ class MainTests(ToolProcessTestCase):
                 self.assertEqual(
                     (code, self.source(), copy.exists()), (EXIT_REFUSED, MUTATED_SOURCE, True)
                 )
+
+
+class GitRepoTestCase(unittest.TestCase):
+    """A real Git repository in a temporary directory, holding one committed `module.py`.
+
+    No identity is configured, and `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` point at the
+    null device for the whole test, so a test passing proves the tool needs none. Only the
+    fixture's own commits name one.
+    """
+
+    def setUp(self) -> None:
+        self.enterContext(
+            unittest.mock.patch.dict(
+                os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+            )
+        )
+        self.repo = self.make_repo()
+        self.path = self.repo / "module.py"
+        self.path.write_text(SOURCE, encoding="utf-8")
+        self.git("add", "module.py")
+        self.commit("add module")
+
+    def make_repo(self) -> Path:
+        """Initialise an empty repository in a new temporary directory and return it."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.git("init", "--quiet", directory=directory)
+        return directory
+
+    def commit(self, message: str, directory: Path | None = None) -> None:
+        """Commit what is staged, naming the fixture as its author."""
+        self.git(
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+            directory=directory,
+        )
+
+    def git(self, *arguments: str, directory: Path | None = None) -> str:
+        """Run Git in `directory` (the repository by default) and return its standard output."""
+        result = subprocess.run(
+            ["git", "-C", str(directory or self.repo), *arguments],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+
+class LocateTests(GitRepoTestCase):
+    """Unit tests for ``locate()``: what it returns and each condition it refuses."""
+
+    def refusal(self, path: Path) -> str:
+        """Return the message `locate` refuses `path` with."""
+        with self.assertRaises(Refusal) as caught:
+            locate(path)
+        return str(caught.exception)
+
+    def test_accepts_a_tracked_file(self):
+        """The untouched fixture is located, so each refusal below is the one thing broken."""
+        located = locate(self.path)
+        self.assertEqual(
+            (located.path, located.top, located.relative),
+            (self.path, self.repo, "module.py"),
+        )
+
+    def test_returns_the_top_and_the_path_from_it(self):
+        """A file two directories down reports the work tree's top and its POSIX path."""
+        nested = self.repo / "pkg" / "sub"
+        nested.mkdir(parents=True)
+        (nested / "module.py").write_text(SOURCE, encoding="utf-8")
+        self.git("add", "pkg")
+        self.commit("add nested")
+        located = locate(nested / "module.py")
+        self.assertEqual(
+            (located.top, located.relative, located.ref),
+            (self.repo.resolve(), "pkg/sub/module.py", ref_name(self.repo)),
+        )
+
+    def test_resolves_a_symbolic_link_to_the_file(self):
+        """A link to the tracked file locates the file itself, not the link."""
+        link = self.repo / "link.py"
+        link.symlink_to(self.path)
+        located = locate(link)
+        self.assertEqual((located.path, located.relative), (self.path.resolve(), "module.py"))
+
+    def test_refuses_a_missing_file_as_not_a_file(self):
+        """A missing file is not reported as being outside a work tree."""
+        missing = self.repo / "missing.py"
+        self.assertEqual(self.refusal(missing), f"{missing} is not a file")
+
+    def test_refuses_a_file_outside_a_work_tree(self):
+        """A file in a directory no repository holds is refused with the tool untouched."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        outside = directory / "module.py"
+        outside.write_text(SOURCE, encoding="utf-8")
+        message = self.refusal(outside)
+        self.assertIn("not inside a Git work tree", message)
+        self.assertIn("nothing was mutated and the test command was not run", message)
+
+    def test_refuses_a_repository_with_no_commit(self):
+        """A repository whose file is staged but never committed has nothing to restore from."""
+        empty = self.make_repo()
+        (empty / "module.py").write_text(SOURCE, encoding="utf-8")
+        self.git("add", "module.py", directory=empty)
+        message = self.refusal(empty / "module.py")
+        self.assertIn("no commit", message)
+        self.assertIn("nothing was mutated and the test command was not run", message)
+
+    def test_refuses_an_untracked_file(self):
+        """A file in the work tree that Git was never told about is refused, naming git add."""
+        untracked = self.repo / "untracked.py"
+        untracked.write_text(SOURCE, encoding="utf-8")
+        message = self.refusal(untracked)
+        self.assertIn("git add", message)
+        self.assertIn("nothing was mutated and the test command was not run", message)
+
+    def test_accepts_a_file_added_with_intent_only(self):
+        """A file added with `git add -N` is tracked, carries no bit, and Git restores it exactly."""
+        intended = self.repo / "intended.py"
+        intended.write_text(SOURCE, encoding="utf-8")
+        self.git("add", "-N", "intended.py")
+        self.assertEqual(locate(intended).relative, "intended.py")
+
+    def test_refuses_the_skip_worktree_bit(self):
+        """A file marked skip-worktree is refused, since Git would not restore it."""
+        self.git("update-index", "--skip-worktree", "module.py")
+        message = self.refusal(self.path)
+        self.assertIn("skip-worktree", message)
+        self.assertIn("nothing was mutated and the test command was not run", message)
+
+    def test_refuses_the_assume_unchanged_bit(self):
+        """A file marked assume-unchanged is refused, since Git would not see it differ."""
+        self.git("update-index", "--assume-unchanged", "module.py")
+        message = self.refusal(self.path)
+        self.assertIn("assume-unchanged", message)
+        self.assertIn("nothing was mutated and the test command was not run", message)
+
+    def test_uses_the_submodule_for_a_file_in_one(self):
+        """A file inside a submodule reports the submodule's directory as the top."""
+        source = self.make_repo()
+        (source / "inner.py").write_text(SOURCE, encoding="utf-8")
+        self.git("add", "inner.py", directory=source)
+        self.commit("add inner", directory=source)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", str(source), "sub")
+        located = locate(self.repo / "sub" / "inner.py")
+        self.assertEqual(
+            (located.top, located.relative), ((self.repo / "sub").resolve(), "inner.py")
+        )
+
+
+class RefNameTests(GitRepoTestCase):
+    """Unit tests for ``ref_name()``."""
+
+    def test_starts_with_the_prefix_and_has_sixteen_hex_digits(self):
+        """The name is the prefix then exactly `REF_ID_LENGTH` lower-case hex digits."""
+        name = ref_name(self.repo)
+        self.assertRegex(name, f"^{REF_PREFIX}[0-9a-f]{{{REF_ID_LENGTH}}}$")
+
+    def test_differs_between_two_tops(self):
+        """Two work trees never share a ref."""
+        self.assertNotEqual(ref_name(self.repo), ref_name(self.make_repo()))
+
+    def test_is_the_same_through_a_symbolic_link_to_the_top(self):
+        """A link to the work tree names the same ref as the work tree."""
+        link = Path(self.enterContext(tempfile.TemporaryDirectory())) / "link"
+        link.symlink_to(self.repo)
+        self.assertEqual(ref_name(link), ref_name(self.repo))
+        self.assertEqual(locate(link / "module.py").ref, ref_name(self.repo))
+
+
+class GitTests(GitRepoTestCase):
+    """Unit tests for ``git()``."""
+
+    def test_refuses_where_git_is_not_installed(self):
+        """With nothing on the path, the missing program is a refusal, not a traceback."""
+        local_environment_names = mutate_module.local_environment_names
+        local_environment_names.cache_clear()
+        self.addCleanup(local_environment_names.cache_clear)
+        with (
+            unittest.mock.patch.dict(os.environ, {"PATH": ""}),
+            self.assertRaises(Refusal) as caught,
+        ):
+            git(self.repo, "status")
+        self.assertIn("git is not installed", str(caught.exception))
+
+    def test_ignores_a_git_dir_from_the_environment(self):
+        """A `GIT_DIR` naming another repository does not redirect `-C`."""
+        other = self.make_repo()
+        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            located = locate(self.path)
+        self.assertEqual(located.top, self.repo)
+
+    def test_adds_env_to_the_environment(self):
+        """A variable passed as `env` reaches Git."""
+        result = git(self.repo, "var", "GIT_AUTHOR_IDENT", env=GIT_IDENTITY)
+        self.assertIn(b"mutation-testing <mutation-testing@localhost>", result.stdout)
+
+    def test_does_not_raise_on_a_failing_command(self):
+        """A non-zero exit is returned for the caller to read."""
+        result = git(self.repo, "rev-parse", "--verify", "--quiet", "refs/nothing")
+        self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

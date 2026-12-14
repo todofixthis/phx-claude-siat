@@ -50,6 +50,7 @@ import collections
 import contextlib
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -68,6 +69,7 @@ import traceback
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from types import FrameType
+from typing import NamedTuple
 
 # The exit codes a scripted sequence of mutations keys on: only CAUGHT is a success, and a
 # refusal is told apart from a mutation that was not caught.
@@ -289,6 +291,128 @@ def print_stdout(text: str) -> None:
 
 class Refusal(Exception):
     """A request the tool will not act on; `str()` of it is the message for the user."""
+
+
+# The namespace the tool keeps its snapshot refs in, and how many hex digits of the
+# top directory's digest name one.
+REF_PREFIX = "refs/mutation-testing/"
+REF_ID_LENGTH = 16
+
+# The identity the tool's own Git objects carry, so no configured identity is needed.
+GIT_IDENTITY: Mapping[str, str] = {
+    "GIT_AUTHOR_EMAIL": "mutation-testing@localhost",
+    "GIT_AUTHOR_NAME": "mutation-testing",
+    "GIT_COMMITTER_EMAIL": "mutation-testing@localhost",
+    "GIT_COMMITTER_NAME": "mutation-testing",
+}
+
+# Ends every refusal that comes before the tool has touched anything.
+NOTHING_DONE = "nothing was mutated and the test command was not run"
+
+
+class Tracked(NamedTuple):
+    """A file Git tracks, and where to find it."""
+
+    # The file, with symbolic links resolved.
+    path: Path
+    # The top of the work tree holding it, resolved.
+    top: Path
+    # The file's POSIX path from `top`.
+    relative: str
+    # The ref the snapshot of this work tree is kept under.
+    ref: str
+
+
+@functools.cache
+def local_environment_names() -> tuple[str, ...]:
+    """Return the names of the environment variables Git treats as local to a repository."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise Refusal(git_missing_message()) from error
+    return tuple(result.stdout.decode("utf-8", "replace").split())
+
+
+def git_missing_message() -> str:
+    """The refusal text for a machine with no `git` on its path."""
+    return f"git is not installed, so the tool has no safety copy to rely on; {NOTHING_DONE}"
+
+
+def git(
+    directory: Path, *arguments: str, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run `git -C directory ...` and return the result, whatever its exit code.
+
+    Standard input is at end-of-file and both streams are captured as bytes. `env` is
+    added to the environment, after every variable Git reads as pointing at one
+    repository is removed from it: a `GIT_DIR` left by a hook would otherwise win over
+    `-C` and aim these commands at another repository.
+    """
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in local_environment_names()
+    }
+    environment.update(env or {})
+    try:
+        return subprocess.run(
+            ["git", "-C", str(directory), *arguments],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            env=environment,
+        )
+    except FileNotFoundError as error:
+        raise Refusal(git_missing_message()) from error
+
+
+def ref_name(top: Path) -> str:
+    """Return the ref this work tree's snapshot lives under.
+
+    The name is the prefix and the first 16 hex digits of the SHA-256 of the resolved top
+    directory, so one work tree has one ref however its path is spelled.
+    """
+    digest = hashlib.sha256(str(top.resolve()).encode("utf-8")).hexdigest()
+    return REF_PREFIX + digest[:REF_ID_LENGTH]
+
+
+def locate(path: Path) -> Tracked:
+    """Find the work tree holding `path`, and refuse unless Git can restore the file exactly.
+
+    Refuses a path that is not a file, a file outside a work tree, a repository with no
+    commit, a file Git does not track, and a file whose index entry carries the
+    assume-unchanged or skip-worktree bit, since Git would not put those back.
+    """
+    resolved = path.resolve()
+    if not resolved.is_file():
+        raise Refusal(f"{path} is not a file")
+    top_result = git(resolved.parent, "rev-parse", "--show-toplevel")
+    if top_result.returncode != 0:
+        raise Refusal(f"{path} is not inside a Git work tree; {NOTHING_DONE}")
+    top = Path(os.fsdecode(top_result.stdout.rstrip(b"\n"))).resolve()
+    if git(top, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        raise Refusal(f"the repository at {top} has no commit yet; {NOTHING_DONE}")
+    relative = resolved.relative_to(top).as_posix()
+    listing = git(
+        top, "--literal-pathspecs", "ls-files", "-v", "-z", "--error-unmatch", "--", relative
+    )
+    if listing.returncode != 0:
+        raise Refusal(
+            f"Git does not track {path}; run `git add` on it first, since the tool relies on "
+            f"Git to put it back; {NOTHING_DONE}"
+        )
+    tag = listing.stdout[:1].decode("ascii", "replace")
+    if tag.islower() or tag == "S":
+        raise Refusal(
+            f"{path} has the assume-unchanged or skip-worktree bit set, so Git would not "
+            f"restore it; clear it with `git update-index`; {NOTHING_DONE}"
+        )
+    return Tracked(path=resolved, top=top, relative=relative, ref=ref_name(top))
 
 
 class CommandNotStarted(Exception):
