@@ -32,7 +32,6 @@ import io
 import json
 import os
 import resource
-import shutil
 import signal
 import subprocess
 import sys
@@ -97,6 +96,7 @@ from mutate import (
     plan_mutation,
     print_stderr,
     print_stdout,
+    probe_starts,
     put_back,
     put_back_and_release,
     raise_interrupted,
@@ -304,6 +304,10 @@ WAIT_SECONDS = 15.0
 # Reset in every process a test starts: a job a non-interactive shell backgrounds inherits
 # SIGINT as ignored, and the test would then wait out its sleep.
 TOOL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+# A probe script that fails whether or not the cap is set.
+FAILING_PROBE_SCRIPT = "raise SystemExit(1)"
 
 
 def rejecting_the_memory_cap() -> contextlib.AbstractContextManager:
@@ -1370,7 +1374,9 @@ class RunTestsTests(unittest.TestCase):
 
     def test_runs_where_the_exit_cannot_be_seen_without_reaping(self):
         """Python 3.12 on macOS has no `os.waitid`, and the run must still give its result."""
-        with unittest.mock.patch.object(mutate_module.os, "waitid", None):
+        # `new=None` with `create=True` leaves the name bound to None, which the subject's
+        # `getattr` reads as missing, and works where the platform has no `waitid` at all.
+        with unittest.mock.patch.object(os, "waitid", create=True, new=None):
             code, _, stderr = run_tests(PASSES, memory_cap=True)
         self.assertEqual((code, "Ran 1 test" in stderr), (0, True))
 
@@ -1415,7 +1421,8 @@ class RunTestsTests(unittest.TestCase):
         self.assertIn(json.dumps(list(command)), stdout)
 
     def test_caps_the_memory_the_suite_may_take(self):
-        """Unbounded, a runaway mutation ends in an OOM kill — the one signal restore misses.
+        """Unbounded, a runaway mutation thrashes the host, and the out-of-memory killer may
+        pick the tool itself, whose SIGKILL leaves the file mutated.
 
         The child reports its own limit rather than allocating: a test that proved the cap
         by exhausting memory would, with the cap mutated away, do exactly the damage the
@@ -1634,18 +1641,33 @@ class MemoryCapAppliesTests(unittest.TestCase):
         with rejecting_the_memory_cap():
             self.assertIs(memory_cap_applies(), False)
 
-    def test_is_false_where_the_child_fails_under_it(self):
-        """A child that starts but cannot run under the cap has not shown the cap works."""
-        # `false` ignores the `-c pass` it is given and exits 1, as a Python that ran out of
-        # address space at start-up would.
-        with unittest.mock.patch.object(mutate_module.sys, "executable", shutil.which("false")):
-            self.assertIs(memory_cap_applies(), False)
+    def test_is_true_where_the_child_fails_either_way(self):
+        """A child that fails without the cap too has shown nothing about the cap, so the cap
+        stays on and the baseline's own refusal reports the real fault."""
+        with unittest.mock.patch("mutate.PROBE_SCRIPT", FAILING_PROBE_SCRIPT):
+            self.assertIs(memory_cap_applies(), True)
 
     def test_leaves_the_tools_own_limit_alone(self):
         """The cap is set in the probe's child; set in the tool, it would bind the tool."""
         before = resource.getrlimit(resource.RLIMIT_AS)
         memory_cap_applies()
         self.assertEqual(resource.getrlimit(resource.RLIMIT_AS), before)
+
+
+class ProbeStartsTests(unittest.TestCase):
+    """Unit tests for ``probe_starts()``: one throwaway child, capped or not."""
+
+    def test_counts_a_probe_that_does_not_finish_as_failed(self):
+        """An interpreter that hangs at start-up must not hold the tool before any run."""
+        started = time.monotonic()
+        with (
+            unittest.mock.patch(
+                "mutate.PROBE_SCRIPT", f"import time; time.sleep({SLEEP_SECONDS})"
+            ),
+            unittest.mock.patch("mutate.PROBE_TIMEOUT_SECONDS", 0.5),
+        ):
+            result = probe_starts(memory=False)
+        self.assertEqual((result, time.monotonic() - started < WAIT_SECONDS), (False, True))
 
 
 class GuardAgainstRecursionTests(unittest.TestCase):
@@ -2311,6 +2333,13 @@ class MutateTests(GitRepoTestCase):
     def test_says_nothing_of_the_memory_cap_where_it_applies(self):
         """The notice is for a system that rejects the cap; elsewhere it would be false."""
         _, _, err = self.run_mutate_with_stderr(reacting(self.path, REAL_FAILURE, 1))
+        self.assertNotIn(MEMORY_CAP_REJECTED_NOTE, err)
+
+    def test_prints_no_notice_where_the_probe_fails_either_way(self):
+        """A probe that fails without the cap too says nothing about the cap, so the run
+        must not claim the system rejected it."""
+        with unittest.mock.patch("mutate.PROBE_SCRIPT", FAILING_PROBE_SCRIPT):
+            _, _, err = self.run_mutate_with_stderr(reacting(self.path, REAL_FAILURE, 1))
         self.assertNotIn(MEMORY_CAP_REJECTED_NOTE, err)
 
     def test_a_run_without_waitid_still_reaches_a_verdict(self):
