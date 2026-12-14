@@ -176,7 +176,12 @@ to 25 come from the design of the move to Git, 2026-12-14. Every path below is u
     refusal, from `existing_ref_message`, says that the earlier run did not finish and
     prints the recovery commands. A restore under the live run gives it a wrong verdict.
     The tool assumes that nothing else writes the file during a run, and the live run's
-    own put-back overwrites the saved file (item 7).
+    own put-back overwrites the saved file (item 7). A live run whose file is deleted
+    gives the same result: `file_is_locked` cannot open a missing path, so a second run
+    prints the recovery commands instead of saying to wait. Today the reader is guarded
+    only by `SKILL.md`: the first recovery command, the diff, shows the whole file
+    removed, and `SKILL.md` says to stop and ask the user where the diff shows more than
+    the mutation.
 25. Bytecode compiled from the mutation can run after a `git restore` that lands in the
     mutated file's second. The tool sets the mutated file's modification time
     `MUTATED_MTIME_OFFSET_NS` past the original's in `mutate.py`, and sets the original
@@ -283,8 +288,9 @@ names another ADR.
 23. A run in a work tree moved after a run killed with `SIGKILL` refuses with the
     recovery commands, or recovers the file, shown by a test; and the ref a removed work
     tree leaves is reported by a later run, or removed.
-24. While a live run's file has been replaced by a rename, a second run in that work tree
-    says to wait rather than printing the recovery commands, shown by a test.
+24. While a live run's file has been replaced by a rename, or deleted, a second run in
+    that work tree says to wait rather than printing the recovery commands, each shown by
+    a test.
 25. After a run killed with `SIGKILL` and the recovery `SKILL.md` gives, no bytecode
     compiled from the mutation can run, shown by a test that writes such bytecode and
     lands the restore in the mutated file's second.
