@@ -83,8 +83,9 @@ long list so that each script fits inside the shell tool's limit on a background
   cap, follow the last paragraph of "Limits". Where the message says another run is
   mutating a file, or that an earlier run did not finish, go to "After a run that did not
   finish". Where it says the file "does not contain the anchor", you have not edited the
-  file since your last run, and the file holds the `--with` text, that run did not finish:
-  go to the same section. Never fix unrelated failing tests to get a run.
+  file since your last run, and the file holds the `--with` text, that run may not have
+  finished: go to "After the work tree moved", under "After a run that did not finish".
+  Never fix unrelated failing tests to get a run.
 - `3` — the tool could not finish putting things back, or failed unexpectedly. The file
   may still hold the mutation, or the tool's ref may be left. Fix the cause the message
   names, then go to "After a run that did not finish". Where the tool failed unexpectedly,
@@ -186,41 +187,9 @@ snapshot and leaves the index alone. Where it reports that the index is locked, 
 the other Git command and run it again; where it still reports the lock after a minute
 and no Git process is running, stop and ask the user. The third deletes the ref.
 
-Then stop any test command the killed run left running, as below. Last, delete the
-bytecode cached for the file: the restore does not set the file's modification time back,
-so bytecode compiled from the mutation can still pass for current. Where `<path>` is
-`<directory>/<name>.py`, run this, quoting `<top>` as the printed commands do and dropping
-`<directory>/` for a file at the top:
-
-```
-find <top>/<directory>/ -maxdepth 2 -path '*/__pycache__/<name>.*.pyc' -delete
-```
-
-It prints nothing and exits 0 where there is nothing to delete. Then run the refused
-mutation again.
-
-Never use a plain `git restore <file>`: it restores from the index and discards the check
-under test.
-
-Where the work tree was moved or renamed after the kill, the run finds no ref, as
-"Limits" says. First run the filter above with `mutate.py` as the pattern: a live run in
-another work tree of the repository holds a ref that the next command lists too, so wait
-until no run of the tool is going. Then list the tool's refs, and print the path of the
-file the ref names:
-
-```
-git -C <top> for-each-ref refs/mutation-testing/
-git -C <top> log -1 --format=%B <ref>
-```
-
-Where the first lists one ref, run the three commands above with that ref, that path and
-the new top directory, then stop the test command and delete the bytecode as above. Where
-it lists more than one, stop and ask the user: the refs of the repository's other work
-trees are listed too.
-
-After a kill, the test command may still be running on the mutated code, in a session of
-its own. A test command using CPU stops by itself after 600 seconds of CPU time; one that
-is waiting never stops. Find it by words from its command line and stop it:
+Then stop any test command the killed run left running on the mutated code, in a session
+of its own. A test command using CPU stops by itself after 600 seconds of CPU time; one
+that is waiting never stops. Find it by words from its command line and stop it:
 
 ```
 ps -Ao pid,ppid,args | grep -F -- 'unittest tests.test_module' | cut -c1-300
@@ -237,6 +206,40 @@ p=<pid>; while [ "${p:-0}" -gt 1 ]; do ps -o pid=,args= -p "$p" | cut -c1-300; p
 ```
 
 Stop the line only where no `mutate.py` line appears in what that prints.
+
+Last, delete the bytecode cached for the file: the restore does not set the file's
+modification time back, so bytecode compiled from the mutation can still pass for
+current. Where `<path>` is `<directory>/<name>.py`, run this, quoting `<top>` as the
+printed commands do and dropping `<directory>/` for a file at the top:
+
+```
+find <top>/<directory>/ -maxdepth 2 -path '*/__pycache__/<name>.*.pyc' -delete
+```
+
+It prints nothing and exits 0 where there is nothing to delete. Then run the refused
+mutation again.
+
+Never use a plain `git restore <file>`: it restores from the index and discards the check
+under test.
+
+### After the work tree moved
+
+Where the work tree was moved or renamed after the kill, the run finds no ref, as
+"Limits" says. First run the filter above with `mutate.py` as the pattern: a live run in
+another work tree of the repository holds a ref that the next command lists too, so wait
+until no run of the tool is going. A run whose `--file` is in another repository does
+not count. Then list the tool's refs, and print the path of the file the ref names:
+
+```
+git -C <top> for-each-ref refs/mutation-testing/
+git -C <top> log -1 --format=%B <ref>
+```
+
+Where the first lists no ref, no run was left unfinished: copy the anchor again. Where it
+lists one, run the three commands above with that ref, that path and the new top
+directory, then stop the test command and delete the bytecode as above. Where it lists
+more than one, stop and ask the user: the refs of the repository's other work trees are
+listed too.
 
 ## Limits
 
@@ -256,6 +259,9 @@ Stop the line only where no `mutate.py` line appears in what that prints.
   mutation stay as written; delete or regenerate them yourself.
 - Putting the file back overwrites anything else written to it during the run, so leave it
   alone until the tool exits.
+- Recovery after a run that did not finish recreates the file with the second printed
+  command, so it keeps the file's executable bit but not its other permission bits, its
+  hard links or its extended attributes.
 
 A test command that passes when you run it by hand can fail under the tool's caps, and the
 refusal names the cap that is the likely cause. Narrow the test command first, because a
