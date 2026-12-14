@@ -4,7 +4,9 @@
 > (`skills/mutation-testing/`). Updated 2026-12-05 after the skill's first review round,
 > and again that day after the final review's fix wave, which closed some items and added
 > the findings that until then were recorded only in the build's working notes. Items 25
-> to 32 were added 2026-12-06, from the review of that fix wave. The design
+> to 32 were added 2026-12-06, from the review of that fix wave. Item 26 was
+> rewritten 2026-12-15, after the tool was first run on a Mac, and items 3 and 28 were
+> changed to match. The design
 > listed the first group below; the build and its reviews found the rest. Not a GitHub
 > issue (ADR 020).
 
@@ -29,7 +31,8 @@ Known when the skill was designed:
    importing it escapes unittest as a bare traceback with no `Ran N tests` line, which
    reports UNKNOWN.
 3. The tool is POSIX-only. It sets the suite's limits through `preexec_fn`, and Windows
-   has no `resource` module, so the import fails there.
+   has no `resource` module, so the import fails there. It does not run on macOS either,
+   because macOS rejects its memory cap: see item 26, listed with the later findings.
 4. The 300-second timeout for each run is fixed.
 5. The 2 GiB cap limits address space, not resident memory, so a suite that starts a JVM
    or Node may fail under it.
@@ -113,19 +116,69 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05. Every path below i
 25. unittest prints several unexpected successes under one `=` rule, and
     `RE_FAILING_TEST` in `mutate.py` reads one test from each rule. A CAUGHT run then
     names the first and counts one. The verdict and the exit code are still right.
-26. Not verified, and the first thing to check on a Mac. `stop_group` in `mutate.py`
-    signals the test command's process group while the command is an unreaped zombie,
-    and suppresses only `ProcessLookupError`. A reviewer recalled that macOS answers
-    `EPERM` for a group that holds only zombies. If it does, every run on macOS with
-    Python 3.13 or later ends as a refusal saying the test command could not be started.
-    Nothing would be left mutated. Every `pr.yml` job runs on Linux, so nothing here has
-    shown it either way.
+26. The tool cannot run on macOS on any Python version. `bound_child` in `mutate.py` sets
+    `RLIMIT_AS` to 2 GiB in the child, and macOS rejects it, so every run refuses at the
+    baseline with "the test command could not be started (Exception occurred in
+    preexec_fn.)". That message tells the reader to check their command, which is not the
+    cause. Nothing is left mutated. Checked on macOS 27.2, arm64, with Python 3.13, 3.14
+    and 3.15. With only the memory cap taken out of a scratch copy, each version gave a
+    verdict, and the suite passed apart from the test of that cap. The CPU cap,
+    `RLIMIT_CPU`, works on macOS and stays.
+
+    Because of this item, nothing reaches the code path that runs without `os.waitid`,
+    which today only Python 3.12 on macOS would take: item 24 and the second half of
+    item 28 cannot be reached yet. Where this item is closed by refusing on macOS, delete
+    item 24, and remove every mention of the path without `os.waitid` from item 28 and
+    its done-criterion.
+    Windows has no `os.waitid` either, so whether to keep the fallback in
+    `child_has_exited` and its test belongs to the platform decision. However this item
+    closes, update item 3's sentence on macOS and the two mentions of this item in "Why
+    it is still worth doing", all of which point here.
+
+    macOS has no kernel cap an unprivileged process can use. These facts come from the
+    public XNU source and were tested on that Mac:
+
+    - `RLIMIT_AS` and `RLIMIT_DATA` both limit the whole virtual map, not memory in use.
+      The kernel rejects any value below the map's current size. That size is about
+      466 GiB for a fresh Python on arm64, because of the address space it reserves.
+    - `RLIMIT_RSS` is an alias of `RLIMIT_AS` in the SDK's `sys/resource.h`, so it fails
+      the same way. `ulimit -v` fails for the same reason.
+    - Jetsam is not compiled into macOS kernels. The per-process limits of
+      `memorystatus_control` are private API and return `EPERM` without root.
+    - The private `posix_spawnattr_setjetsam_ext` accepts a limit but did not enforce it:
+      a child given 100 MB allocated 600 MB and exited 0.
+
+    The one option that works without privilege is a watchdog in the tool. It polls the
+    memory footprint of every process in the suite's group, through `proc_pid_rusage`
+    from `libproc` via `ctypes`, and stops the group with `SIGKILL` once the total passes
+    the cap. This was tested on that Mac: a child holding 300 MiB read as a 305 MiB
+    footprint. It differs from the cap on Linux in three ways, each of which the decision
+    has to accept or work around:
+
+    - It is soft: a child can allocate past it between two polls.
+    - It measures footprint, which is close to memory in use, where `RLIMIT_AS` measures
+      address space. A suite that fails under the Linux cap for its address space alone,
+      as item 5 describes, would run under the watchdog. `SKILL.md` says "address space"
+      in two places, and the drift test in [`test_skill_drift.py`][] asserts the limits,
+      so both change with the wording.
+    - It kills rather than failing an allocation. On Linux a runaway mutation meets
+      `MemoryError`, its tests fail, and the run reports CAUGHT. Under the watchdog the
+      suite dies with no failing test named, which `report` reads as UNKNOWN. The tool
+      knows when the watchdog fired, so it can name the memory cap for certain. That is
+      unlike the CPU cap, whose message guesses from any `SIGKILL` (item 16).
+
+    `EPERM` from `killpg` after the test command exits, which macOS returns for a group
+    that holds only exited, unreaped processes, was confirmed on that Mac and is now
+    tolerated, with a test.
 27. `check_baseline` in `mutate.py` refuses a baseline where the skipped count is at
     least the count of tests run. A skip raised in `setUpClass` or `setUpModule` counts
     as skipped but not as run, so one passing test beside two such skips is refused as
     "every test the command ran was skipped". Narrowing the test command avoids it.
 28. Where the tool's parent ignores `SIGCHLD`, `child_has_exited` in `mutate.py` raises
-    `ECHILD`, and the run ends as a refusal saying the test command could not be started.
+    `ECHILD`, and the run ends with exit 3 as an unexpected failure. That holds where
+    `os.waitid` exists. Without it, as on Python 3.12 on macOS, `child_has_exited` calls
+    `Popen.poll()`, and CPython turns `ECHILD` into an exit code of 0. The tool then reads
+    a run whose tests failed as one that passed, and can report MISSED.
 29. `run_lock` in `mutate.py` writes its process ID after it takes the lock. A refusal in
     that moment names the previous holder, which may have exited.
 30. `unexpected_failure_message` in `mutate.py` catches only `OSError` while it resolves
@@ -141,8 +194,9 @@ Found during the build and reviews, 2026-12-01 to 2026-12-05. Every path below i
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 24 are cases where the tool's verdict, its clean-up or its report is
-wrong or thin on the stack it does support. Item 9 can produce a wrong verdict, and item
+stops, and so is item 26, which stops it on every Mac. Items 9 to 24 are cases where the
+tool's verdict, its clean-up or its report is wrong or thin on the stack it does support;
+item 24 waits on item 26. Item 9 can produce a wrong verdict, and item
 22 can leave a file mutated and then give a wrong verdict about it. The rest leave a
 process, a directory, a refusal or a message to deal with.
 
@@ -160,7 +214,8 @@ process, a directory, a refusal or a message to deal with.
 Each item is done on its own, and the branch that does it removes it from this file.
 An item marked "decision first" starts with a decision recorded against
 `docs/adr/036-let-a-shipped-tool-write-what-it-owns-or-reverses.md` (a new ADR, or a
-`## Revisit watch` entry saying why its `revisit-when` has not fired).
+`## Revisit watch` entry saying why its `revisit-when` has not fired), unless the item
+names another ADR.
 
 1. Decision first: whether another runner, pytest included, is a new stack under that
    ADR, and whether `.pytest_cache` is a cache its revisit condition names. Then the tool
@@ -168,9 +223,11 @@ An item marked "decision first" starts with a decision recorded against
 2. A mutation that will not import reports INVALID whether the test command names a
    module or discovers tests, and a test pins unittest's ERROR line to each supported
    Python version.
-3. Decision first, as item 1. Then the tool runs on Windows, or refuses there with a
-   message rather than an import error, shown by a test. Every `pr.yml` job runs on
-   Linux today, so a job on Windows that runs that test is part of done.
+3. Decision first, in the ADR recording which platforms the tool supports, which item 26
+   calls for: a revision of it where that ADR already exists. Then the tool runs on
+   Windows, or refuses there with a message rather than an import error, shown by a test.
+   Every `pr.yml` job runs on Linux today, so a job on Windows that runs that test is
+   part of done.
 4. The timeout can be set per run, and `SKILL.md` and the drift test name the flag.
 5. The memory cap limits resident memory, or can be set per run, shown by a test.
 6. Decision first, as item 1. Then each cache the new stack keeps is named in
@@ -217,11 +274,18 @@ An item marked "decision first" starts with a decision recorded against
     `os.waitid`. Every `pr.yml` job runs on Linux today, so a job on macOS that runs that
     test is part of done.
 25. A CAUGHT run names and counts every unexpected success, shown by a test with two.
-26. One mutation run on macOS with Python 3.13 or later ends with a verdict. Where it
-    ends with the refusal instead, `stop_group` also tolerates that error, shown by a
-    test, and a `pr.yml` job on macOS runs the suite.
+26. Decision first, recorded as a new ADR, since platform support is not a question
+    ADR 036 covers: whether the tool supports macOS with a memory cap that works there,
+    or refuses on macOS with a message naming the platform. Then either one mutation run
+    on macOS ends with a verdict, with `SKILL.md` and the drift test describing the cap
+    each platform has, or the refusal names macOS rather than the command and the
+    prerequisites in `SKILL.md` exclude macOS. A `pr.yml` job on macOS shows the result:
+    the whole suite where the tool supports macOS, or, where it refuses, the test of that
+    refusal, with the tests that need a real run skipped on macOS by one mechanism.
 27. A baseline with one passing test and a class-level skip is accepted, shown by a test.
-28. A run whose parent ignores `SIGCHLD` ends with a verdict, shown by a test.
+28. A run whose parent ignores `SIGCHLD` ends with the right verdict, or refuses because
+    it cannot read the exit code, with or without `os.waitid`, shown by a test. A
+    fallback that reads the exit code as 0 does not count.
 29. A refusal never names a process that held the lock before the current holder, shown
     by a test.
 30. Any exception while the unexpected-failure message is built still ends as exit 3
