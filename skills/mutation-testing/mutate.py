@@ -49,6 +49,7 @@ command must be a `python -m unittest` run: the verdicts read its output alone.
 import argparse
 import collections
 import contextlib
+import dataclasses
 import errno
 import fcntl
 import functools
@@ -535,18 +536,25 @@ def file_is_locked(path: Path) -> bool:
     return False
 
 
-def ref_exists(tracked: Tracked) -> bool | None:
-    """Return whether the work tree's snapshot ref exists, or None where Git cannot say.
+def ref_target(tracked: Tracked) -> str | None:
+    """Return the commit the work tree's snapshot ref points at, or None where Git cannot say.
 
-    `rev-parse --verify --quiet` exits 0 for a ref that resolves and 1 for one that is
-    missing. Any other exit is a failure of Git's own, and says nothing about the ref.
+    The empty string means there is no such ref. `rev-parse --verify --quiet` exits 0 for
+    a ref that resolves and 1 for one that is missing. Any other exit is a failure of
+    Git's own, and says nothing about the ref.
     """
-    code = git(tracked.top, "rev-parse", "--verify", "--quiet", tracked.ref).returncode
-    if code == 0:
-        return True
-    if code == 1:
-        return False
+    result = git(tracked.top, "rev-parse", "--verify", "--quiet", tracked.ref)
+    if result.returncode == 0:
+        return result.stdout.decode("ascii", "replace").strip()
+    if result.returncode == 1:
+        return ""
     return None
+
+
+def ref_exists(tracked: Tracked) -> bool | None:
+    """Return whether the work tree's snapshot ref exists, or None where Git cannot say."""
+    target = ref_target(tracked)
+    return None if target is None else bool(target)
 
 
 def ref_resolves(tracked: Tracked) -> bool:
@@ -599,6 +607,8 @@ def claim_ref(tracked: Tracked, snapshot: str) -> None:
     The empty old value makes Git refuse an existing ref, so this is the guard against a
     race lost after `refuse_existing_ref` looked. The caller holds the file's lock.
     """
+    # A signal that stops Git inside this command can leave `<ref>.lock` behind. Nothing
+    # here removes it: later claims then refuse with Git's own words, which name the file.
     result = git(tracked.top, "update-ref", tracked.ref, snapshot, "")
     if result.returncode == 0:
         return
@@ -609,15 +619,23 @@ def claim_ref(tracked: Tracked, snapshot: str) -> None:
 
 
 def release_ref(tracked: Tracked, snapshot: str) -> None:
-    """Delete the ref this run claimed; raise `NotRestored` where Git will not.
+    """Delete the ref this run claimed; raise `NotRestored` where it is left behind.
 
-    Returns where the ref is missing, since a signal can arrive before the claim lands.
-    Where Git cannot say whether it is, the delete is tried all the same, and its failure
-    is the one reported. Deleting with the snapshot as the old value leaves a ref that
-    has moved.
+    Returns where the ref is missing. A ref pointing at anything but `snapshot` is not
+    this run's, whatever moved it: it is left, and the message never says to delete it,
+    since it may be all a live run has to recover with. Where Git cannot say what the ref
+    points at, the delete is tried all the same, and its failure is the one reported.
+    Deleting with the snapshot as the old value leaves a ref that moves meanwhile.
     """
-    if ref_exists(tracked) is False:
+    target = ref_target(tracked)
+    if target == "":
         return
+    if target is not None and target != snapshot:
+        raise NotRestored(
+            f"{tracked.path} was put back, but the ref {tracked.ref} no longer points at "
+            "this run's snapshot, so something else moved it and it was left alone. Run "
+            "the tool again to be told what the ref holds now"
+        )
     result = git(tracked.top, "update-ref", "-d", tracked.ref, snapshot)
     if result.returncode != 0:
         reason = result.stderr.decode("utf-8", "replace").strip()
@@ -887,6 +905,16 @@ def bound_child() -> None:
     set_capped_limit(resource.RLIMIT_CPU, CPU_LIMIT_SECONDS)
 
 
+def start_child(mask: set[signal.Signals]) -> None:
+    """Run in the child before the test command: set its signal mask to `mask`, then cap it.
+
+    The tool blocks the signals it catches while it forks, and a mask is inherited through
+    the fork and the exec, so without this the test command would never see an interrupt.
+    """
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    bound_child()
+
+
 def stop_group(process: subprocess.Popen) -> None:
     """SIGKILL the child's whole process group, unless the child has already been reaped.
 
@@ -1048,36 +1076,47 @@ def run_tests(
     # Its own session, so a timeout can kill the whole group: `uv run` spawns the
     # interpreter rather than exec'ing it, and SIGKILL to `uv` alone orphans the suite.
     # preexec_fn is unsafe only alongside threads, and this process starts none.
+    process = None
+    # The caught signals are blocked while the child is made. `Popen` runs Python after
+    # the fork, so a handler raising `Interrupted` in there would leave a child that no
+    # variable names and `stop_group` never reaches. The mask is set back as soon as
+    # `process` is bound, inside the `try` that stops the group, since that call is where
+    # a signal that arrived meanwhile raises. The child sets its own mask back.
+    earlier = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            preexec_fn=bound_child,  # noqa: PLW1509
-            start_new_session=True,
-            # Colour codes on the `FAIL:` line would hide a real catch from
-            # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.
-            env=os.environ
-            | dict(extra_env or {})
-            | {
-                RECURSION_FLAG: json.dumps(list(command)),
-                "PYTHON_COLORS": "0",
-                "NO_COLOR": "1",
-            },
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise CommandNotStarted(error) from error
-    try:
+        try:
+            signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT_SIGNALS)
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                preexec_fn=functools.partial(start_child, earlier),  # noqa: PLW1509
+                start_new_session=True,
+                # Colour codes on the `FAIL:` line would hide a real catch from
+                # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.
+                env=os.environ
+                | dict(extra_env or {})
+                | {
+                    RECURSION_FLAG: json.dumps(list(command)),
+                    "PYTHON_COLORS": "0",
+                    "NO_COLOR": "1",
+                },
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise CommandNotStarted(error) from error
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, earlier)
         if started is not None:
             started(process)
         timed_out, stdout, stderr = read_until_exit(process, timeout)
         # After its group was stopped, so the group ID was the child's own until here.
         code = process.wait()
     finally:
-        stop_group(process)
-        process.stdout.close()
-        process.stderr.close()
+        if process is not None:
+            stop_group(process)
+            process.stdout.close()
+            process.stderr.close()
     if timed_out:
         return None, stdout, f"{stderr}\ntimed out after {timeout:g}s without finishing\n"
     return code, stdout, stderr
@@ -1381,16 +1420,31 @@ def file_lock(path: Path) -> Iterator[None]:
         os.close(descriptor)
 
 
+@dataclasses.dataclass
+class Progress:
+    """How far a run is from leaving the work tree as it found it.
+
+    `restored` is whether the file holds what its owner left: true until the mutating
+    write, and again once the file is put back. `released` is whether the work tree's ref
+    is none of this run's: true until the claim, and again once the ref is deleted. Kept
+    in one object so that a second pass through `put_back_and_release`, made after a
+    signal, does only what the first left undone.
+    """
+
+    restored: bool = True
+    released: bool = True
+
+
 def put_back_and_release(
     tracked: Tracked,
     snapshot: str,
     original: bytes,
     mtime_ns: int,
+    progress: Progress,
     *,
-    written: bool,
     warn: bool,
 ) -> None:
-    """Put the file back where it was written, then release the ref, with signals blocked.
+    """Put the file back unless it is, then release the ref unless it is, with signals blocked.
 
     The caught signals are blocked for the whole of it, and the earlier mask is set back
     afterwards, so none lands inside the write, which opens by truncating the file, nor
@@ -1398,9 +1452,10 @@ def put_back_and_release(
     the mask is set back, once the file is back and the ref is gone, and raises
     `Interrupted` from here.
 
-    `written` is False where the run stopped before the mutating write: the file is then
-    left alone, since it holds whatever its owner last put there. `warn` is passed to
-    `put_back`.
+    `progress` says what is left to do and is updated as each step finishes, before the
+    mask is set back. A step it records as done is never done again: writing the file a
+    second time would truncate a file that is already right, after the ref that could
+    restore it has gone. `warn` is passed to `put_back`.
 
     Where the write fails the ref is kept, as the only way back, and `NotRestored` gives
     the commands. Whatever fails in here stands: an `Interrupted` raised as the mask is
@@ -1411,12 +1466,15 @@ def put_back_and_release(
     earlier = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
         signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT_SIGNALS)
-        if written:
+        if not progress.restored:
             try:
                 put_back(tracked.path, original, mtime_ns, warn=warn)
             except OSError as error:
                 raise NotRestored(not_put_back_message(tracked, error)) from error
-        release_ref(tracked, snapshot)
+            progress.restored = True
+        if not progress.released:
+            release_ref(tracked, snapshot)
+            progress.released = True
     except BaseException:
         with contextlib.suppress(Interrupted):
             signal.pthread_sigmask(signal.SIG_SETMASK, earlier)
@@ -1442,19 +1500,15 @@ def run_claimed(
     are one section, so nothing releases the ref over a file still mutated.
     """
     path = tracked.path
-    # Whether the ref may be this run's to release: not where the claim itself refused,
-    # since the ref is then another run's, or was never made.
-    claimed = True
-    # Whether the file may hold anything but what its owner left: not until the write.
-    written = False
+    progress = Progress()
+    # Whether `claim_ref` has yet to return, so the ref may or may not be this run's.
+    claiming = True
     # Whether the test command may have run against the mutation.
     tested = False
     try:
-        try:
-            claim_ref(tracked, snapshot)
-        except Refusal:
-            claimed = False
-            raise
+        claim_ref(tracked, snapshot)
+        claiming = False
+        progress.released = False
         print_stderr(
             f"{KILLED_RUN_NOTE}\n{recovery_text(tracked.top, tracked.ref, tracked.relative)}"
         )
@@ -1468,7 +1522,7 @@ def run_claimed(
                 f"{path} changed or was deleted while the baseline ran; nothing was mutated"
             )
         # Set before the write, so a signal landing inside it still puts the file back.
-        written = True
+        progress.restored = False
         path.write_bytes(mutated)
         tested = True
         try:
@@ -1493,19 +1547,19 @@ def run_claimed(
                 "the file was put back and nothing was tested. Run this again"
             ) from error
     finally:
-        if claimed:
-            try:
-                put_back_and_release(
-                    tracked, snapshot, original, mtime_ns, written=written, warn=tested
-                )
-            except Interrupted:
-                # The signal landed before the section had blocked it, or was delivered
-                # as the section ended. The handler has set the caught signals to be
-                # ignored, so this second pass cannot be interrupted.
-                put_back_and_release(
-                    tracked, snapshot, original, mtime_ns, written=written, warn=tested
-                )
-                raise
+        # The claim refused, or a signal cut it short. The ref is this run's only where it
+        # points at this run's snapshot; any other ref is another run's way back.
+        if claiming and ref_target(tracked) == snapshot:
+            progress.released = False
+        try:
+            put_back_and_release(tracked, snapshot, original, mtime_ns, progress, warn=tested)
+        except Interrupted:
+            # The signal landed before the section had blocked it, or was delivered as
+            # the section ended. The handler has set the caught signals to be ignored, so
+            # this second pass cannot be interrupted; it does only what `progress` says
+            # is left, which is nothing where the first pass finished.
+            put_back_and_release(tracked, snapshot, original, mtime_ns, progress, warn=tested)
+            raise
     return code, stdout, stderr, baseline
 
 
@@ -1578,7 +1632,7 @@ def main(argv: list[str]) -> int:
         return EXIT_NOT_RESTORED
     except Interrupted as interrupted:
         name = signal.Signals(interrupted.number).name
-        print_stderr(f"stopped by signal {name}; the file was put back")
+        print_stderr(f"stopped by signal {name}; the file is as it was")
         return 128 + interrupted.number
     # Exit 1 means a verdict, so any other failure exits 3, saying what it left behind.
     except Exception:  # noqa: BLE001
