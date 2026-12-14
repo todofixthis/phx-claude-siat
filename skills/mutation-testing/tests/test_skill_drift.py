@@ -6,6 +6,7 @@ the wrong way with nothing to say so.
 """
 
 import re
+import shlex
 import unittest
 from pathlib import Path
 
@@ -94,11 +95,55 @@ class LimitTests(unittest.TestCase):
         """SKILL.md states the most of the test command's output the tool shows, in bytes."""
         self.assertIn(f"{mutate.OUTPUT_TAIL_BYTES} bytes", skill_text())
 
+    def test_says_where_the_memory_cap_does_not_apply(self):
+        """The paragraph of SKILL.md that first states the address-space cap says macOS runs
+        without it, since the tool drops the cap where the system rejects it."""
+        cap = f"{mutate.MEMORY_LIMIT_BYTES // 2**30} GiB"
+        stating = [part for part in re.split(r"\n\s*\n", skill_text()) if cap in part]
+        self.assertIn("macOS", stating[0] if stating else "")
+
     def test_names_each_handled_cache(self):
         """SKILL.md names every cache the tool keeps from running stale."""
         for cache in mutate.HANDLED_CACHES:
             with self.subTest(cache=cache):
                 self.assertIn(cache, skill_text())
+
+
+class RecoveryTests(unittest.TestCase):
+    """The skill recovers a run that did not finish the way the tool does: from the ref."""
+
+    def test_names_the_ref_prefix(self):
+        """SKILL.md names the namespace the tool keeps its snapshot refs in."""
+        self.assertIn(mutate.REF_PREFIX, skill_text())
+
+    def test_shows_the_three_recovery_commands(self):
+        """Each command the tool prints to put a file back appears in SKILL.md, in the
+        tool's own words, with its shell quoting removed."""
+        commands = mutate.recovery_commands(
+            Path("<top>"), mutate.REF_PREFIX + "<id>", "<path>"
+        ).splitlines()
+        self.assertEqual(len(commands), 3)
+        for line in commands:
+            command = " ".join(shlex.split(line))
+            with self.subTest(command=command):
+                self.assertIn(command, skill_text())
+
+    def test_never_prescribes_a_plain_git_restore(self):
+        """A line of SKILL.md holding `restore --` also holds `--source=`: a restore without
+        a source takes the index, and discards an unstaged check."""
+        bare = [
+            line
+            for line in skill_text().splitlines()
+            if "restore --" in line and "--source=" not in line
+        ]
+        self.assertEqual(bare, [])
+
+    def test_names_no_state_directory(self):
+        """SKILL.md names none of the state directory or recovery flags the tool no longer
+        has."""
+        for stale in ("XDG_STATE_HOME", ".local/state", "--restore", "--discard"):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, skill_text())
 
 
 class ExitCodeTests(unittest.TestCase):

@@ -16,7 +16,10 @@ After adding or changing a check, before committing it. The tool needs:
 - Python code, with a suite run by `python -m unittest`. Under any other runner the
   tool's first run of the test command prints no `Ran N tests` line, and the tool refuses
   before mutating anything.
-- A POSIX system. The tool is tested on Linux only.
+- Git, and a file to mutate that Git tracks, in a repository with at least one commit.
+  Run `git add` on a new file first.
+- A POSIX system: Linux or macOS. The tool is tested on Linux only. On macOS it runs the
+  test command without a memory cap.
 - `python3` 3.12 or newer to run the tool.
 - The file to mutate owned by the user running the tool, because the tool sets the file's
   modification time. The tool refuses a file it does not own, unless it runs as root.
@@ -51,7 +54,9 @@ test command that covers the check, usually one test module.
 Each run stops at 300 seconds, so allow 660 seconds for one invocation. Run the tool in
 the background and wait for it to exit. Run it in the foreground only where two runs of
 the test command are known to fit inside the shell tool's time limit. The test command's
-address space is capped at 2 GiB, and its CPU time at 600 seconds.
+CPU time is capped at 600 seconds, and its address space at 2 GiB where the system
+accepts that cap. macOS does not, so there the tool says once on stderr that the test
+command runs without it.
 
 Pick a mutation that still parses: `if False:` in place of a condition, `pass` in place
 of a statement, never a deleted line.
@@ -59,9 +64,9 @@ of a statement, never a deleted line.
 The verdict is the first word of the first line of stdout; exit 1 covers three verdicts,
 so a script reads that word as well as the exit code. To check several mutations, write a
 script that runs them one after another, never in parallel: the tool refuses a second run
-while one is in progress. Stop the script at the first exit 2 or 3. Run the script in the
-background, allow 660 seconds for each mutation in it, and split a long list so that each
-script fits inside the shell tool's limit on a background command.
+in a work tree while one is in progress there. Stop the script at the first exit 2 or 3.
+Run the script in the background, allow 660 seconds for each mutation in it, and split a
+long list so that each script fits inside the shell tool's limit on a background command.
 
 ## Read the exit code
 
@@ -74,18 +79,13 @@ script fits inside the shell tool's limit on a background command.
 - `2` — a refusal: this run left nothing mutated. The message says why and what to do; do
   that. Where the test command failed on the unmutated file, or printed no `Ran N tests`
   line, the end of its output is on stderr above the message. Where the message names a
-  cap, follow the last paragraph of "Limits". Where the message says a run is in
-  progress, or names a saved copy, go to "After a run that did not finish". Never fix
-  unrelated failing tests to get a run.
-- `3` — the tool could not finish putting things back, or failed unexpectedly. Act on
-  what the message says:
-  - the file may still hold the mutation: fix the cause it names, then run `--restore`;
-  - the file was put back and only the copy is left: fix the cause, then run `--discard`;
-  - the file's directory no longer exists: run `--discard` once the copy is not needed;
-  - the copy cannot be trusted: undo the mutation by hand, replacing the `--with` text
-    with the `--anchor` text, then run `--discard`;
-  - the tool failed unexpectedly: the message says whether a copy was saved. Where it
-    names a `--restore` command, run that command. Then report the traceback, and stop.
+  cap, follow the last paragraph of "Limits". Where the message says another run is
+  mutating a file, or that an earlier run did not finish, go to "After a run that did not
+  finish". Never fix unrelated failing tests to get a run.
+- `3` — the tool could not finish putting things back, or failed unexpectedly. The file
+  may still hold the mutation, or the tool's ref may be left. Fix the cause the message
+  names, then go to "After a run that did not finish". Where the tool failed unexpectedly,
+  also report the traceback, and stop once the file is back.
 
 **MISSED**: every test passed without the check. Where the test command was narrower than
 the whole suite, run again with the whole suite before believing MISSED: a narrow command
@@ -132,56 +132,48 @@ says it printed none. Act on the first of these that applies:
 
 ## After a run that did not finish
 
-Before it writes the mutation, the tool saves the original to a copy outside your tree
-and prints the copy's directory. It puts the file back on any exit it can catch, `SIGTERM`
-included. A kill it cannot catch, such as `SIGKILL` or an out-of-memory kill, leaves the
-file mutated and the copy in place. While a copy from an earlier run exists for any file,
-the tool refuses every mutation run, on that file or another, because the tests would
-load the file left mutated. The refusal names the file the copy belongs to, and the
-`--file` and `--restore` to run the tool with.
+Before it writes the mutation, the tool commits a snapshot of the file as it is on disk,
+uncommitted changes included, and points a ref under `refs/mutation-testing/`, named for
+the work tree, at it. The snapshot changes neither the work tree nor the index. The tool
+puts the file back and deletes the ref on any exit it can catch, `SIGTERM` included. A
+kill it cannot catch, such as `SIGKILL` or an out-of-memory kill, can leave the file
+mutated, and leaves the ref. While the ref exists, the tool refuses every run in that work
+tree.
 
-First find out whether the run is still alive. A foreground command that reaches the shell
-tool's time limit is moved to the background and keeps running, so a run that seems to
-have ended may not have. A refusal saying that a run is in progress means that run is
-alive, and that run puts the file back itself. The refusal names its process ID. Wait for
-that run to exit. Where you cannot wait, stop it with the `kill <pid>` the refusal gives,
-never `kill -9`, and wait for it to exit: it puts the file back first. Then go on.
-`--restore` and `--discard` give the same refusal while a run is in progress, and change
-nothing.
+As soon as it holds the ref, the tool prints the commands that put the file back. Never
+run them from that output: a harness can move a long command to the background without
+any signal, so a run that seems to have ended may still be going, and a restore under a
+live run gives it a wrong verdict.
 
-Where a refusal names a copy, run the tool with the `--file` and `--restore` that refusal
-gives. Then stop any test command the killed run left running, as described below, and
-run the refused mutation again. Where a run ended without one of the four exit
-codes above, run this from the same directory, with the same `--file`, as the run:
+Instead, run the tool again with the same arguments, from the same directory. Where its
+refusal says that another run is mutating the file, that run is alive and puts the file
+back itself: wait for it to exit, then run again, and never recover under it. Where you
+cannot wait, stop it with `kill`, never `kill -9`, and wait for it to exit. Find it by
+the `--file` it was given:
 
 ```
-python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --restore
+pgrep -af 'mutate.py --file src/pkg/module.py'
 ```
 
-Exit 0 means the file holds the original, and the line the tool prints says what it
-found: the mutation, which it put back, or the original already there. A refusal saying
-that a run is in progress is covered above. A refusal saying there is nothing to restore
-means that no copy is recorded for that path as given from that directory. Where the
-directory and `--file` do match the run, the tool had already put the file back. Where
-they don't, run `--restore` again with the ones the run used.
-
-Never use `git restore` on the file: the check under test is usually uncommitted, and
-`git restore` discards it with the mutation. Never move the copy into place by hand:
-the tool also resets the file's modification time, without which stale bytecode from the
-mutation can run.
-
-`--restore` refuses where the file changed some other way after the mutation, because
-writing the copy over it would lose that change. Then edit the mutated text back to the
-original by hand, comparing against the file named `original` in the copy's directory,
-never write the copy over the file, and run:
+Where the refusal says that an earlier run did not finish, it prints three commands, with
+the work tree's top directory, the ref and the file's path filled in:
 
 ```
-python3 ${CLAUDE_SKILL_DIR}/mutate.py --file src/pkg/module.py --discard
+git -C <top> diff refs/mutation-testing/<id> -- <path>
+git -C <top> restore --source=refs/mutation-testing/<id> --worktree -- <path>
+git -C <top> update-ref -d refs/mutation-testing/<id>
 ```
 
-`--restore` also refuses where the file no longer exists, because the tool never deletes
-the file and will not undo a deletion. Report that the file was deleted during the run,
-say where the refusal says the original is kept, and stop.
+Run them in order, as printed. The first shows what the restore will undo, and exits 0
+whatever it shows, so read its output. Where it shows anything beyond the `--anchor` text
+replaced by the `--with` text, the file holds later edits that the restore would lose:
+stop and ask the user before the second command. The second puts the file back from the
+snapshot and leaves the index alone; where it reports that the index is locked, wait for
+the other Git command and run it again. The third deletes the ref. Then stop any test
+command the killed run left running, as below, and run the refused mutation again.
+
+Never use a plain `git restore <file>`: it restores from the index and discards the check
+under test.
 
 After a kill, the test command may still be running on the mutated code, in a session of
 its own. A suite using CPU stops by itself after 600 seconds of CPU time; one that is
@@ -197,17 +189,15 @@ same tests. Stop only the lines that are the killed run's test command.
 
 ## Limits
 
-- One mutation run at a time for each user, across every project. The tool refuses a
-  second run while one is in progress, because while one file holds a mutation, every
-  other run's baseline and verdict would test it. For the same reason it refuses every
-  mutation run while a copy from an earlier run exists for any file, in any project.
-- The lock and the copies live under `$XDG_STATE_HOME/phx-mutation-testing`, or
-  `~/.local/state/phx-mutation-testing` where `XDG_STATE_HOME` is unset or is not an
-  absolute path. Never change `XDG_STATE_HOME` between runs, or between a run and its
-  `--restore`. The tool also locks the file it mutates, so two runs under different state
-  directories cannot mutate one file at once. That lock ends with the run: after a kill
-  under one state directory, a run under another sees no lock and no copy, and takes the
-  mutation left in the file for the original.
+- One mutation run at a time in each work tree. While one file holds a mutation, every
+  other run's baseline and verdict in that work tree would test it. Runs in other work
+  trees and other repositories don't wait for each other.
+- During a run, and after one that did not finish, `git push --mirror` sends the ref, and
+  with it the snapshot of that one file, uncommitted changes included. A plain `git push`
+  does not.
+- The ref is named for the work tree's path. After a run that did not finish, a work tree
+  that is moved or renamed gets another ref name, so the next run there finds no ref and
+  takes the file as it stands for the original. Recover before moving a work tree.
 - The tool keeps one cache of the mutated code from running stale:
   CPython bytecode (`__pycache__`). It does not handle unchecked hash-based `.pyc`
   files, which a project has to opt into: where the project compiles them, a MISSED can
