@@ -1087,10 +1087,9 @@ def run_tests(
     the code of a child killed by that signal.
 
     Bounded in time, in the memory the suite may take where `memory_cap` is set, and in the
-    output the tool holds,
-    because the mutation being tested is by definition a deliberate breakage: disabling a
-    loop guard is a normal thing to try, and the result is a suite that never returns, or
-    never stops printing. Unbounded, either ends as an out-of-memory kill — which is a
+    output the tool holds, because the mutation being tested is by definition a deliberate
+    breakage: disabling a loop guard is a normal thing to try, and the result is a suite
+    that never returns, or never stops printing. Unbounded, either ends as an out-of-memory kill — which is a
     SIGKILL, the one signal the restore cannot catch, so the run that most needs the
     source put back is the one that leaves it mutated.
 
