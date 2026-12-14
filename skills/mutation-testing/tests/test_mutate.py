@@ -5,10 +5,13 @@ Run from the repo root:
 
     uv run --directory skills/mutation-testing python -m unittest discover -s tests -t .
 
-`mutate()` takes the file to mutate as an argument and the suite to run as another, so
-these tests never chdir. The tool has no default command: one would recurse into the
-suite currently executing. Every call takes a temporary state directory too, or sets
-`XDG_STATE_HOME` to one, so no test reads or writes the user's real saved copies.
+`mutate()` takes the file to mutate as an argument and the suite to run as another, and
+finds the repository from the file (ADR 024), so these tests never chdir: the one that
+starts the tool in a subdirectory gives that directory to the subprocess. The tool has no
+default command: one would recurse into the suite currently executing. Every file a run
+mutates sits in a Git repository the test made in a temporary directory, with the user's
+Git configuration kept out, so no test leaves a ref or a change in a repository that is
+not its own.
 
 The tests that send signals start the tool as a subprocess and signal only that process:
 a signal sent to the test runner would stop the suite. Every wait they make is bounded, so
@@ -25,12 +28,10 @@ exercises none of the parsing this module exists to do. The shape was read from
 import contextlib
 import errno
 import fcntl
-import hashlib
 import io
 import json
 import os
 import resource
-import shutil
 import signal
 import subprocess
 import sys
@@ -38,17 +39,14 @@ import tempfile
 import time
 import unittest
 import unittest.mock
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import IO
 
 import mutate as mutate_module
 from mutate import (
-    COPY_META,
-    COPY_MUTATED,
-    COPY_ORIGINAL,
+    CAUGHT_SIGNALS,
     CPU_LIMIT_SECONDS,
-    DELETING_PREFIX,
-    DISCARD_FLAG,
     DRAIN_GRACE_SECONDS,
     DROPPED_HEAD_NOTE,
     EXIT_CAUGHT,
@@ -56,7 +54,7 @@ from mutate import (
     EXIT_NOT_RESTORED,
     EXIT_REFUSED,
     GIT_IDENTITY,
-    LOCK_FILE_NAME,
+    KILLED_RUN_NOTE,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
     MUTATED_MTIME_OFFSET_NS,
@@ -67,13 +65,11 @@ from mutate import (
     RECURSION_FLAG,
     REF_ID_LENGTH,
     REF_PREFIX,
-    RESTORE_FLAG,
-    STAGING_PREFIX,
-    STATE_DIR_NAME,
     VERDICT_CAUGHT,
     VERDICT_MISSED,
     VERDICT_UNKNOWN,
     CommandNotStarted,
+    Interrupted,
     NotRestored,
     OutputTail,
     Refusal,
@@ -82,11 +78,7 @@ from mutate import (
     check_baseline,
     child_has_exited,
     claim_ref,
-    copy_dir,
-    copy_exists_message,
-    copy_not_removed_message,
-    default_state_dir,
-    discard_copy,
+    existing_ref_message,
     file_is_locked,
     file_lock,
     file_mode,
@@ -96,15 +88,17 @@ from mutate import (
     locate,
     main,
     mutate,
-    not_restored_message,
+    not_put_back_message,
     plan_mutation,
     print_stderr,
     print_stdout,
     put_back,
+    put_back_and_release,
+    raise_interrupted,
     read_until_exit,
-    recovery_arguments,
     recovery_commands,
     recovery_text,
+    ref_exists,
     ref_name,
     refuse_existing_ref,
     refuse_unowned,
@@ -114,16 +108,13 @@ from mutate import (
     report,
     require_python,
     resolve_command,
-    restore_and_delete_copy,
-    restore_from_copy,
     run_tests,
-    save_copy,
+    set_mtime_or_warn,
     snapshot_path,
     stop_group,
     summary_counts,
     take_snapshot,
     unexpected_failure_message,
-    untrusted_copy_message,
 )
 
 # A source file small enough to assert whole, carrying the anchor twice so a test can
@@ -288,6 +279,12 @@ MUTATED_SOURCE = SOURCE.replace(TARGET, TARGET_REPLACEMENT)
 # the restoring write set.
 OLD_MTIME_NS = 1_000_000_000_000_000_000
 
+# What only the live-run refusal says; the dead-run text also says "wait", for the index lock.
+WAIT_FOR_LIVE_RUN = "wait for it to exit"
+
+# What the warning says where the original modification time could not be set back.
+STALE_TIME_WARNING = "modification time could not be set back"
+
 # The tool as a consumer runs it: a script beside this directory, not the imported module.
 SKILL_DIR = Path(__file__).resolve().parents[1]
 MUTATE_SCRIPT = SKILL_DIR / "mutate.py"
@@ -378,34 +375,6 @@ class BreaksAfterTheVerdictStream(io.StringIO):
         return super().write(text)
 
 
-def copies(state_dir: Path) -> list[str]:
-    """Name the copies under `state_dir`, leaving out the lock file every run creates."""
-    if not state_dir.exists():
-        return []
-    return sorted(entry.name for entry in state_dir.iterdir() if entry.name != LOCK_FILE_NAME)
-
-
-# A process ID for a stand-in lock holder, which no test ever signals.
-HOLDER_PID = 424242
-
-
-def hold_lock(
-    test: unittest.TestCase, state_dir: Path, holder: int | None = HOLDER_PID
-) -> None:
-    """Hold the run lock under `state_dir` for the rest of `test`, as a running tool does.
-
-    The lock file records `holder` as the process holding it, or nothing where that is
-    None, as it is in the moment between a run taking the lock and recording itself.
-    """
-    state_dir.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
-    test.addCleanup(os.close, descriptor)
-    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    os.ftruncate(descriptor, 0)
-    if holder is not None:
-        os.pwrite(descriptor, str(holder).encode(), 0)
-
-
 def hold_file_lock(test: unittest.TestCase, path: Path) -> None:
     """Hold the lock on the file itself for the rest of `test`, as a run mutating it does."""
     descriptor = os.open(path, os.O_RDWR)
@@ -425,16 +394,9 @@ def file_lock_is_free(path: Path) -> bool:
     return True
 
 
-def lock_is_free(state_dir: Path) -> bool:
-    """Return whether the run lock under `state_dir` can be taken now."""
-    descriptor = os.open(state_dir / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    finally:
-        os.close(descriptor)
-    return True
+def blocked_signals() -> set[int]:
+    """Return the signals this thread has blocked, changing nothing."""
+    return set(signal.pthread_sigmask(signal.SIG_BLOCK, ()))
 
 
 class SourceFileTestCase(unittest.TestCase):
@@ -450,52 +412,102 @@ class SourceFileTestCase(unittest.TestCase):
         return self.path.read_text(encoding="utf-8")
 
 
-class StateDirTestCase(SourceFileTestCase):
-    """The source file, plus a second temporary directory standing in for the state directory."""
+class GitTestCase(unittest.TestCase):
+    """Git kept away from the user's configuration and repository, plus helpers that run it.
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.state_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
-
-    def unwritable_state_dir(self) -> Path:
-        """Return a state directory under a regular file, which no user can create.
-
-        Built from the path rather than permission bits, which do not bind root.
-        """
-        blocker = self.state_dir / "a-regular-file"
-        blocker.write_bytes(b"")
-        return blocker / "state"
-
-    def leave_mutated(self, state_dir: Path | None = None) -> Path:
-        """Leave the fixture as a killed run does: copy saved, file mutated and newer.
-
-        The copy goes under `state_dir`, or the test's own state directory where none is
-        given. Returns the copy directory.
-        """
-        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
-        original, mutated, mtime_ns = plan_mutation(self.path, TARGET, TARGET_REPLACEMENT)
-        copy = save_copy(state_dir or self.state_dir, self.path, original, mutated, mtime_ns)
-        self.path.write_bytes(MUTATED_SOURCE.encode("utf-8"))
-        return copy
-
-
-class ToolProcessTestCase(StateDirTestCase):
-    """The fixtures above, plus the tool started as a subprocess the test may signal.
-
-    `XDG_STATE_HOME` points at the temporary state directory, both for the subprocess and
-    for any in-process `main()` call, so neither reaches the user's own copies.
+    No identity is configured, and `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` point at the
+    null device for the whole test, so a test passing proves the tool needs none. Only the
+    fixture's own commits name one. A subclass sets `self.repo` to the repository the
+    helpers act on by default.
     """
 
+    repo: Path
+
+    def setUp(self) -> None:
+        self.enterContext(
+            unittest.mock.patch.dict(
+                os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+            )
+        )
+        # A hook runs the suite under `git commit`, which sets GIT_INDEX_FILE and more,
+        # and the fixture's commands would act on that repository instead.
+        for name in mutate_module.local_environment_names():
+            os.environ.pop(name, None)
+
+    def make_repo(self) -> Path:
+        """Initialise an empty repository in a new temporary directory and return it."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.git("init", "--quiet", directory=directory)
+        return directory
+
+    def commit(self, message: str, directory: Path | None = None) -> None:
+        """Commit what is staged, naming the fixture as its author."""
+        self.git(
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+            directory=directory,
+        )
+
+    def git(self, *arguments: str, directory: Path | None = None) -> str:
+        """Run Git in `directory` (the repository by default) and return its standard output."""
+        result = subprocess.run(
+            ["git", "-C", str(directory or self.repo), *arguments],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    def refs(self, directory: Path | None = None) -> list[str]:
+        """Name the tool's refs in the repository: none, unless a run holds or left one."""
+        return self.git(
+            "for-each-ref", "--format=%(refname)", REF_PREFIX, directory=directory
+        ).split()
+
+
+class GitRepoTestCase(GitTestCase):
+    """A real Git repository in a temporary directory, holding one committed `module.py`."""
+
     def setUp(self) -> None:
         super().setUp()
-        self.enterContext(
-            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state_dir)})
-        )
-        self.tool_state_dir = self.state_dir / STATE_DIR_NAME
+        self.repo = self.make_repo()
+        self.path = self.repo / "module.py"
+        self.path.write_text(SOURCE, encoding="utf-8")
+        self.git("add", "module.py")
+        self.commit("add module")
+
+    def source(self) -> str:
+        """Read `module.py` back as text."""
+        return self.path.read_text(encoding="utf-8")
+
+    def leave_killed(self) -> Tracked:
+        """Leave the fixture as a killed run does: the ref claimed, the file mutated."""
+        tracked = locate(self.path)
+        claim_ref(tracked, take_snapshot(tracked))
+        self.path.write_bytes(MUTATED_SOURCE.encode("utf-8"))
+        return tracked
+
+    def recovery_lines(self) -> list[str]:
+        """Return the three commands that recover `module.py`, as the tool prints them."""
+        return recovery_commands(self.repo, ref_name(self.repo), "module.py").splitlines()
+
+
+class ToolProcessTestCase(GitRepoTestCase):
+    """The repository above, plus the tool started as a subprocess the test may signal."""
+
+    def setUp(self) -> None:
+        super().setUp()
         self.pid_file = self.path.parent / "grandchild.pid"
 
     def environment(self) -> dict[str, str]:
-        """The environment a subprocess gets: the test's state directory, bytecode allowed."""
+        """The environment a subprocess gets: the fixture's Git settings, bytecode allowed."""
         return {
             name: value
             for name, value in os.environ.items()
@@ -503,9 +515,15 @@ class ToolProcessTestCase(StateDirTestCase):
         }
 
     def start_tool(
-        self, command: tuple[str, ...], ignored: tuple[signal.Signals, ...] = ()
+        self,
+        command: tuple[str, ...],
+        ignored: tuple[signal.Signals, ...] = (),
+        stderr: int | IO[bytes] = subprocess.DEVNULL,
     ) -> subprocess.Popen:
-        """Start a mutation run of the fixture as a subprocess, killed in cleanup."""
+        """Start a mutation run of the fixture as a subprocess, killed in cleanup.
+
+        What the tool prints to stderr is dropped, unless `stderr` gives it somewhere to go.
+        """
 
         def reset_signals() -> None:
             """Give the tool default dispositions, bar the ones the test ignores."""
@@ -518,7 +536,7 @@ class ToolProcessTestCase(StateDirTestCase):
             env=self.environment(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr,
             # The test starts no threads, so a preexec_fn is safe here.
             preexec_fn=reset_signals,  # noqa: PLW1509
         )
@@ -609,10 +627,6 @@ class ToolProcessTestCase(StateDirTestCase):
         self.addCleanup(kill_quietly, pid)
         return pid
 
-    def state_entries(self) -> list[str]:
-        """Name what the tool's state directory holds; nothing, where it was never made."""
-        return copies(self.tool_state_dir)
-
 
 class PrintStderrTests(unittest.TestCase):
     """Unit tests for ``print_stderr()``: a message that cannot be printed changes nothing."""
@@ -676,24 +690,6 @@ class PrintStdoutTests(unittest.TestCase):
         with unittest.mock.patch("sys.stdout", BrokenStream()):
             print_stdout("a verdict")
             self.assertIsNone(sys.stdout)
-
-
-class RecoveryArgumentsTests(unittest.TestCase):
-    """Unit tests for ``recovery_arguments()``: the arguments a message tells the reader to paste."""
-
-    def test_quotes_a_path_with_a_space(self):
-        """Unquoted, the pasted command names two files and fails."""
-        self.assertEqual(
-            recovery_arguments(Path("my project/subject.py"), RESTORE_FLAG),
-            "`--file 'my project/subject.py' --restore`",
-        )
-
-    def test_leaves_a_plain_path_as_it_is(self):
-        """The fixture passes: a path with nothing to quote reads as it was given."""
-        self.assertEqual(
-            recovery_arguments(Path("src/subject.py"), DISCARD_FLAG),
-            "`--file src/subject.py --discard`",
-        )
 
 
 class FindOccurrencesTests(unittest.TestCase):
@@ -1857,354 +1853,29 @@ class ReportTests(unittest.TestCase):
         self.assertIn("CAUGHT", printed)
 
 
-class DefaultStateDirTests(unittest.TestCase):
-    """Unit tests for ``default_state_dir()``."""
+class SetMtimeOrWarnTests(SourceFileTestCase):
+    """Unit tests for ``set_mtime_or_warn()``: a time that cannot be set back is a warning."""
 
-    def test_follows_xdg_state_home(self):
-        """A user who moved their state directory expects the copy to follow it."""
-        with unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/elsewhere/state"}):
-            self.assertEqual(default_state_dir(), Path("/elsewhere/state") / STATE_DIR_NAME)
+    def test_sets_the_time(self):
+        """The fixture passes: the time is set, and nothing is printed."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            set_mtime_or_warn(self.path, OLD_MTIME_NS)
+        self.assertEqual((self.path.stat().st_mtime_ns, err.getvalue()), (OLD_MTIME_NS, ""))
 
-    def test_ignores_a_value_that_is_not_absolute(self):
-        """A relative value would put the copy in whatever tree the tool was started from,
-        and a later `--restore` from another directory would not find it."""
-        expected = Path.home() / ".local" / "state" / STATE_DIR_NAME
-        for value in ("state", "~/state"):
-            with (
-                self.subTest(value=value),
-                unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": value}),
-            ):
-                self.assertEqual(default_state_dir(), expected)
-
-    def test_refuses_where_there_is_no_home_directory_to_fall_back_to(self):
-        """With nowhere to keep a copy, the tool must say so, not raise from `Path.home`."""
-        with (
-            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": ""}),
-            unittest.mock.patch.object(
-                mutate_module.Path, "home", side_effect=RuntimeError("no home directory")
-            ),
-            self.assertRaises(Refusal) as raised,
-        ):
-            default_state_dir()
-        self.assertIn("`XDG_STATE_HOME`", str(raised.exception))
-
-    def test_falls_back_when_it_is_unset_or_empty(self):
-        """The XDG default applies to an empty value as to a missing one."""
-        expected = Path.home() / ".local" / "state" / STATE_DIR_NAME
-        for value in (None, ""):
-            with self.subTest(value=value), unittest.mock.patch.dict(os.environ):
-                os.environ.pop("XDG_STATE_HOME", None)
-                if value is not None:
-                    os.environ["XDG_STATE_HOME"] = value
-                self.assertEqual(default_state_dir(), expected)
-
-
-class CopyDirTests(StateDirTestCase):
-    """Unit tests for ``copy_dir()``."""
-
-    def test_names_one_copy_for_every_spelling_of_a_path(self):
-        """A second spelling that named a second copy would let a mutated file be mutated again."""
-        relative = Path(os.path.relpath(self.path, Path.cwd()))
-        link = self.path.parent / "link.py"
-        link.symlink_to(self.path)
-        spellings = [copy_dir(self.state_dir, path) for path in (relative, self.path, link)]
-        self.assertEqual(spellings, [copy_dir(self.state_dir, self.path)] * 3)
-
-
-class SaveCopyTests(StateDirTestCase):
-    """Unit tests for ``save_copy()``."""
-
-    def test_saves_the_original_and_what_restore_needs(self):
-        """`--restore` reads these, so a wrong value restores the wrong bytes or time."""
-        copy = save_copy(self.state_dir, self.path, b"original", b"mutated", 123)
-        self.assertEqual(
-            (
-                (copy / COPY_ORIGINAL).read_bytes(),
-                (copy / COPY_MUTATED).read_bytes(),
-                json.loads((copy / COPY_META).read_text(encoding="utf-8")),
-            ),
-            (
-                b"original",
-                b"mutated",
-                {
-                    "mtime_ns": 123,
-                    "original_sha256": hashlib.sha256(b"original").hexdigest(),
-                    "path": str(self.path.resolve()),
-                },
-            ),
-        )
-
-    def test_refuses_a_file_that_already_has_a_copy(self):
-        """A second run racing the first must not replace the only record of the original."""
-        copy = save_copy(self.state_dir, self.path, b"first", b"mutated", 1)
-        with self.assertRaises(Refusal) as raised:
-            save_copy(self.state_dir, self.path, b"second", b"mutated", 2)
-        self.assertIn("--restore", str(raised.exception))
-        self.assertEqual((copy / COPY_ORIGINAL).read_bytes(), b"first")
-
-    def test_refuses_a_state_directory_it_cannot_write(self):
-        """Without a copy there is nothing to recover from after a kill, so no mutation."""
-        with self.assertRaises(Refusal):
-            save_copy(self.unwritable_state_dir(), self.path, b"original", b"mutated", 1)
-
-
-class RestoreFromCopyTests(StateDirTestCase):
-    """Unit tests for ``restore_from_copy()``."""
-
-    def test_puts_back_a_file_that_still_holds_the_mutation(self):
-        """The case after a kill: the original bytes and time return, and the copy goes."""
-        copy = self.leave_mutated()
-        restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(
-            (self.source(), self.path.stat().st_mtime_ns, copy.exists()),
-            (SOURCE, OLD_MTIME_NS, False),
-        )
-
-    def test_discards_the_copy_when_the_file_is_already_original(self):
-        """A kill can land between the restoring write and the time being set back."""
-        copy = self.leave_mutated()
-        self.path.write_bytes(SOURCE.encode("utf-8"))
-        message = restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(
-            (self.source(), self.path.stat().st_mtime_ns, copy.exists()),
-            (SOURCE, OLD_MTIME_NS, False),
-        )
-        self.assertIn("already", message)
-
-    def test_refuses_a_file_changed_after_the_mutation(self):
-        """Restoring would overwrite somebody's edit, so the file and the copy are both kept."""
-        copy = self.leave_mutated()
-        self.path.write_bytes(b"edited since\n")
-        with self.assertRaises(Refusal) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        self.assertIn(str(copy), str(raised.exception))
-        self.assertEqual(
-            (self.path.read_bytes(), (copy / COPY_ORIGINAL).read_bytes()),
-            (b"edited since\n", SOURCE.encode("utf-8")),
-        )
-
-    def test_refuses_a_file_that_is_missing(self):
-        """The tool never deletes the file, so the user removed it, and recreating it would
-        undo that; the copy is kept and `--discard` is the way out."""
-        copy = self.leave_mutated()
-        self.path.unlink()
-        with self.assertRaises(Refusal) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(
-            (
-                recovery_arguments(self.path, DISCARD_FLAG) in str(raised.exception),
-                self.path.exists(),
-                (copy / COPY_ORIGINAL).read_bytes(),
-            ),
-            (True, False, SOURCE.encode("utf-8")),
-        )
-
-    def test_says_that_it_found_the_mutation(self):
-        """The refusal for a saved copy promises that `--restore` says which it found."""
-        self.leave_mutated()
-        self.assertIn("still held the mutation", restore_from_copy(self.state_dir, self.path))
-
-    def test_says_that_it_found_an_unfinished_write(self):
-        """Part of a write is neither the mutation nor the original, and is named as such."""
-        self.leave_mutated()
-        self.path.write_bytes(b"")
-        self.assertIn("unfinished write", restore_from_copy(self.state_dir, self.path))
-
-    def test_puts_back_a_file_emptied_by_an_interrupted_write(self):
-        """Opening for a write truncates first, so a kill before the bytes land leaves nothing."""
-        self.leave_mutated()
-        self.path.write_bytes(b"")
-        restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(self.source(), SOURCE)
-
-    def test_puts_back_a_file_holding_part_of_the_mutation(self):
-        """A kill part-way through the mutating write leaves a prefix of the mutated bytes."""
-        self.leave_mutated()
-        mutated = MUTATED_SOURCE.encode("utf-8")
-        self.path.write_bytes(mutated[: len(mutated) // 2])
-        restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(self.source(), SOURCE)
-
-    def test_puts_back_a_file_holding_part_of_the_original(self):
-        """A kill part-way through the restoring write leaves a prefix of the original bytes."""
-        self.leave_mutated()
-        original = SOURCE.encode("utf-8")
-        self.path.write_bytes(original[: len(original) // 2])
-        restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(self.source(), SOURCE)
-
-    def test_refuses_when_there_is_no_copy(self):
-        """Nothing to restore from is a refusal, not a silent success."""
-        with self.assertRaises(Refusal):
-            restore_from_copy(self.state_dir, self.path)
-
-    def test_will_not_write_a_damaged_copy_over_the_file(self):
-        """A copy truncated by a crash no longer matches its saved hash, so it is not used."""
-        copy = self.leave_mutated()
-        (copy / COPY_ORIGINAL).write_bytes(SOURCE.encode("utf-8")[:5])
-        with self.assertRaises(NotRestored):
-            restore_from_copy(self.state_dir, self.path)
-        self.assertEqual((self.source(), copy.is_dir()), (MUTATED_SOURCE, True))
-
-    def test_reports_an_unreadable_copy_as_not_restored(self):
-        """A copy missing its metadata is a message and exit 3, not a traceback and exit 1."""
-        copy = self.leave_mutated()
-        (copy / COPY_META).unlink()
-        with self.assertRaises(NotRestored):
-            restore_from_copy(self.state_dir, self.path)
-
-    def test_names_the_way_out_of_a_damaged_copy(self):
-        """A copy that fails its hash fails every retry, so the message must not say retry."""
-        copy = self.leave_mutated()
-        (copy / COPY_ORIGINAL).write_bytes(SOURCE.encode("utf-8")[:5])
-        with self.assertRaises(NotRestored) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        message = str(raised.exception)
-        for named in (
-            "cannot be trusted",
-            str(copy),
-            "replace the `--with` text with the `--anchor` text",
-            DISCARD_FLAG,
-        ):
-            with self.subTest(named=named):
-                self.assertIn(named, message)
-
-    def test_does_not_point_at_the_damaged_original(self):
-        """The original is the file that failed its check, so it is no guide to the text."""
-        copy = self.leave_mutated()
-        (copy / COPY_ORIGINAL).write_bytes(SOURCE.encode("utf-8")[:5])
-        with self.assertRaises(NotRestored) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        self.assertNotIn(f"`{COPY_ORIGINAL}`", str(raised.exception))
-
-    def test_names_the_way_out_of_an_unreadable_copy(self):
-        """A copy missing a file fails every retry, so the message must not say retry."""
-        copy = self.leave_mutated()
-        (copy / COPY_META).unlink()
-        with self.assertRaises(NotRestored) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        message = str(raised.exception)
-        for named in (
-            "cannot be trusted",
-            str(copy),
-            "replace the `--with` text with the `--anchor` text",
-            DISCARD_FLAG,
-        ):
-            with self.subTest(named=named):
-                self.assertIn(named, message)
-
-    def test_tells_the_user_to_clear_the_bytecode_where_the_time_cannot_be_set(self):
-        """With the original time lost, mutated bytecode could match the restored file."""
-        self.leave_mutated()
+    def test_warns_rather_than_raises_where_the_time_cannot_be_set(self):
+        """The bytes are back, so failing for the time alone would keep the ref for nothing;
+        with the original time lost, bytecode of the mutation could match the file, so the
+        warning names the cache to delete."""
+        err = io.StringIO()
         with (
             unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            unittest.mock.patch("mutate.write_stderr") as warned,
+            contextlib.redirect_stderr(err),
         ):
-            restore_from_copy(self.state_dir, self.path)
-        self.assertIn("__pycache__", str(warned.call_args))
-
-    def test_warns_rather_than_fails_where_only_the_time_cannot_be_set_on_a_restore(self):
-        """The bytes are back, so exit 3 would send the user round the same failure for ever."""
-        copy = self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            unittest.mock.patch("mutate.write_stderr") as warned,
-        ):
-            restore_from_copy(self.state_dir, self.path)
+            set_mtime_or_warn(self.path, OLD_MTIME_NS)
         self.assertEqual(
-            (self.source(), copy.exists(), "modification time" in str(warned.call_args)),
-            (SOURCE, False, True),
-        )
-
-    def test_warns_rather_than_fails_where_only_the_time_cannot_be_set_on_an_original(self):
-        """Already original and the time unsettable: retrying can never succeed, so finish."""
-        copy = self.leave_mutated()
-        self.path.write_bytes(SOURCE.encode("utf-8"))
-        with (
-            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            unittest.mock.patch("mutate.write_stderr") as warned,
-        ):
-            restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(
-            (copy.exists(), "modification time" in str(warned.call_args)), (False, True)
-        )
-
-    def test_reports_a_failed_write_as_not_restored(self):
-        """The file may still hold the mutation, so the copy stays and the caller is told."""
-        copy = self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
-            self.assertRaises(NotRestored) as raised,
-        ):
-            restore_from_copy(self.state_dir, self.path)
-        self.assertEqual((copy.is_dir(), "--restore" in str(raised.exception)), (True, True))
-
-    def test_says_the_file_is_back_when_only_the_copy_could_not_go(self):
-        """The file was restored, so the message must not send the user after a mutation."""
-        self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
-            self.assertRaises(NotRestored) as raised,
-        ):
-            restore_from_copy(self.state_dir, self.path)
-        self.assertEqual(
-            (self.source(), "was put back" in str(raised.exception)), (SOURCE, True)
-        )
-
-
-class RestoreAndDeleteCopyTests(StateDirTestCase):
-    """Unit tests for ``restore_and_delete_copy()``, the restore on the tool's own exit."""
-
-    def test_puts_the_file_back_and_deletes_the_copy(self):
-        """The fixture passes: the file returns with its time, and the copy goes."""
-        copy = self.leave_mutated()
-        restore_and_delete_copy(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS, copy)
-        self.assertEqual(
-            (self.source(), self.path.stat().st_mtime_ns, copy.exists()),
-            (SOURCE, OLD_MTIME_NS, False),
-        )
-
-    def test_names_discard_where_the_files_directory_is_gone(self):
-        """`--restore` refuses a missing file, so sending the reader to it would go nowhere."""
-        directory = self.path.parent / "package"
-        directory.mkdir()
-        path = directory / "module.py"
-        path.write_bytes(MUTATED_SOURCE.encode("utf-8"))
-        copy = save_copy(self.state_dir, path, SOURCE.encode("utf-8"), b"mutated", OLD_MTIME_NS)
-        shutil.rmtree(directory)
-        with self.assertRaises(NotRestored) as raised:
-            restore_and_delete_copy(path, SOURCE.encode("utf-8"), OLD_MTIME_NS, copy)
-        message = str(raised.exception)
-        self.assertEqual(
-            (
-                recovery_arguments(path, DISCARD_FLAG) in message,
-                RESTORE_FLAG in message,
-                copy.is_dir(),
-            ),
-            (True, False, True),
-        )
-
-    def test_names_restore_where_the_write_fails_and_the_directory_is_there(self):
-        """The fixture passes: an ordinary failed write is retried with `--restore`."""
-        copy = self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
-            self.assertRaises(NotRestored) as raised,
-        ):
-            restore_and_delete_copy(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS, copy)
-        self.assertIn(recovery_arguments(self.path, RESTORE_FLAG), str(raised.exception))
-
-    def test_warns_rather_than_fails_where_only_the_time_cannot_be_set(self):
-        """The bytes are back, so exit 3 for the time alone would loop through --restore."""
-        copy = self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            unittest.mock.patch("mutate.write_stderr") as warned,
-        ):
-            restore_and_delete_copy(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS, copy)
-        self.assertEqual(
-            (self.source(), copy.exists(), "modification time" in str(warned.call_args)),
-            (SOURCE, False, True),
+            (STALE_TIME_WARNING in err.getvalue(), "__pycache__" in err.getvalue()),
+            (True, True),
         )
 
 
@@ -2212,7 +1883,7 @@ class PutBackTests(SourceFileTestCase):
     """Unit tests for ``put_back()``."""
 
     def test_flushes_the_file_to_disk(self):
-        """The copy is deleted next, so a power loss must not leave a truncated file alone."""
+        """The ref is deleted next, so a power loss must not leave a truncated file alone."""
         with unittest.mock.patch(
             "mutate.write_durably", wraps=mutate_module.write_durably
         ) as durable:
@@ -2238,159 +1909,119 @@ class RefuseUnownedTests(SourceFileTestCase):
         self.assertIsNone(refuse_unowned(self.path, 1000, 0))
 
 
-class DiscardCopyTests(StateDirTestCase):
-    """Unit tests for ``discard_copy()``."""
+class QuotedPathTests(GitTestCase):
+    """Every command a message tells the reader to paste quotes its paths for a shell.
 
-    def test_removes_the_copy_and_leaves_the_file(self):
-        """The way out once the file is as the user wants it, whatever it holds."""
-        copy = self.leave_mutated()
-        discard_copy(self.state_dir, self.path)
-        self.assertEqual((copy.exists(), self.source()), (False, MUTATED_SOURCE))
-
-    def test_refuses_when_there_is_no_copy(self):
-        """A mistyped path must not report a discard that never happened."""
-        with self.assertRaises(Refusal):
-            discard_copy(self.state_dir, self.path)
-
-    def test_reports_a_failed_delete_as_not_restored(self):
-        """A copy that cannot be deleted is a message and exit 3, not a traceback and exit 1."""
-        self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
-            self.assertRaises(NotRestored) as raised,
-        ):
-            discard_copy(self.state_dir, self.path)
-        self.assertIn("--restore", str(raised.exception))
-
-
-class QuotedPathTests(unittest.TestCase):
-    """Every command a message tells the reader to paste quotes the path for a shell.
-
-    The subject here is reporting the same thing in every message, so one fixture path
-    with a space in it goes through each of them.
+    The subject here is reporting the same thing in every message, so one fixture, with a
+    space in the work tree's path and another in the file's name, goes through each.
     """
 
     def setUp(self) -> None:
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.state_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (directory / "my project").mkdir()
-        self.path = directory / "my project" / "the subject.py"
-        self.path.write_bytes(SOURCE.encode("utf-8"))
-        self.quoted = f"--file '{self.path}' "
+        super().setUp()
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.repo = self.repo / "my project"
+        self.repo.mkdir()
+        self.git("init", "--quiet")
+        path = self.repo / "the subject.py"
+        path.write_bytes(SOURCE.encode("utf-8"))
+        self.git("add", "the subject.py")
+        self.commit("add the subject")
+        self.tracked = locate(path)
+        claim_ref(self.tracked, take_snapshot(self.tracked))
+        self.restore = (
+            f"git -C '{self.repo}' restore --source={self.tracked.ref} --worktree "
+            "-- 'the subject.py'"
+        )
 
-    def leave_mutated(self) -> Path:
-        """Leave the fixture as a killed run does, returning the copy directory."""
-        original, mutated, mtime_ns = plan_mutation(self.path, TARGET, TARGET_REPLACEMENT)
-        copy = save_copy(self.state_dir, self.path, original, mutated, mtime_ns)
-        self.path.write_bytes(mutated)
-        return copy
-
-    def test_quotes_the_path_in_each_message_built_from_one(self):
-        """A message with the bare path gives a command that names two files."""
-        copy = copy_dir(self.state_dir, self.path)
-        error = OSError("disk full")
+    def test_quotes_the_paths_in_each_message_that_gives_the_restore(self):
+        """A message with a bare path gives a command that names two files."""
         messages = {
-            "copy exists": copy_exists_message(self.path, copy),
-            "copy not removed": copy_not_removed_message(self.path, copy, error),
-            "not restored": not_restored_message(self.path, copy, error),
-            "untrusted copy": untrusted_copy_message(self.path, copy, "damaged"),
+            "earlier run": existing_ref_message(self.tracked, holds_lock=False),
+            "not put back": not_put_back_message(self.tracked, OSError("disk full")),
+            "unexpected failure": unexpected_failure_message(self.tracked.path),
         }
         for name, message in messages.items():
             with self.subTest(name=name):
-                self.assertIn(self.quoted, message)
+                self.assertIn(self.restore, message)
 
-    def test_quotes_the_path_where_an_unexpected_failure_left_a_copy(self):
-        """The message that names `--restore` is the one whose command gets pasted."""
-        self.leave_mutated()
+    def test_quotes_the_work_tree_where_only_the_ref_is_left(self):
+        """The one command a failed release gives names the work tree, quoted."""
+        self.git("update-ref", self.tracked.ref, "HEAD")
+        with self.assertRaises(NotRestored) as raised:
+            release_ref(self.tracked, take_snapshot(self.tracked))
         self.assertIn(
-            f"{self.quoted}{RESTORE_FLAG}",
-            unexpected_failure_message(self.state_dir, self.path),
-        )
-
-    def test_quotes_the_path_where_restore_refuses_a_changed_file(self):
-        """The refusal names `--discard` with the path, to run once the file is as wanted."""
-        self.leave_mutated()
-        self.path.write_bytes(b"edited since\n")
-        with self.assertRaises(Refusal) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        self.assertIn(f"{self.quoted}{DISCARD_FLAG}", str(raised.exception))
-
-    def test_quotes_the_path_where_restore_refuses_a_missing_file(self):
-        """The refusal names `--discard` with the path, the only way left to clear the copy."""
-        self.leave_mutated()
-        self.path.unlink()
-        with self.assertRaises(Refusal) as raised:
-            restore_from_copy(self.state_dir, self.path)
-        self.assertIn(f"{self.quoted}{DISCARD_FLAG}", str(raised.exception))
-
-    def test_quotes_the_path_where_the_copy_cannot_be_discarded(self):
-        """Both commands the message offers carry the path."""
-        self.leave_mutated()
-        with (
-            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
-            self.assertRaises(NotRestored) as raised,
-        ):
-            discard_copy(self.state_dir, self.path)
-        message = str(raised.exception)
-        self.assertEqual(
-            (
-                f"{self.quoted}{DISCARD_FLAG}" in message,
-                f"{self.quoted}{RESTORE_FLAG}" in message,
-            ),
-            (True, True),
+            f"git -C '{self.repo}' update-ref -d {self.tracked.ref}", str(raised.exception)
         )
 
 
-class UnexpectedFailureMessageTests(StateDirTestCase):
+class UnexpectedFailureMessageTests(GitRepoTestCase):
     """Unit tests for ``unexpected_failure_message()``: what an unexpected failure left behind."""
 
-    def test_says_the_file_was_not_left_mutated_where_no_copy_exists(self):
-        """The copy is saved before the file is written, so no copy means no mutation."""
-        message = unexpected_failure_message(self.state_dir, self.path)
+    def test_says_the_file_was_not_left_mutated_where_no_ref_exists(self):
+        """The ref is claimed before the file is written, so no ref means no mutation."""
+        message = unexpected_failure_message(self.path)
         self.assertEqual(
-            (
-                "No saved copy exists" in message,
-                "was not left mutated" in message,
-                RESTORE_FLAG in message,
-            ),
-            (True, True, False),
+            ("was not left mutated" in message, "restore --source" in message), (True, False)
         )
 
-    def test_gives_the_restore_command_where_a_copy_exists(self):
-        """A copy means the file may still hold the mutation, and `--restore` is the way back."""
-        copy = self.leave_mutated()
-        message = unexpected_failure_message(self.state_dir, self.path)
+    def test_gives_the_recovery_commands_where_the_ref_exists(self):
+        """A ref means the file may still hold the mutation, and the commands are the way back."""
+        self.leave_killed()
+        message = unexpected_failure_message(self.path)
         self.assertEqual(
             (
-                str(copy) in message,
-                recovery_arguments(self.path, RESTORE_FLAG) in message,
+                [line.strip() in message for line in self.recovery_lines()],
+                "may still hold the mutation" in message,
                 "was not left mutated" in message,
             ),
-            (True, True, False),
+            ([True, True, True], True, False),
         )
 
-    def test_gives_the_restore_command_where_the_copies_cannot_be_read(self):
-        """Unable to look, the tool must not claim the file is clean; `--restore` settles it."""
-        with unittest.mock.patch("mutate.copy_dir", side_effect=OSError("stale file handle")):
-            message = unexpected_failure_message(self.state_dir, self.path)
+    def test_names_the_file_the_ref_was_taken_of(self):
+        """A ref an earlier run left for another file: the commands must restore that one."""
+        other = self.repo / "other.py"
+        other.write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "other.py")
+        self.commit("add other")
+        tracked = locate(other)
+        claim_ref(tracked, take_snapshot(tracked))
+        message = unexpected_failure_message(self.path)
+        self.assertEqual(
+            (f"{other} may still hold" in message, "-- other.py" in message), (True, True)
+        )
+
+    def test_does_not_call_the_file_clean_where_it_cannot_be_located(self):
+        """Unable to look, the tool must not claim the file is clean; a second run settles it."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        outside = directory / "module.py"
+        outside.write_text(SOURCE, encoding="utf-8")
+        message = unexpected_failure_message(outside)
         self.assertEqual(
             (
                 "could not check" in message,
-                recovery_arguments(self.path, RESTORE_FLAG) in message,
-                "No saved copy exists" in message,
+                "Run this tool again" in message,
+                "was not left mutated" in message,
             ),
             (True, True, False),
         )
 
-    def test_gives_the_restore_command_where_no_state_directory_was_found(self):
-        """A failure before the state directory was known leaves nowhere to look."""
-        message = unexpected_failure_message(None, self.path)
+    def test_does_not_call_the_file_clean_where_git_cannot_say_whether_the_ref_exists(self):
+        """A Git that fails while looking for the ref has not said the ref is missing."""
+        self.leave_killed()
+        real_git = mutate_module.git
+
+        def failing_to_resolve(
+            directory: Path, *arguments: str, **keywords: Mapping[str, str] | None
+        ) -> subprocess.CompletedProcess[bytes]:
+            """Fail any `rev-parse` of the tool's ref as a broken repository does."""
+            if arguments[-1].startswith(REF_PREFIX):
+                return subprocess.CompletedProcess(arguments, 128, b"", b"fatal: broken")
+            return real_git(directory, *arguments, **keywords)
+
+        with unittest.mock.patch("mutate.git", side_effect=failing_to_resolve):
+            message = unexpected_failure_message(self.path)
         self.assertEqual(
-            (
-                "could not check" in message,
-                recovery_arguments(self.path, RESTORE_FLAG) in message,
-            ),
-            (True, True),
+            ("could not check" in message, "was not left mutated" in message), (True, False)
         )
 
 
@@ -2408,15 +2039,62 @@ class ReinstateHandlersTests(unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
 
-class MutateTests(StateDirTestCase):
+class RaiseInterruptedTests(unittest.TestCase):
+    """Unit tests for ``raise_interrupted()``, the handler for every signal the tool catches.
+
+    These change the test runner's own dispositions and put them back in cleanup; they
+    never send a signal.
+    """
+
+    def setUp(self) -> None:
+        for number in CAUGHT_SIGNALS:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+    def test_raises_interrupted_carrying_the_signal(self):
+        """`main` turns the number into the exit code, so it must be the signal's own."""
+        with self.assertRaises(Interrupted) as raised:
+            raise_interrupted(signal.SIGHUP, None)
+        self.assertEqual(raised.exception.number, signal.SIGHUP)
+
+    def test_ignores_every_caught_signal_from_then_on(self):
+        """A second signal must not interrupt the clean-up the first one started."""
+        with self.assertRaises(Interrupted):
+            raise_interrupted(signal.SIGTERM, None)
+        self.assertEqual(
+            [signal.getsignal(number) for number in CAUGHT_SIGNALS],
+            [signal.SIG_IGN] * len(CAUGHT_SIGNALS),
+        )
+
+    def test_is_not_an_ordinary_exception(self):
+        """An `except Exception` on the way out must not swallow the signal."""
+        self.assertFalse(issubclass(Interrupted, Exception))
+
+
+class MutateTests(GitRepoTestCase):
     """Integration tests: mutate, run, restore, report through the real entry point."""
 
     def run_mutate(self, command: tuple[str, ...]) -> tuple[int, str]:
         """Run mutate() against the fixture, returning its exit code and output."""
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = mutate(self.path, TARGET, TARGET_REPLACEMENT, command, self.state_dir)
-        return code, out.getvalue()
+        code, printed, _ = self.run_mutate_with_stderr(command)
+        return code, printed
+
+    def run_mutate_with_stderr(self, command: tuple[str, ...]) -> tuple[int, str, str]:
+        """Run mutate() against the fixture, returning its exit code, stdout and stderr."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = mutate(self.path, TARGET, TARGET_REPLACEMENT, command)
+        return code, out.getvalue(), err.getvalue()
+
+    def refused(self, command: tuple[str, ...], anchor: str = TARGET) -> tuple[str, str]:
+        """Run mutate() expecting a refusal; return its message and what stderr took."""
+        err = io.StringIO()
+        with (
+            self.assertRaises(Refusal) as raised,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            mutate(self.path, anchor, TARGET_REPLACEMENT, command)
+        return str(raised.exception), err.getvalue()
 
     def test_restores_the_source_after_a_caught_mutation(self):
         """The next command is usually a commit, so a mutated file must not survive the run."""
@@ -2449,8 +2127,8 @@ class MutateTests(StateDirTestCase):
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertEqual(self.source(), SOURCE)
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
+        self.assertEqual((self.source(), self.refs()), (SOURCE, []))
 
     def test_restores_when_the_command_rewrites_the_file(self):
         """Whatever the command left in the file, the original bytes go back."""
@@ -2496,194 +2174,211 @@ class MutateTests(StateDirTestCase):
             self.run_mutate(recording(self.path, record, expression, every_run=True))
         self.assertEqual(record.read_text(encoding="utf-8").splitlines(), ["None", "1"])
 
-    def test_leaves_no_copy_after_a_run(self):
-        """A copy left behind would refuse the next run of the same file for no reason."""
+    def test_leaves_no_ref_after_a_verdict(self):
+        """A ref left behind would refuse the next run in this work tree for no reason."""
         for command in (reacting(self.path, REAL_FAILURE, 1), PASSES):
             with self.subTest(command=command):
                 self.run_mutate(command)
-                self.assertEqual(copies(self.state_dir), [])
+                self.assertEqual(self.refs(), [])
 
-    def test_says_where_the_copy_is_before_it_mutates(self):
-        """A kill during the run leaves only this line to say where the original is."""
-        record = self.path.parent / "copy-existed"
-        copy = copy_dir(self.state_dir, self.path)
-        script = (
-            "import sys\n"
-            "from pathlib import Path\n"
-            f"if Path({str(self.path)!r}).read_bytes() == {SOURCE.encode()!r}:\n"
-            f"    sys.stderr.write({PASSES_OUTPUT!r})\n"
-            "    sys.exit(0)\n"
-            f"Path({str(record)!r}).write_text(str(Path({str(copy)!r}).is_dir()))\n"
-            f"sys.stderr.write({REAL_FAILURE!r})\n"
-            "sys.exit(1)\n"
-        )
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            mutate(
-                self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
-            )
-        self.assertEqual(record.read_text(encoding="utf-8"), "True")
-        self.assertIn(str(copy), err.getvalue())
+    def test_leaves_no_ref_after_each_refusal_past_the_claim(self):
+        """A refusal is an exit like any other: the ref it claimed must go with it.
 
-    def test_leaves_the_source_alone_when_the_copy_cannot_be_saved(self):
-        """No copy means no recovery after a kill, so the tool must not mutate at all.
-
-        Only the save fails: the lock is taken and the baseline runs and passes first.
+        Each case is refused after the baseline has run, and so after the claim.
         """
-        log = self.path.parent / "runs.log"
+        edits_the_file = (
+            "import sys\n"
+            f"open({str(self.path)!r}, 'a').write('# edited\\n')\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r})\n"
+        )
+        with self.subTest(refusal="the baseline fails"):
+            self.refused(FAILS)
+            self.assertEqual(self.refs(), [])
         with (
-            unittest.mock.patch("mutate.write_durably", side_effect=OSError("disk full")),
-            self.assertRaises(Refusal) as raised,
+            self.subTest(refusal="the test command cannot start on the mutated file"),
+            unittest.mock.patch(
+                "mutate.run_tests",
+                side_effect=[(0, "", PASSES_OUTPUT), CommandNotStarted(OSError("no memory"))],
+            ),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+            self.refused(PASSES)
+            self.assertEqual(self.refs(), [])
+        with self.subTest(refusal="the file changed during the baseline"):
+            self.refused(("python3", "-c", edits_the_file))
+            self.assertEqual(self.refs(), [])
+
+    def test_prints_the_recovery_commands_once_it_holds_the_ref(self):
+        """A kill during the run leaves only these lines to say how to put the file back, so
+        they come before the baseline runs, and so before any of its output."""
+        _, printed = self.refused(FAILS)
+        positions = [printed.find(line) for line in self.recovery_lines()]
+        baseline_output = printed.find("--- the end of the test command's output ---")
         self.assertEqual(
             (
-                "cannot save the original" in str(raised.exception),
-                log.read_text(encoding="utf-8").splitlines(),
-                self.source(),
-                sorted(entry.name for entry in self.state_dir.iterdir()),
+                KILLED_RUN_NOTE in printed,
+                all(position != -1 for position in positions),
+                positions == sorted(positions),
+                positions[-1] < baseline_output,
             ),
-            (True, ["ran"], SOURCE, [LOCK_FILE_NAME]),
+            (True, True, True, True),
         )
 
-    def test_refuses_at_the_lock_where_the_state_directory_cannot_be_made(self):
-        """With nowhere to keep a copy, the run stops before the baseline and any write."""
-        log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal) as raised:
-            mutate(
-                self.path,
-                TARGET,
-                TARGET_REPLACEMENT,
-                counting(log, PASSES),
-                self.unwritable_state_dir(),
-            )
+    def test_the_ref_exists_while_the_tests_run(self):
+        """The ref is what a kill leaves to recover from, so it is there for both runs."""
+        record = self.path.parent / "refs-seen"
+        listing = (
+            "__import__('subprocess').run("
+            f"['git', '-C', {str(self.repo)!r}, 'for-each-ref', '--format=%(refname)', "
+            f"{REF_PREFIX!r}], capture_output=True, text=True).stdout.strip()"
+        )
+        self.run_mutate(recording(self.path, record, listing, every_run=True))
         self.assertEqual(
-            ("cannot save the original" in str(raised.exception), log.exists(), self.source()),
-            (True, False, SOURCE),
+            (record.read_text(encoding="utf-8").splitlines(), self.refs()),
+            ([ref_name(self.repo)] * 2, []),
+        )
+
+    def test_changes_nothing_in_the_work_tree_or_the_index(self):
+        """With one change staged and another not, a run leaves `git status` and the bytes
+        of the index as they were: the snapshot goes through an index of its own."""
+        self.path.write_text(SOURCE + "# staged\n", encoding="utf-8")
+        self.git("add", "module.py")
+        self.path.write_text(SOURCE + "# staged\n# unstaged\n", encoding="utf-8")
+        index = self.repo / ".git" / "index"
+        # `git status` may refresh the index, so each reading of the index is taken
+        # where no `git status` of the test's own stands between it and the run.
+        status = self.git("status", "--porcelain")
+        before = index.read_bytes()
+        code, _ = self.run_mutate(reacting(self.path, REAL_FAILURE, 1))
+        after = index.read_bytes()
+        self.assertEqual(
+            (code, after == before, self.git("status", "--porcelain"), self.source()),
+            (0, True, status, SOURCE + "# staged\n# unstaged\n"),
+        )
+
+    def test_refuses_a_file_git_cannot_restore_before_the_baseline(self):
+        """Mixed line endings under `core.autocrlf` cannot be put back by Git, so nothing
+        runs, no ref is claimed and the file is left alone."""
+        self.git("config", "core.autocrlf", "true")
+        mixed = b"if guard:\r\n    raise ValueError\n"
+        self.path.write_bytes(mixed)
+        log = self.path.parent / "runs.log"
+        message, _ = self.refused(counting(log, PASSES))
+        self.assertEqual(
+            ("byte for byte" in message, log.exists(), self.refs(), self.path.read_bytes()),
+            (True, False, [], mixed),
         )
 
     def test_refuses_where_the_file_system_cannot_take_a_lock(self):
-        """A lock that fails for any reason but being held touched nothing, so it is exit 2."""
+        """Without the lock a live run cannot be told from a dead one, so nothing runs."""
         log = self.path.parent / "runs.log"
-        with (
-            unittest.mock.patch(
-                "mutate.fcntl.flock", side_effect=OSError(errno.ENOLCK, "No locks available")
-            ),
-            self.assertRaises(Refusal) as raised,
+        with unittest.mock.patch(
+            "mutate.fcntl.flock", side_effect=OSError(errno.ENOLCK, "No locks available")
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+            message, _ = self.refused(counting(log, PASSES))
         self.assertEqual(
-            ("cannot take a lock" in str(raised.exception), log.exists(), self.source()),
-            (True, False, SOURCE),
+            (
+                f"this file system cannot lock {self.path}" in message,
+                log.exists(),
+                self.source(),
+                self.refs(),
+            ),
+            (True, False, SOURCE, []),
         )
 
-    def other_file(self) -> Path:
-        """Return a second source file beside the fixture, holding the same text."""
-        other = self.path.parent / "other.py"
-        other.write_bytes(SOURCE.encode("utf-8"))
-        return other
-
-    def test_refuses_while_another_file_has_a_copy(self):
+    def test_refuses_while_another_file_in_the_work_tree_has_a_ref(self):
         """A file a killed run left mutated would be loaded by this run's tests."""
-        self.leave_mutated()
-        other = self.other_file()
+        other = self.repo / "other.py"
+        other.write_bytes(SOURCE.encode("utf-8"))
+        self.git("add", "other.py")
+        self.commit("add other")
+        tracked = locate(other)
+        claim_ref(tracked, take_snapshot(tracked))
         log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal) as raised:
-            mutate(other, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
-        owner = self.path.resolve()
-        message = str(raised.exception)
+        message, _ = self.refused(counting(log, PASSES))
         self.assertEqual(
             (
-                message.startswith(f"{owner} has a saved original"),
-                recovery_arguments(owner, RESTORE_FLAG) in message,
+                message.startswith("an earlier run on other.py did not finish"),
+                "--worktree -- other.py" in message,
                 log.exists(),
-                other.read_bytes(),
+                self.source(),
             ),
-            (True, True, False, SOURCE.encode("utf-8")),
+            (True, True, False, SOURCE),
         )
 
-    def test_refuses_while_a_copy_that_names_no_file_exists(self):
-        """A copy whose metadata is gone still marks some file as perhaps mutated."""
-        copy = self.leave_mutated()
-        (copy / COPY_META).unlink()
-        log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal) as raised:
-            mutate(
-                self.other_file(),
-                TARGET,
-                TARGET_REPLACEMENT,
-                counting(log, PASSES),
-                self.state_dir,
-            )
-        message = str(raised.exception)
+    def test_leaves_the_ref_alone_where_the_claim_loses_a_race(self):
+        """A ref that appears after the first look is another run's: the claim refuses, and
+        the refusal must not go on to release a ref this run never held.
+
+        The first look is skipped, which is what losing the race to another run amounts to.
+        """
+        other = self.repo / "other.py"
+        other.write_bytes(SOURCE.encode("utf-8"))
+        self.git("add", "other.py")
+        self.commit("add other")
+        tracked = locate(other)
+        claim_ref(tracked, take_snapshot(tracked))
+        held = self.git("rev-parse", tracked.ref)
+        with unittest.mock.patch("mutate.refuse_existing_ref"):
+            message, _ = self.refused(PASSES)
         self.assertEqual(
             (
-                f"the copy at {copy} does not record which file" in message,
-                RESTORE_FLAG in message,
-                log.exists(),
+                message.startswith("an earlier run on other.py did not finish"),
+                self.git("rev-parse", tracked.ref),
+                self.source(),
             ),
-            (True, True, False),
+            (True, held, SOURCE),
         )
 
-    def test_says_how_to_identify_or_remove_a_copy_that_names_no_file(self):
-        """The way out by `--restore` needs a path, which the user may not know."""
-        copy = self.leave_mutated()
-        (copy / COPY_META).unlink()
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.other_file(), TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        message = str(raised.exception)
-        for named in (
-            f"`{COPY_ORIGINAL}` in that directory, where there is one, holds the bytes",
-            "Where no file still holds a mutation, delete that directory",
-        ):
-            with self.subTest(named=named):
-                self.assertIn(named, message)
-
-    def test_runs_beside_directories_an_interrupted_save_or_delete_left(self):
-        """Nothing removes those directories, so refusing on them would refuse every run."""
-        (self.state_dir / f"{STAGING_PREFIX}stray").mkdir()
-        (self.state_dir / f"{DELETING_PREFIX}stray").mkdir()
-        code, printed = self.run_mutate(PASSES)
-        self.assertEqual((code, "MISSED" in printed), (1, True))
-
-    def test_refuses_a_file_left_mutated_by_a_killed_run(self):
-        """Read before the anchor, or the refusal would blame the anchor and never name the way back."""
-        copy = self.leave_mutated()
+    def test_refuses_on_the_ref_not_the_anchor_after_a_kill(self):
+        """Read before the anchor, or the refusal would blame the anchor, which the mutation
+        removed, and never name the way back."""
+        self.leave_killed()
         log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
-        message = str(raised.exception)
-        for named in ("--restore", "--discard", str(copy)):
-            self.assertIn(named, message)
-        self.assertFalse(log.exists(), "the command ran")
-        self.assertEqual(self.source(), MUTATED_SOURCE)
+        message, _ = self.refused(counting(log, PASSES))
+        self.assertEqual(
+            (
+                [line.strip() in message for line in self.recovery_lines()],
+                "shows what the restore will undo" in message,
+                "does not contain the anchor" in message,
+                log.exists(),
+                self.source(),
+            ),
+            ([True, True, True], True, False, False, MUTATED_SOURCE),
+        )
 
-    def test_keeps_the_copy_when_the_restore_cannot_write(self):
-        """The copy is the only record of the original once the restoring write has failed."""
+    def test_keeps_the_ref_when_the_put_back_cannot_write(self):
+        """The ref is the only way back to the original once the restoring write has failed."""
         with (
             unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
-            self.assertRaises(NotRestored),
+            self.assertRaises(NotRestored) as raised,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertTrue(copy_dir(self.state_dir, self.path).is_dir())
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
+        message = str(raised.exception)
+        self.assertEqual(
+            (
+                self.refs(),
+                [line.strip() in message for line in self.recovery_lines()],
+                "may still hold the mutation" in message,
+            ),
+            ([ref_name(self.repo)], [True, True, True], True),
+        )
 
-    def test_deletes_the_copy_when_stopped_before_the_write(self):
-        """A failure between saving the copy and the write must not leave a stale copy."""
+    def test_releases_the_ref_when_stopped_before_the_write(self):
+        """A failure between the claim and the write must not leave a stale ref."""
         with (
             unittest.mock.patch("mutate.print_stderr", side_effect=RuntimeError("boom")),
             self.assertRaises(RuntimeError),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertEqual(copies(self.state_dir), [])
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
+        self.assertEqual((self.refs(), self.source()), ([], SOURCE))
 
     def test_leaves_the_source_alone_when_the_baseline_fails(self):
         """A baseline that fails stops the run before any write, after exactly one run."""
         log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal), contextlib.redirect_stderr(io.StringIO()):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, FAILS), self.state_dir)
+        self.refused(counting(log, FAILS))
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["ran"])
         self.assertEqual(self.source(), SOURCE)
 
@@ -2697,30 +2392,26 @@ class MutateTests(StateDirTestCase):
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["ran", "ran"])
 
     def test_refuses_a_file_that_changed_during_the_baseline(self):
-        """Mutating bytes planned from a stale read would write over what the command left."""
+        """Mutating bytes planned from a stale read would write over what the command left,
+        and so would putting the original back."""
         script = (
             "import sys\n"
             f"open({str(self.path)!r}, 'a').write('# edited\\n')\n"
             f"sys.stderr.write({PASSES_OUTPUT!r})\n"
         )
-        with self.assertRaises(Refusal):
-            mutate(
-                self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
-            )
+        self.refused(("python3", "-c", script))
         self.assertEqual(self.source(), SOURCE + "# edited\n")
 
     def test_refuses_a_file_deleted_during_the_baseline(self):
-        """A file gone before the write is a refusal with a message, not a traceback."""
+        """A file gone before the write is a refusal with a message, not a traceback, and
+        it is not written again."""
         script = (
             "import os, sys\n"
             f"os.remove({str(self.path)!r})\n"
             f"sys.stderr.write({PASSES_OUTPUT!r})\n"
         )
-        with self.assertRaises(Refusal):
-            mutate(
-                self.path, TARGET, TARGET_REPLACEMENT, ("python3", "-c", script), self.state_dir
-            )
-        self.assertEqual(copies(self.state_dir), [])
+        self.refused(("python3", "-c", script))
+        self.assertEqual((self.refs(), self.path.exists()), ([], False))
 
     def test_reports_an_unimportable_mutation_as_invalid(self):
         """Told apart from MISSED, which would send someone hunting for a missing test."""
@@ -2738,18 +2429,15 @@ class MutateTests(StateDirTestCase):
         """Without ownership the restore cannot set the time, so nothing may run or change."""
         log = self.path.parent / "runs.log"
         owner = self.path.stat().st_uid
-        with (
-            unittest.mock.patch("mutate.os.geteuid", return_value=owner + 1),
-            self.assertRaises(Refusal) as raised,
-        ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        with unittest.mock.patch("mutate.os.geteuid", return_value=owner + 1):
+            message, _ = self.refused(counting(log, PASSES))
         self.assertEqual(
-            (log.exists(), self.source(), "modification time" in str(raised.exception)),
-            (False, SOURCE, True),
+            (log.exists(), self.source(), "modification time" in message, self.refs()),
+            (False, SOURCE, True, []),
         )
 
     def test_finishes_the_run_where_only_the_restored_time_cannot_be_set(self):
-        """The bytes are back, so the verdict stands and the copy goes, with a warning."""
+        """The bytes are back, so the verdict stands and the ref goes, with a warning."""
         mutated_offset = MUTATED_MTIME_OFFSET_NS
         original_mtime_ns = self.path.stat().st_mtime_ns
         real_set_mtime = mutate_module.set_mtime
@@ -2760,13 +2448,10 @@ class MutateTests(StateDirTestCase):
                 raise PermissionError("not owner")
             real_set_mtime(path, mtime_ns)
 
-        with (
-            unittest.mock.patch("mutate.set_mtime", side_effect=fail_on_restore),
-            unittest.mock.patch("mutate.write_stderr") as warned,
-        ):
-            code, _ = self.run_mutate(PASSES)
+        with unittest.mock.patch("mutate.set_mtime", side_effect=fail_on_restore):
+            code, _, printed = self.run_mutate_with_stderr(PASSES)
         self.assertEqual(
-            (code, self.source(), copies(self.state_dir), warned.called),
+            (code, self.source(), self.refs(), STALE_TIME_WARNING in printed),
             (1, SOURCE, [], True),
         )
 
@@ -2781,34 +2466,32 @@ class MutateTests(StateDirTestCase):
                 raise PermissionError("operation not permitted")
             real_utime(path, ns=ns)
 
-        with (
-            unittest.mock.patch("mutate.os.utime", side_effect=fail_on_mutating),
-            unittest.mock.patch("mutate.write_stderr") as warned,
-            self.assertRaises(Refusal) as raised,
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        with unittest.mock.patch("mutate.os.utime", side_effect=fail_on_mutating):
+            message, printed = self.refused(PASSES)
         self.assertEqual(
             (
-                "cannot set the modification time" in str(raised.exception),
+                "cannot set the modification time" in message,
                 self.source(),
-                copies(self.state_dir),
-                warned.called,
+                self.refs(),
+                STALE_TIME_WARNING in printed,
             ),
             (True, SOURCE, [], False),
         )
 
     def test_does_not_warn_of_stale_bytecode_where_the_mutation_was_never_written(self):
         """A mutating write that failed left no mutation for any bytecode to come from."""
+        err = io.StringIO()
         with (
             unittest.mock.patch.object(Path, "write_bytes", side_effect=OSError("disk full")),
             unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            unittest.mock.patch("mutate.write_stderr") as warned,
             self.assertRaises(OSError),
-            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stderr(err),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertEqual((warned.called, copies(self.state_dir)), (False, []))
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
+        self.assertEqual(
+            (STALE_TIME_WARNING in err.getvalue(), self.refs(), self.source()),
+            (False, [], SOURCE),
+        )
 
     def test_refuses_where_the_mutated_run_cannot_be_started(self):
         """The file is put back and nothing was tested, which is a refusal and not a crash."""
@@ -2819,15 +2502,13 @@ class MutateTests(StateDirTestCase):
                     "mutate.run_tests",
                     side_effect=[(0, "", PASSES_OUTPUT), CommandNotStarted(error)],
                 ),
-                contextlib.redirect_stderr(io.StringIO()),
             ):
-                with self.assertRaises(Refusal) as raised:
-                    mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+                message, _ = self.refused(PASSES)
                 self.assertEqual(
                     (
-                        "could not be started on the mutated file" in str(raised.exception),
+                        "could not be started on the mutated file" in message,
                         self.source(),
-                        copies(self.state_dir),
+                        self.refs(),
                     ),
                     (True, SOURCE, []),
                 )
@@ -2845,103 +2526,25 @@ class MutateTests(StateDirTestCase):
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaises(PermissionError),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertEqual((self.source(), copies(self.state_dir)), (SOURCE, []))
-
-    def test_says_how_to_tell_whether_the_file_still_holds_the_mutation(self):
-        """A reader told only to restore cannot tell a mutated file from one already put back."""
-        self.leave_mutated()
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertIn(
-            "puts the file back only where it still holds the mutation, and says which it found",
-            str(raised.exception),
-        )
+            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
+        self.assertEqual((self.source(), self.refs()), (SOURCE, []))
 
     def test_does_not_warn_of_stale_bytecode_where_nothing_ran_against_the_mutation(self):
         """The run stopped before the mutated tests, so no bytecode of the mutation exists."""
-        with (
-            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            unittest.mock.patch("mutate.write_stderr") as warned,
-            self.assertRaises(Refusal),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
+        with unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")):
+            _, printed = self.refused(PASSES)
         self.assertEqual(
-            (warned.called, self.source(), copies(self.state_dir)), (False, SOURCE, [])
+            (STALE_TIME_WARNING in printed, self.source(), self.refs()), (False, SOURCE, [])
         )
-
-    def test_refuses_a_second_run_while_one_is_in_progress(self):
-        """One file holding a mutation corrupts every other run's baseline and verdict."""
-        hold_lock(self, self.state_dir)
-        log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
-        self.assertEqual(
-            (
-                "another run of this tool is in progress" in str(raised.exception),
-                log.exists(),
-                self.source(),
-                copies(self.state_dir),
-            ),
-            (True, False, SOURCE, []),
-        )
-
-    def test_names_the_run_in_progress_and_how_to_stop_it(self):
-        """The reader must know that run cleans up after itself, and which process it is."""
-        hold_lock(self, self.state_dir)
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        message = str(raised.exception)
-        for named in (
-            f"process {HOLDER_PID}",
-            "That run puts the file back itself",
-            f"`kill {HOLDER_PID}`",
-            "never `kill -9`",
-        ):
-            with self.subTest(named=named):
-                self.assertIn(named, message)
-
-    def test_refuses_a_run_in_progress_that_has_not_recorded_itself(self):
-        """A run holds the lock for a moment before its process ID is in the lock file."""
-        hold_lock(self, self.state_dir, holder=None)
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES, self.state_dir)
-        self.assertIn("run this again to read its process ID", str(raised.exception))
-
-    def test_records_its_own_process_in_the_lock_file(self):
-        """The refusal another run gives names this ID, so it must be this run's own."""
-        record = self.path.parent / "lock-holder"
-        lock = self.state_dir / LOCK_FILE_NAME
-        self.run_mutate(
-            recording(self.path, record, f"Path({str(lock)!r}).read_text()", every_run=True)
-        )
-        self.assertEqual(
-            record.read_text(encoding="utf-8").splitlines(), [str(os.getpid())] * 2
-        )
-
-    def test_records_only_its_own_process_over_a_longer_stale_one(self):
-        """A stale ID left longer than this one must not leave digits after it."""
-        self.state_dir.joinpath(LOCK_FILE_NAME).write_text("9" * 20, encoding="utf-8")
-        record = self.path.parent / "lock-holder"
-        lock = self.state_dir / LOCK_FILE_NAME
-        self.run_mutate(recording(self.path, record, f"Path({str(lock)!r}).read_text()"))
-        self.assertEqual(record.read_text(encoding="utf-8").splitlines(), [str(os.getpid())])
 
     def test_refuses_a_file_another_run_is_mutating(self):
-        """A run under another state directory sees no lock there and no copy, and would take
-        this run's mutation for the original."""
+        """A run that has locked the file and not yet claimed the ref is live all the same,
+        and its mutation must not be taken for the original."""
         hold_file_lock(self, self.path)
         log = self.path.parent / "runs.log"
-        with self.assertRaises(Refusal) as raised:
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
+        message, _ = self.refused(counting(log, PASSES))
         self.assertEqual(
-            (
-                f"is mutating {self.path}" in str(raised.exception),
-                log.exists(),
-                self.source(),
-                copies(self.state_dir),
-            ),
+            (f"is mutating {self.path}" in message, log.exists(), self.source(), self.refs()),
             (True, False, SOURCE, []),
         )
 
@@ -2997,8 +2600,13 @@ class MutateTests(StateDirTestCase):
         self.run_mutate(PASSES)
         self.assertTrue(file_lock_is_free(self.path))
 
+    def test_frees_the_lock_on_the_file_after_a_refusal(self):
+        """A refusal is an exit like any other, and must not keep the lock."""
+        self.refused(FAILS)
+        self.assertTrue(file_lock_is_free(self.path))
+
     def test_refuses_a_file_it_cannot_open_for_writing(self):
-        """Found before the baseline and before a copy is saved, so nothing is left behind.
+        """Found before the baseline and before the ref is claimed, so nothing is left behind.
 
         The open is made to fail, since permission bits do not bind root.
         """
@@ -3015,29 +2623,20 @@ class MutateTests(StateDirTestCase):
                 return real_open(path, flags, *args)
 
             with self.subTest(number=number):
-                with (
-                    unittest.mock.patch("mutate.os.open", side_effect=refuse_the_source),
-                    self.assertRaises(Refusal) as raised,
-                ):
-                    mutate(
-                        self.path,
-                        TARGET,
-                        TARGET_REPLACEMENT,
-                        counting(log, PASSES),
-                        self.state_dir,
-                    )
+                with unittest.mock.patch("mutate.os.open", side_effect=refuse_the_source):
+                    message, _ = self.refused(counting(log, PASSES))
                 self.assertEqual(
                     (
-                        f"{self.path} cannot be written" in str(raised.exception),
+                        f"{self.path} cannot be written" in message,
                         log.exists(),
                         self.source(),
-                        copies(self.state_dir),
+                        self.refs(),
                     ),
                     (True, False, SOURCE, []),
                 )
 
     def test_refuses_where_locking_the_file_fails_some_other_way(self):
-        """Only a file system that cannot lock is passed over; any other failure stops the run."""
+        """A lock that fails for any reason but being held touched nothing, so it is a refusal."""
         real_flock = fcntl.flock
         source = os.stat(self.path)
         log = self.path.parent / "runs.log"
@@ -3049,88 +2648,80 @@ class MutateTests(StateDirTestCase):
                 raise OSError(errno.EIO, os.strerror(errno.EIO))
             real_flock(descriptor, operation)
 
-        with (
-            unittest.mock.patch("mutate.fcntl.flock", side_effect=broken_lock_on_the_source),
-            self.assertRaises(Refusal) as raised,
-        ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, counting(log, PASSES), self.state_dir)
-        self.assertEqual(
-            (f"cannot lock {self.path}" in str(raised.exception), log.exists()), (True, False)
-        )
+        with unittest.mock.patch("mutate.fcntl.flock", side_effect=broken_lock_on_the_source):
+            message, _ = self.refused(counting(log, PASSES))
+        self.assertEqual((f"cannot lock {self.path}" in message, log.exists()), (True, False))
 
-    def test_frees_the_lock_after_a_run(self):
-        """A lock kept after the run would refuse every later one."""
+    def test_puts_back_the_handlers_it_replaced(self):
+        """The tool's handlers must not outlive the run in a process that goes on."""
+        before = [signal.getsignal(number) for number in CAUGHT_SIGNALS]
         self.run_mutate(PASSES)
-        self.assertTrue(lock_is_free(self.state_dir))
-
-    def test_frees_the_lock_after_a_refusal(self):
-        """A refusal is an exit like any other, and must not keep the lock."""
-        with self.assertRaises(Refusal):
-            mutate(self.path, "if missing:", REPLACEMENT, PASSES, self.state_dir)
-        self.assertTrue(lock_is_free(self.state_dir))
+        self.assertEqual([signal.getsignal(number) for number in CAUGHT_SIGNALS], before)
 
     def test_leaves_the_source_alone_when_the_anchor_is_absent(self):
         """The fixture that every other case mutates must be recoverable untouched."""
-        with self.assertRaises(Refusal):
-            mutate(self.path, "if missing:", REPLACEMENT, PASSES, self.state_dir)
+        self.refused(PASSES, anchor="if missing:")
         self.assertEqual(self.source(), SOURCE)
 
 
 class SignalTests(ToolProcessTestCase):
-    """Integration tests: the tool, run as a subprocess, restores on the signals it can catch."""
+    """Integration tests: the tool, run as a subprocess, cleans up on the signals it can catch."""
 
-    def assert_restores_on(self, number: signal.Signals) -> None:
-        """Signal the tool mid-run; the file, the state directory, and the exit must be clean."""
+    def assert_cleans_up_on(self, number: signal.Signals) -> None:
+        """Signal the tool mid-run: it exits 128 plus the number, with the file back, the
+        ref gone, and the test command's group stopped."""
         tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
-        self.wait_for_grandchild(tool)
+        grandchild = self.wait_for_grandchild(tool)
         tool.send_signal(number)
         tool.wait(timeout=WAIT_SECONDS)
         self.assertEqual(
-            (self.source(), self.state_entries(), tool.returncode), (SOURCE, [], -number)
+            (tool.returncode, self.source(), self.refs(), stopped(grandchild)),
+            (128 + number, SOURCE, [], True),
         )
 
-    def test_restores_on_sigterm(self):
+    def test_cleans_up_on_sigterm(self):
         """What a harness or `timeout` sends to stop a long command."""
-        self.assert_restores_on(signal.SIGTERM)
+        self.assert_cleans_up_on(signal.SIGTERM)
 
-    def test_restores_on_sighup(self):
+    def test_cleans_up_on_sighup(self):
         """What a closing terminal sends to the jobs it started."""
-        self.assert_restores_on(signal.SIGHUP)
+        self.assert_cleans_up_on(signal.SIGHUP)
 
-    def test_restores_on_sigint(self):
-        """What Ctrl-C sends; it arrives as KeyboardInterrupt and must still exit by the signal."""
-        self.assert_restores_on(signal.SIGINT)
+    def test_cleans_up_on_sigint(self):
+        """What Ctrl-C sends; it must take the same way out as the other two, not die by
+        `KeyboardInterrupt` with the ref left behind."""
+        self.assert_cleans_up_on(signal.SIGINT)
 
-    def test_stops_the_suite_on_a_signal(self):
-        """The suite runs in its own session, so a handler killing only the direct child
-        leaves the rest of the suite running against a file already put back."""
-        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
-        grandchild = self.wait_for_grandchild(tool)
-        tool.send_signal(signal.SIGTERM)
-        tool.wait(timeout=WAIT_SECONDS)
-        self.assertTrue(
-            stopped(grandchild), f"the suite's child {grandchild} outlived the tool"
-        )
-
-    def test_stops_the_suite_when_interrupted_during_the_baseline(self):
-        """Ctrl-C arrives as KeyboardInterrupt, which the baseline's own cleanup must handle."""
-        tool = self.start_tool(sleeping(self.pid_file))
-        grandchild = self.wait_for_grandchild(tool)
-        tool.send_signal(signal.SIGINT)
-        tool.wait(timeout=WAIT_SECONDS)
+    def test_says_which_signal_stopped_it(self):
+        """The exit code alone does not say the file is back; the line on stderr does."""
+        log = self.path.parent / "tool.stderr"
+        with log.open("wb") as stderr:
+            tool = self.start_tool(
+                sleeping(self.pid_file, passes_while=self.path), stderr=stderr
+            )
+            self.wait_for_grandchild(tool)
+            tool.send_signal(signal.SIGTERM)
+            tool.wait(timeout=WAIT_SECONDS)
         self.assertEqual(
-            (stopped(grandchild), self.source(), self.state_entries()), (True, SOURCE, [])
+            log.read_text(encoding="utf-8").splitlines()[-1],
+            "stopped by signal SIGTERM; the file was put back",
         )
 
     def assert_stops_the_baseline_on(self, number: signal.Signals) -> None:
-        """Signal the tool during the baseline; the suite's grandchild must not outlive it."""
+        """Signal the tool during the baseline: the suite's grandchild must not outlive it,
+        the file is untouched, the ref is gone and the exit is 128 plus the number."""
         tool = self.start_tool(sleeping(self.pid_file))
         grandchild = self.wait_for_grandchild(tool)
         tool.send_signal(number)
         tool.wait(timeout=WAIT_SECONDS)
-        self.assertTrue(
-            stopped(grandchild), f"the suite's child {grandchild} outlived the tool"
+        self.assertEqual(
+            (stopped(grandchild), self.source(), self.refs(), tool.returncode),
+            (True, SOURCE, [], 128 + number),
         )
+
+    def test_stops_the_suite_when_interrupted_during_the_baseline(self):
+        """Ctrl-C during the baseline finds the ref already claimed, and must release it."""
+        self.assert_stops_the_baseline_on(signal.SIGINT)
 
     def test_stops_the_suite_when_terminated_during_the_baseline(self):
         """SIGTERM is not KeyboardInterrupt, so only a handler can stop the baseline's suite."""
@@ -3154,72 +2745,136 @@ class SignalTests(ToolProcessTestCase):
         tool.wait(timeout=WAIT_SECONDS)
         self.assertEqual(self.source(), SOURCE)
 
-    def drive(self, *setup: str) -> subprocess.CompletedProcess:
-        """Run `mutate.mutate` on the fixture in a subprocess, stopping it at the mutation.
+    # Driver lines that send the driver SIGTERM straight after the mutating write.
+    SIGTERM_AFTER_THE_MUTATING_WRITE = (
+        "write_bytes = Path.write_bytes",
+        "def write_then_stop(self, data):",
+        "    written = write_bytes(self, data)",
+        "    signal.raise_signal(signal.SIGTERM)",
+        "    return written",
+        "Path.write_bytes = write_then_stop",
+    )
 
-        The mutating write to the fixture sends SIGTERM to the driver's own process
-        straight after it writes. Matched on the path as well as the bytes, because the
-        copy holds the same bytes and is written first. `setup` lines run before the call.
+    def drive(self, *setup: str) -> subprocess.CompletedProcess:
+        """Run `mutate.main` on the fixture in a subprocess, after the `setup` lines.
+
+        The driver is a process of its own because the tests that use it raise a real
+        signal in it, which must never reach the test runner. It exits with what `main`
+        returns. `setup` may use `mutate`, `signal`, `Path` and `unittest.mock`.
         """
+        arguments = ["--file", str(self.path), "--anchor", TARGET]
+        arguments += ["--with", TARGET_REPLACEMENT, "--", *PASSES]
         driver = "\n".join(
             [
                 "import os, signal, sys, unittest.mock",
                 "from pathlib import Path",
                 f"sys.path.insert(0, {str(SKILL_DIR)!r})",
                 "import mutate",
-                "write_bytes = Path.write_bytes",
-                "def write_then_stop(self, data):",
-                "    written = write_bytes(self, data)",
-                f"    if str(self) == {str(self.path)!r} and data == {MUTATED_SOURCE.encode()!r}:",
-                "        os.kill(os.getpid(), signal.SIGTERM)",
-                "    return written",
-                "Path.write_bytes = write_then_stop",
                 *setup,
-                (
-                    f"mutate.mutate(Path({str(self.path)!r}), {TARGET!r}, "
-                    f"{TARGET_REPLACEMENT!r}, {PASSES!r}, Path({str(self.state_dir)!r}))"
-                ),
+                f"sys.exit(mutate.main({arguments!r}))",
             ]
         )
-
-        def reset_signals() -> None:
-            """Give the driver default dispositions, as the tool gets."""
-            for number in TOOL_SIGNALS:
-                signal.signal(number, signal.SIG_DFL)
-
         return subprocess.run(
             (sys.executable, "-c", driver),
             capture_output=True,
             check=False,
             env=self.environment(),
-            preexec_fn=reset_signals,
+            # The test starts no threads, so a preexec_fn is safe here.
+            preexec_fn=default_signals,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=WAIT_SECONDS,
         )
 
     def test_can_restore_from_the_moment_it_writes(self):
         """A signal straight after the mutating write is caught, so the handlers come first."""
-        driven = self.drive()
-        self.assertEqual((driven.returncode, self.source()), (-signal.SIGTERM, SOURCE))
-
-    def test_dies_by_the_signal_when_the_restore_fails(self):
-        """A failed restore inside the handler must not turn a kill into an exit 1 verdict."""
-        driven = self.drive(
-            "mutate.put_back = unittest.mock.Mock(side_effect=OSError('disk full'))"
-        )
-        copy = copy_dir(self.state_dir, self.path)
+        driven = self.drive(*self.SIGTERM_AFTER_THE_MUTATING_WRITE)
         self.assertEqual(
-            (driven.returncode, copy.is_dir(), "--restore" in driven.stderr),
-            (-signal.SIGTERM, True, True),
+            (driven.returncode, self.source(), self.refs()),
+            (128 + signal.SIGTERM, SOURCE, []),
+            driven.stderr,
         )
 
-    def test_dies_by_the_signal_when_the_message_cannot_be_written(self):
-        """Whatever reporting the failed restore raises, the handler must still re-raise."""
+    def test_exits_three_where_the_put_back_fails_after_a_signal(self):
+        """The signal is on its way out when the write-back fails: the exit must say that
+        the file may still hold the mutation, not that a signal stopped the run."""
         driven = self.drive(
+            *self.SIGTERM_AFTER_THE_MUTATING_WRITE,
             "mutate.put_back = unittest.mock.Mock(side_effect=OSError('disk full'))",
-            "mutate.write_stderr = unittest.mock.Mock(side_effect=RuntimeError('reentrant call'))",
         )
-        self.assertEqual(driven.returncode, -signal.SIGTERM)
+        self.assertEqual(
+            (
+                driven.returncode,
+                self.refs(),
+                [line in driven.stderr for line in self.recovery_lines()],
+                self.source(),
+            ),
+            (EXIT_NOT_RESTORED, [ref_name(self.repo)], [True, True, True], MUTATED_SOURCE),
+            driven.stderr,
+        )
+
+    def test_a_signal_during_the_put_back_cannot_truncate_the_file(self):
+        """Opening the file to write truncates it, so a signal landing there must wait: the
+        write goes on past it, and the signal is delivered once the file is back and the
+        ref is gone."""
+        continued = self.path.parent / "write-continued"
+        driven = self.drive(
+            "write_durably = mutate.write_durably",
+            "def signal_mid_write(path, data):",
+            "    with path.open('wb'):",
+            "        signal.raise_signal(signal.SIGTERM)",
+            f"        Path({str(continued)!r}).touch()",
+            "    write_durably(path, data)",
+            "mutate.write_durably = signal_mid_write",
+        )
+        self.assertEqual(
+            (driven.returncode, self.source(), self.refs(), continued.exists()),
+            (128 + signal.SIGTERM, SOURCE, [], True),
+            driven.stderr,
+        )
+
+    def test_a_failed_put_back_exits_three_even_with_a_signal_pending(self):
+        """A signal that waited out the failed write-back must not replace its report: the
+        exit is 3, the ref stays, and the write-back is not tried a second time."""
+        attempts = self.path.parent / "put-back-attempts"
+        driven = self.drive(
+            "def fail_with_a_signal_waiting(*args, **kwargs):",
+            f"    with open({str(attempts)!r}, 'a') as handle:",
+            "        handle.write('tried\\n')",
+            "    signal.raise_signal(signal.SIGTERM)",
+            "    raise OSError('disk full')",
+            "mutate.put_back = fail_with_a_signal_waiting",
+        )
+        self.assertEqual(
+            (
+                driven.returncode,
+                self.refs(),
+                [line in driven.stderr for line in self.recovery_lines()],
+                attempts.read_text(encoding="utf-8").splitlines(),
+            ),
+            (EXIT_NOT_RESTORED, [ref_name(self.repo)], [True, True, True], ["tried"]),
+            driven.stderr,
+        )
+
+    def test_a_signal_just_before_the_put_back_still_puts_the_file_back(self):
+        """A signal can land after the run reaches its clean-up and before the clean-up has
+        blocked it: the clean-up it cut short must run again, or the tool would report the
+        file as put back while it still holds the mutation."""
+        driven = self.drive(
+            "put_back_and_release = mutate.put_back_and_release",
+            "calls = []",
+            "def signal_on_the_way_in(*args, **kwargs):",
+            "    calls.append(1)",
+            "    if len(calls) == 1:",
+            "        signal.raise_signal(signal.SIGTERM)",
+            "    put_back_and_release(*args, **kwargs)",
+            "mutate.put_back_and_release = signal_on_the_way_in",
+        )
+        self.assertEqual(
+            (driven.returncode, self.source(), self.refs()),
+            (128 + signal.SIGTERM, SOURCE, []),
+            driven.stderr,
+        )
 
 
 class MainTests(ToolProcessTestCase):
@@ -3235,6 +2890,13 @@ class MainTests(ToolProcessTestCase):
             )
         return code, out.getvalue()
 
+    def run_main_for_stderr(self, argv: list[str]) -> tuple[int, str]:
+        """Run main() with `argv`, returning its exit code and what it printed to stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, err.getvalue()
+
     def test_passes_the_arguments_through_to_a_verdict(self):
         """The documented command line must reach the same result as calling mutate()."""
         failing = reacting(self.path, FAILS_TWICE_OUTPUT, 1)
@@ -3245,15 +2907,13 @@ class MainTests(ToolProcessTestCase):
 
     def test_returns_the_refusal_exit_code(self):
         """A refusal must exit 2, which a scripted sequence cannot confuse with MISSED."""
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = main(
-                ["--file", str(self.path), "--anchor", ANCHOR, "--with", REPLACEMENT, "--"]
-                + list(PASSES)
-            )
+        code, printed = self.run_main_for_stderr(
+            ["--file", str(self.path), "--anchor", ANCHOR, "--with", REPLACEMENT, "--"]
+            + list(PASSES)
+        )
         self.assertEqual(code, EXIT_REFUSED)
-        self.assertIn("Error:", err.getvalue())
-        self.assertIn("appears 2 times", err.getvalue())
+        self.assertIn("Error:", printed)
+        self.assertIn("appears 2 times", printed)
 
     def test_exits_refused_where_stderr_has_no_reader(self):
         """The message cannot be printed, and the exit code must still say it was a refusal."""
@@ -3265,7 +2925,7 @@ class MainTests(ToolProcessTestCase):
                 self.assertEqual((done.returncode, self.source()), (EXIT_REFUSED, SOURCE))
 
     def test_gives_its_verdict_where_stderr_has_no_reader(self):
-        """The line saying where the copy is cannot be printed, and the run must go on."""
+        """The recovery commands cannot be printed, and the run must go on."""
         for unbuffered in (False, True):
             with self.subTest(unbuffered=unbuffered):
                 done = self.run_tool_with_dead_stderr(
@@ -3276,102 +2936,80 @@ class MainTests(ToolProcessTestCase):
                         done.returncode,
                         done.stdout.split()[:1],
                         self.source(),
-                        self.state_entries(),
+                        self.refs(),
                     ),
                     (0, [VERDICT_CAUGHT], SOURCE, []),
                 )
 
-    def test_returns_the_refusal_exit_code_while_another_file_has_a_copy(self):
-        """A copy for any file refuses the run with exit 2 and names the file it is for."""
-        self.leave_mutated(self.tool_state_dir)
-        other = self.path.parent / "other.py"
-        other.write_bytes(SOURCE.encode("utf-8"))
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = main(
-                ["--file", str(other), "--anchor", TARGET, "--with", TARGET_REPLACEMENT, "--"]
-                + list(PASSES)
-            )
+    def test_returns_the_refusal_exit_code_while_a_ref_is_left(self):
+        """A ref an earlier run left refuses the run with exit 2 and the way to recover."""
+        self.leave_killed()
+        code, printed = self.run_main_for_stderr(
+            ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT, "--"]
+            + list(PASSES)
+        )
         self.assertEqual(
-            (code, str(self.path.resolve()) in err.getvalue(), other.read_bytes()),
-            (EXIT_REFUSED, True, SOURCE.encode("utf-8")),
+            (code, [line in printed for line in self.recovery_lines()], self.source()),
+            (EXIT_REFUSED, [True, True, True], MUTATED_SOURCE),
         )
 
     def test_returns_the_refusal_exit_code_for_a_command_that_cannot_start(self):
         """A missing test program is a refusal the caller can script on, not a traceback."""
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = main(
-                ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
-                + ["--", "definitely-not-a-command"]
-            )
+        code, printed = self.run_main_for_stderr(
+            ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
+            + ["--", "definitely-not-a-command"]
+        )
         self.assertEqual(code, EXIT_REFUSED)
-        self.assertIn("Error:", err.getvalue())
-        self.assertEqual(self.source(), SOURCE)
+        self.assertIn("Error:", printed)
+        self.assertEqual((self.source(), self.refs()), (SOURCE, []))
 
     def test_returns_not_restored_when_the_restore_cannot_write(self):
         """Exit 3 cannot be read as a verdict, and the message is the way back."""
-        err = io.StringIO()
-        with (
-            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
-        ):
-            code = main(
-                [
-                    "--file",
-                    str(self.path),
-                    "--anchor",
-                    TARGET,
-                    "--with",
-                    TARGET_REPLACEMENT,
-                    "--",
-                ]
-                + list(PASSES)
+        with unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")):
+            code, printed = self.run_main_for_stderr(
+                ["--file", str(self.path), "--anchor", TARGET]
+                + ["--with", TARGET_REPLACEMENT, "--", *PASSES]
             )
-        copy = copy_dir(self.tool_state_dir, self.path)
         self.assertEqual(
-            (code, str(copy) in err.getvalue(), "--restore" in err.getvalue(), copy.is_dir()),
-            (EXIT_NOT_RESTORED, True, True, True),
+            (code, [line in printed for line in self.recovery_lines()], self.refs()),
+            (EXIT_NOT_RESTORED, [True, True, True], [ref_name(self.repo)]),
         )
 
-    def test_says_the_file_is_back_when_only_the_copy_remains(self):
-        """Exit 3 with `--discard`, not `--restore`: the file itself was put back."""
-        err = io.StringIO()
-        with (
-            unittest.mock.patch("mutate.delete_copy", side_effect=OSError("read-only")),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
-        ):
-            code = main(
-                [
-                    "--file",
-                    str(self.path),
-                    "--anchor",
-                    TARGET,
-                    "--with",
-                    TARGET_REPLACEMENT,
-                    "--",
-                ]
-                + list(PASSES)
-            )
+    def test_says_the_file_is_back_when_only_the_ref_remains(self):
+        """Exit 3 with the one command that deletes the ref: the file itself was put back.
+
+        The test command moves the ref during the mutated run, so the tool will not delete it.
+        """
+        ref = ref_name(self.repo)
+        moves_the_ref = (
+            "import subprocess, sys\n"
+            "from pathlib import Path\n"
+            f"if Path({str(self.path)!r}).read_bytes() != {SOURCE.encode()!r}:\n"
+            f"    subprocess.run(['git', '-C', {str(self.repo)!r}, 'update-ref', {ref!r}, "
+            "'HEAD'], check=True)\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r})\n"
+        )
+        code, printed = self.run_main_for_stderr(
+            ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
+            + ["--", "python3", "-c", moves_the_ref]
+        )
         self.assertEqual(
-            (code, "--discard" in err.getvalue(), self.source()),
-            (EXIT_NOT_RESTORED, True, SOURCE),
+            (
+                code,
+                "was put back" in printed,
+                self.recovery_lines()[2] in printed,
+                "restore --source" in printed.partition("Error:")[2],
+                self.source(),
+            ),
+            (EXIT_NOT_RESTORED, True, True, False, SOURCE),
         )
 
     def crash(self) -> tuple[int, str]:
         """Run main() on the fixture with `mutate` failing unexpectedly; return code and stderr."""
-        err = io.StringIO()
-        with (
-            unittest.mock.patch("mutate.mutate", side_effect=RuntimeError("boom")),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
-        ):
-            code = main(
+        with unittest.mock.patch("mutate.mutate", side_effect=RuntimeError("boom")):
+            return self.run_main_for_stderr(
                 ["--file", str(self.path), "--anchor", TARGET, "--with", "x", "--", "y"]
             )
-        return code, err.getvalue()
 
     def test_exits_not_restored_on_an_unexpected_failure(self):
         """Exit 1 means a verdict, so a crash must exit 3 with the traceback."""
@@ -3381,37 +3019,75 @@ class MainTests(ToolProcessTestCase):
             (EXIT_NOT_RESTORED, True, True),
         )
 
-    def test_says_the_file_was_not_left_mutated_where_a_crash_left_no_copy(self):
+    def test_says_the_file_was_not_left_mutated_where_a_crash_left_no_ref(self):
         """Nothing was written, so telling the reader the file may be mutated is false."""
         _, message = self.crash()
         self.assertEqual(
-            ("was not left mutated" in message, RESTORE_FLAG in message), (True, False)
+            ("was not left mutated" in message, "restore --source" in message), (True, False)
         )
 
-    def test_gives_the_restore_command_where_a_crash_left_a_copy(self):
-        """The copy store is asked, and a copy there means the file may hold the mutation."""
-        self.leave_mutated(self.tool_state_dir)
+    def test_gives_the_recovery_commands_where_a_crash_left_a_ref(self):
+        """Git is asked, and a ref there means the file may hold the mutation."""
+        self.leave_killed()
         _, message = self.crash()
-        self.assertIn(recovery_arguments(self.path, RESTORE_FLAG), message)
+        self.assertEqual(
+            [line in message for line in self.recovery_lines()], [True, True, True]
+        )
+
+    def test_leaves_no_ref_after_an_unexpected_exception(self):
+        """A crash once the file is back is still exit 3, and it leaves nothing to recover."""
+        with unittest.mock.patch("mutate.report", side_effect=RuntimeError("boom")):
+            code, message = self.run_main_for_stderr(
+                ["--file", str(self.path), "--anchor", TARGET]
+                + ["--with", TARGET_REPLACEMENT, "--", *PASSES]
+            )
+        self.assertEqual(
+            (code, self.refs(), self.source(), "was not left mutated" in message),
+            (EXIT_NOT_RESTORED, [], SOURCE, True),
+        )
+
+    def test_a_signal_before_the_claim_lands_leaves_no_ref_and_exits_by_the_signal(self):
+        """The handlers are in place before the claim, so a signal can arrive with no ref
+        made yet: there is nothing to release, and that must not be an error."""
+        log = self.path.parent / "runs.log"
+        with unittest.mock.patch("mutate.claim_ref", side_effect=Interrupted(signal.SIGTERM)):
+            code, message = self.run_main_for_stderr(
+                ["--file", str(self.path), "--anchor", TARGET]
+                + ["--with", TARGET_REPLACEMENT, "--", *counting(log, PASSES)]
+            )
+        self.assertEqual(
+            (code, self.refs(), log.exists(), "stopped by signal SIGTERM" in message),
+            (128 + signal.SIGTERM, [], False, True),
+        )
+
+    def test_a_signal_as_the_claim_lands_releases_the_ref(self):
+        """A signal that arrives once Git has made the ref, and before the claim returns,
+        finds a ref to release."""
+        real_claim_ref = mutate_module.claim_ref
+
+        def claim_then_stop(tracked: Tracked, snapshot: str) -> None:
+            """Claim the ref as usual, then raise as the handler does."""
+            real_claim_ref(tracked, snapshot)
+            raise Interrupted(signal.SIGHUP)
+
+        with unittest.mock.patch("mutate.claim_ref", side_effect=claim_then_stop):
+            code, _ = self.run_main_for_stderr(
+                ["--file", str(self.path), "--anchor", TARGET]
+                + ["--with", TARGET_REPLACEMENT, "--", *PASSES]
+            )
+        self.assertEqual((code, self.refs()), (128 + signal.SIGHUP, []))
 
     def test_returns_the_refusal_exit_code_where_the_mutated_run_cannot_start(self):
         """As at the baseline: a command that cannot be started tested nothing, cleanly."""
-        err = io.StringIO()
-        with (
-            unittest.mock.patch(
-                "mutate.run_tests",
-                side_effect=[(0, "", PASSES_OUTPUT), CommandNotStarted(OSError("no memory"))],
-            ),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
+        with unittest.mock.patch(
+            "mutate.run_tests",
+            side_effect=[(0, "", PASSES_OUTPUT), CommandNotStarted(OSError("no memory"))],
         ):
-            code = main(
+            code, _ = self.run_main_for_stderr(
                 ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
                 + ["--", *PASSES]
             )
-        self.assertEqual(
-            (code, self.source(), self.state_entries()), (EXIT_REFUSED, SOURCE, [])
-        )
+        self.assertEqual((code, self.source(), self.refs()), (EXIT_REFUSED, SOURCE, []))
 
     def test_gives_the_verdicts_exit_code_where_stdout_has_no_reader(self):
         """A reader that closed the pipe must not turn CAUGHT into exit 3, or into 120 when
@@ -3429,7 +3105,7 @@ class MainTests(ToolProcessTestCase):
                     unbuffered=unbuffered,
                 )
                 self.assertEqual(
-                    (done.returncode, self.source(), self.state_entries()),
+                    (done.returncode, self.source(), self.refs()),
                     (EXIT_CAUGHT, SOURCE, []),
                     done.stderr,
                 )
@@ -3448,32 +3124,10 @@ class MainTests(ToolProcessTestCase):
                     unbuffered=unbuffered,
                 )
                 self.assertEqual(
-                    (done.returncode, self.source(), self.state_entries()),
+                    (done.returncode, self.source(), self.refs()),
                     (EXIT_NOT_CAUGHT, SOURCE, []),
                     done.stderr,
                 )
-
-    def test_restores_with_exit_0_where_stdout_has_no_reader(self):
-        """The file is back whether or not the line saying so can be printed."""
-        for unbuffered in (False, True):
-            with self.subTest(unbuffered=unbuffered):
-                self.leave_mutated(self.tool_state_dir)
-                done = self.run_tool_with_dead_stdout(RESTORE_FLAG, unbuffered=unbuffered)
-                self.assertEqual(
-                    (done.returncode, self.source(), self.state_entries()),
-                    (0, SOURCE, []),
-                    done.stderr,
-                )
-
-    def test_discards_with_exit_0_where_stdout_has_no_reader(self):
-        """The copy is gone whether or not the line saying so can be printed."""
-        for unbuffered in (False, True):
-            with self.subTest(unbuffered=unbuffered):
-                # Discarding leaves the file mutated, so each pass starts from the original.
-                self.path.write_bytes(SOURCE.encode("utf-8"))
-                self.leave_mutated(self.tool_state_dir)
-                done = self.run_tool_with_dead_stdout(DISCARD_FLAG, unbuffered=unbuffered)
-                self.assertEqual((done.returncode, self.state_entries()), (0, []), done.stderr)
 
     def test_exits_not_restored_where_the_traceback_cannot_be_printed(self):
         """A crash whose traceback has no reader must still exit 3, never 1."""
@@ -3487,268 +3141,102 @@ class MainTests(ToolProcessTestCase):
             )
         self.assertEqual(code, EXIT_NOT_RESTORED)
 
-    def recover(self, flag: str) -> tuple[int, str]:
-        """Run main() with `flag` on the fixture, returning its exit code and its stderr."""
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = main(["--file", str(self.path), flag])
-        return code, err.getvalue()
-
-    def test_refuses_to_recover_while_a_run_holds_the_lock(self):
-        """Putting the file back under a live run makes that run test the original and
-        report MISSED; the copy that exists then is the live run's own."""
-        copy = self.leave_mutated(self.tool_state_dir)
-        hold_lock(self, self.tool_state_dir)
-        for flag in (RESTORE_FLAG, DISCARD_FLAG):
-            with self.subTest(flag=flag):
-                code, message = self.recover(flag)
-                self.assertEqual(
-                    (code, f"`kill {HOLDER_PID}`" in message, self.source(), copy.is_dir()),
-                    (EXIT_REFUSED, True, MUTATED_SOURCE, True),
-                )
-
-    def test_holds_the_lock_for_the_whole_of_a_recovery(self):
-        """Tested and let go, the lock would let a run start while the file is half put back."""
-        for flag, action in (
-            (RESTORE_FLAG, "restore_from_copy"),
-            (DISCARD_FLAG, "discard_copy"),
-        ):
-            self.leave_mutated(self.tool_state_dir)
-            held = []
-            real = getattr(mutate_module, action)
-
-            def spy(
-                state_dir: Path,
-                path: Path,
-                real: Callable[[Path, Path], str] = real,
-                held: list[bool] = held,
-            ) -> str:
-                """Record whether the run lock is held, then recover as usual."""
-                held.append(not lock_is_free(state_dir))
-                return real(state_dir, path)
-
-            with (
-                self.subTest(flag=flag),
-                unittest.mock.patch(f"mutate.{action}", side_effect=spy),
-            ):
-                code, _ = self.recover(flag)
-                self.assertEqual((code, held), (0, [True]))
-
-    def test_frees_the_lock_after_a_recovery(self):
-        """A lock kept after the recovery would refuse the run it was made for."""
-        self.leave_mutated(self.tool_state_dir)
-        self.recover(RESTORE_FLAG)
-        self.assertTrue(lock_is_free(self.tool_state_dir))
-
-    def test_makes_no_state_directory_to_find_nothing_to_restore(self):
-        """Where no run ever started there is no lock to take, and nothing to write."""
-        code, message = self.recover(RESTORE_FLAG)
-        self.assertEqual(
-            (code, "nothing to restore" in message, self.tool_state_dir.exists()),
-            (EXIT_REFUSED, True, False),
-        )
-
-    def test_refuses_to_restore_under_a_live_run_and_finds_nothing_once_it_ends(self):
-        """The path a timed-out foreground command takes: the run is still alive, so
-        `--restore` names it and leaves the file alone; stopped, it puts the file back itself.
-        """
+    def test_refuses_a_second_run_while_the_first_is_live(self):
+        """The path a timed-out foreground command takes: the first run is still alive, so
+        the second is told to wait and given no commands, since a restore under a live run
+        gives that run a wrong verdict. Stopped, the first run cleans up after itself, and
+        the work tree is free again."""
         tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
         self.wait_for_grandchild(tool)
-        during = self.recover(RESTORE_FLAG)
+        # An anchor the mutated file still holds, so only the live run can refuse this.
+        during = self.run_main_for_stderr(
+            ["--file", str(self.path), "--anchor", "pass\nif guard:", "--with", "pass\nif 0:"]
+            + ["--", *PASSES]
+        )
         mutated_during = self.source()
         tool.send_signal(signal.SIGTERM)
         tool.wait(timeout=WAIT_SECONDS)
-        after = self.recover(RESTORE_FLAG)
+        after, _ = self.run_main("--", *reacting(self.path, REAL_FAILURE, 1))
         self.assertEqual(
             (
                 during[0],
-                f"`kill {tool.pid}`" in during[1],
+                WAIT_FOR_LIVE_RUN in during[1],
+                "restore --source" in during[1],
                 mutated_during,
-                after[0],
-                "nothing to restore" in after[1],
+                after,
                 self.source(),
             ),
-            (EXIT_REFUSED, True, MUTATED_SOURCE, EXIT_REFUSED, True, SOURCE),
+            (EXIT_REFUSED, True, False, MUTATED_SOURCE, EXIT_CAUGHT, SOURCE),
         )
 
-    def test_refuses_a_file_a_run_under_another_state_directory_is_mutating(self):
-        """Two state directories share no lock and no copy, so only the file's own lock
-        stops the second run taking the first one's mutation for the original."""
-        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
-        self.wait_for_grandchild(tool)
-        other_state = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        err = io.StringIO()
-        with (
-            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(other_state)}),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
-        ):
-            code = main(
-                [
-                    "--file",
-                    str(self.path),
-                    "--anchor",
-                    "pass\nif guard:",
-                    "--with",
-                    "pass\nif 0:",
-                ]
-                + ["--", *PASSES]
-            )
-        mutated_during = self.source()
-        tool.send_signal(signal.SIGTERM)
-        tool.wait(timeout=WAIT_SECONDS)
+    def test_runs_from_a_subdirectory_through_a_symbolic_link(self):
+        """`--file` is a link to the file, given relative to a subdirectory the tool is
+        started in: the file itself is mutated and put back, and the commands name it by
+        its own path from the top of the work tree."""
+        subdirectory = self.repo / "pkg"
+        subdirectory.mkdir()
+        (subdirectory / "link.py").symlink_to(self.path)
+        done = subprocess.run(
+            (sys.executable, str(MUTATE_SCRIPT), "--file", "link.py", "--anchor", TARGET)
+            + ("--with", TARGET_REPLACEMENT, "--", *reacting(self.path, REAL_FAILURE, 1)),
+            capture_output=True,
+            check=False,
+            cwd=subdirectory,
+            env=self.environment(),
+            # The test starts no threads, so a preexec_fn is safe here.
+            preexec_fn=default_signals,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=WAIT_SECONDS,
+        )
         self.assertEqual(
-            (code, "is mutating" in err.getvalue(), mutated_during, self.source()),
-            (EXIT_REFUSED, True, MUTATED_SOURCE, SOURCE),
-        )
-
-    def test_refuses_where_no_home_directory_can_be_found(self):
-        """No state directory to use is a refusal with exit 2, not a traceback and exit 1."""
-        err = io.StringIO()
-        # A relative spelling of a temp directory, so a tool that stopped ignoring a
-        # relative value writes there and not into the tree the suite was started from.
-        relative = os.path.relpath(self.state_dir, Path.cwd())
-        with (
-            unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": relative}),
-            unittest.mock.patch.object(
-                mutate_module.Path, "home", side_effect=RuntimeError("no home directory")
+            (
+                done.returncode,
+                done.stdout.split()[:1],
+                [line in done.stderr for line in self.recovery_lines()],
+                self.source(),
+                (subdirectory / "link.py").is_symlink(),
+                self.refs(),
             ),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
-        ):
-            code = main(
-                ["--file", str(self.path), "--anchor", TARGET, "--with", TARGET_REPLACEMENT]
-                + ["--", *PASSES]
-            )
-        self.assertEqual(
-            (code, "Error:" in err.getvalue(), self.source()), (EXIT_REFUSED, True, SOURCE)
+            (EXIT_CAUGHT, [VERDICT_CAUGHT], [True, True, True], SOURCE, True, []),
+            done.stderr,
         )
+
+    def test_rejects_restore_and_discard_as_unknown_flags(self):
+        """The flags that recovered from the tool's own copy are gone: argparse exits 2 for
+        them as for any flag it does not know, and nothing runs."""
+        for flag in ("--restore", "--discard"):
+            err = io.StringIO()
+            with (
+                self.subTest(flag=flag),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                main(["--file", str(self.path), flag])
+            self.assertEqual(
+                (raised.exception.code, f"unrecognized arguments: {flag}" in err.getvalue()),
+                (EXIT_REFUSED, True),
+            )
 
     def test_refuses_an_anchor_without_a_replacement(self):
         """Without `--with` there is nothing to put in the anchor's place."""
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = main(["--file", str(self.path), "--anchor", TARGET, "--", *PASSES])
+        code, printed = self.run_main_for_stderr(
+            ["--file", str(self.path), "--anchor", TARGET, "--", *PASSES]
+        )
         self.assertEqual(
-            (code, "--with is missing" in err.getvalue(), self.state_entries(), self.source()),
+            (code, "--with is missing" in printed, self.refs(), self.source()),
             (EXIT_REFUSED, True, [], SOURCE),
         )
 
     def test_refuses_a_replacement_without_an_anchor(self):
         """Without `--anchor` there is nothing to replace."""
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = main(["--file", str(self.path), "--with", TARGET_REPLACEMENT, "--", *PASSES])
+        code, printed = self.run_main_for_stderr(
+            ["--file", str(self.path), "--with", TARGET_REPLACEMENT, "--", *PASSES]
+        )
         self.assertEqual(
-            (
-                code,
-                "--anchor is missing" in err.getvalue(),
-                self.state_entries(),
-                self.source(),
-            ),
+            (code, "--anchor is missing" in printed, self.refs(), self.source()),
             (EXIT_REFUSED, True, [], SOURCE),
         )
-
-    def test_restore_puts_the_file_back_after_a_kill(self):
-        """SIGKILL cannot be caught, so `--restore` is the way back, and it reopens the file.
-
-        The new run also shows that a killed run leaves no lock behind.
-        """
-        tool = self.start_tool(sleeping(self.pid_file, passes_while=self.path))
-        grandchild = self.wait_for_grandchild(tool)
-        tool.kill()
-        tool.wait(timeout=WAIT_SECONDS)
-        os.killpg(os.getpgid(grandchild), signal.SIGKILL)
-        self.assertTrue(stopped(grandchild))
-        with (
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            restored = main(["--file", str(self.path), "--restore"])
-        self.assertEqual((restored, self.source()), (0, SOURCE))
-        code, _ = self.run_main("--", *reacting(self.path, REAL_FAILURE, 1))
-        self.assertEqual(code, 0)
-
-    def test_refuses_flags_that_do_not_combine(self):
-        """A recovery flag beside a mutation's flags is ambiguous, so nothing is done.
-
-        A copy is waiting, so a flag acted on rather than refused would change the file or
-        delete the copy.
-        """
-        copy = self.leave_mutated(self.tool_state_dir)
-        file = ["--file", str(self.path)]
-        for argv in (
-            file + ["--restore", "--anchor", "x", "--with", "y"],
-            file + ["--restore", "--discard"],
-            file + ["--discard", "--anchor", "x", "--with", "y"],
-            file + ["--restore", "--", *PASSES],
-            file + ["--with", "y", "--", *PASSES],
-        ):
-            with self.subTest(argv=argv):
-                with (
-                    contextlib.redirect_stdout(io.StringIO()),
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    code = main(argv)
-                self.assertEqual(
-                    (code, self.source(), copy.exists()), (EXIT_REFUSED, MUTATED_SOURCE, True)
-                )
-
-
-class GitRepoTestCase(unittest.TestCase):
-    """A real Git repository in a temporary directory, holding one committed `module.py`.
-
-    No identity is configured, and `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` point at the
-    null device for the whole test, so a test passing proves the tool needs none. Only the
-    fixture's own commits name one.
-    """
-
-    def setUp(self) -> None:
-        self.enterContext(
-            unittest.mock.patch.dict(
-                os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-            )
-        )
-        # A hook runs the suite under `git commit`, which sets GIT_INDEX_FILE and more,
-        # and the fixture's commands would act on that repository instead.
-        for name in mutate_module.local_environment_names():
-            os.environ.pop(name, None)
-        self.repo = self.make_repo()
-        self.path = self.repo / "module.py"
-        self.path.write_text(SOURCE, encoding="utf-8")
-        self.git("add", "module.py")
-        self.commit("add module")
-
-    def make_repo(self) -> Path:
-        """Initialise an empty repository in a new temporary directory and return it."""
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.git("init", "--quiet", directory=directory)
-        return directory
-
-    def commit(self, message: str, directory: Path | None = None) -> None:
-        """Commit what is staged, naming the fixture as its author."""
-        self.git(
-            "-c",
-            "user.name=fixture",
-            "-c",
-            "user.email=fixture@localhost",
-            "commit",
-            "--quiet",
-            "-m",
-            message,
-            directory=directory,
-        )
-
-    def git(self, *arguments: str, directory: Path | None = None) -> str:
-        """Run Git in `directory` (the repository by default) and return its standard output."""
-        result = subprocess.run(
-            ["git", "-C", str(directory or self.repo), *arguments],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout
 
 
 class LocateTests(GitRepoTestCase):
@@ -3999,12 +3487,44 @@ class TakeSnapshotTests(GitRepoTestCase):
         self.assertEqual(self.git("rev-parse", f"{commit}^"), self.git("rev-parse", "HEAD"))
 
     def test_a_failing_git_command_is_a_refusal_carrying_stderr(self):
-        """A file Git cannot hash raises `Refusal` with Git's own message."""
+        """A file Git cannot hash raises `Refusal` naming the command and with Git's own words."""
         tracked = locate(self.path)
         self.path.unlink()
         with self.assertRaises(Refusal) as caught:
             take_snapshot(tracked)
-        self.assertIn("module.py", str(caught.exception))
+        message = str(caught.exception)
+        self.assertEqual(
+            (
+                message.startswith("git hash-object failed: fatal: "),
+                "No such file or directory" in message,
+                message.endswith(NOTHING_DONE),
+            ),
+            (True, True, True),
+        )
+
+    def test_a_failure_at_the_commit_leaves_no_temporary_index_and_no_ref(self):
+        """`commit-tree` comes after the temporary index was built: where it fails, the
+        refusal carries Git's words, the index's directory is gone and no ref was made.
+
+        `HEAD` is moved to a branch with no commit once the file is located, so the
+        parent the commit names does not resolve.
+        """
+        tracked = locate(self.path)
+        self.git("symbolic-ref", "HEAD", "refs/heads/unborn")
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (
+            unittest.mock.patch("mutate.tempfile.tempdir", str(scratch)),
+            self.assertRaises(Refusal) as caught,
+        ):
+            take_snapshot(tracked)
+        self.assertEqual(
+            (str(caught.exception), list(scratch.iterdir()), self.refs()),
+            (
+                f"git commit-tree failed: fatal: not a valid object name HEAD; {NOTHING_DONE}",
+                [],
+                [],
+            ),
+        )
 
     def test_restore_from_the_snapshot_keeps_the_mode(self):
         """A restore from the snapshot brings back bytes and the execute bit alike."""
@@ -4050,6 +3570,25 @@ class FileModeTests(GitRepoTestCase):
         self.path.chmod(0o644)
         self.assertEqual(file_mode(locate(self.path)), "100755")
 
+    def test_refuses_where_file_mode_is_off_and_the_index_cannot_be_listed(self):
+        """A mode that cannot be read must not be recorded as `100644`: a restore from the
+        snapshot would then strip the execute bit from a script."""
+        self.git("update-index", "--chmod=+x", "module.py")
+        self.git("config", "core.fileMode", "false")
+        tracked = locate(self.path)
+        (self.repo / ".git" / "index").write_bytes(b"not an index")
+        with self.assertRaises(Refusal) as caught:
+            file_mode(tracked)
+        message = str(caught.exception)
+        self.assertEqual(
+            (
+                message.startswith("git ls-files failed"),
+                "index file" in message,
+                message.endswith(NOTHING_DONE),
+            ),
+            (True, True, True),
+        )
+
 
 class RefuseUnrestorableTests(GitRepoTestCase):
     """Unit tests for ``refuse_unrestorable()``: whether Git can put the bytes back."""
@@ -4091,6 +3630,26 @@ class RefuseUnrestorableTests(GitRepoTestCase):
         (self.repo / ".gitattributes").write_text("*.py ident\n", encoding="utf-8")
         with self.assertRaises(Refusal):
             self.check(b"# $Id$\n")
+
+    def test_carries_gits_words_where_the_smudge_filter_fails(self):
+        """A required filter whose smudge command fails stops Git printing the bytes at
+        all: the refusal says what Git said, not that the bytes differ."""
+        (self.repo / ".gitattributes").write_text("*.py filter=broken\n", encoding="utf-8")
+        self.git("config", "filter.broken.clean", "cat")
+        self.git("config", "filter.broken.smudge", "exit 3")
+        self.git("config", "filter.broken.required", "true")
+        with self.assertRaises(Refusal) as caught:
+            self.check(b"abc\n")
+        message = str(caught.exception)
+        self.assertEqual(
+            (
+                "git cat-file failed" in message,
+                "smudge filter broken failed" in message,
+                "byte for byte" in message,
+                message.endswith(NOTHING_DONE),
+            ),
+            (True, True, False, True),
+        )
 
 
 class RecoveryCommandsTests(unittest.TestCase):
@@ -4207,10 +3766,6 @@ class FileLockTests(SourceFileTestCase):
             ),
             (True, False),
         )
-
-
-# What only the live-run refusal says; the dead-run text also says "wait", for the index lock.
-WAIT_FOR_LIVE_RUN = "wait for it to exit"
 
 
 class RefTestCase(GitRepoTestCase):
@@ -4389,6 +3944,148 @@ class ReleaseRefTests(RefTestCase):
             ),
             (self.git("rev-parse", "HEAD"), True, True),
         )
+
+    def test_raises_not_restored_where_git_cannot_say_whether_the_ref_exists(self):
+        """A Git that fails while looking for the ref has not said the ref is missing: the
+        delete is tried, and its failure is reported, with Git's words.
+
+        The repository's directory is moved away, so every Git command fails as it would
+        for a repository that broke during the run.
+        """
+        snapshot = take_snapshot(self.tracked)
+        claim_ref(self.tracked, snapshot)
+        (self.repo / ".git").rename(self.repo / "moved-away")
+        with self.assertRaises(NotRestored) as caught:
+            release_ref(self.tracked, snapshot)
+        self.assertEqual(
+            (
+                "was not deleted" in str(caught.exception),
+                "not a git repository" in str(caught.exception),
+            ),
+            (True, True),
+        )
+
+
+class RefExistsTests(RefTestCase):
+    """Unit tests for ``ref_exists()``: there, missing, or Git cannot say."""
+
+    def test_is_true_for_a_ref_that_resolves(self):
+        """A claimed ref exists."""
+        self.leave_ref()
+        self.assertIs(ref_exists(self.tracked), True)
+
+    def test_is_false_for_a_missing_ref(self):
+        """The untouched fixture has no ref, and Git says so."""
+        self.assertIs(ref_exists(self.tracked), False)
+
+    def test_is_none_where_git_itself_fails(self):
+        """With the repository gone Git answers neither way, which is not "missing"."""
+        self.leave_ref()
+        (self.repo / ".git").rename(self.repo / "moved-away")
+        self.assertIsNone(ref_exists(self.tracked))
+
+
+class PutBackAndReleaseTests(RefTestCase):
+    """Unit tests for ``put_back_and_release()``, the one section every claimed run ends in."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # A mask one test leaves blocked would otherwise be the next test's starting point,
+        # and a test comparing before with after could then see no difference.
+        earlier = signal.pthread_sigmask(signal.SIG_UNBLOCK, TOOL_SIGNALS)
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, earlier)
+        self.snapshot = take_snapshot(self.tracked)
+        claim_ref(self.tracked, self.snapshot)
+        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
+        self.path.write_bytes(MUTATED_SOURCE.encode("utf-8"))
+
+    def settle(self, *, written: bool = True) -> None:
+        """Run the section on the fixture, as a run that reached the write does by default."""
+        put_back_and_release(
+            self.tracked,
+            self.snapshot,
+            SOURCE.encode("utf-8"),
+            OLD_MTIME_NS,
+            written=written,
+            warn=True,
+        )
+
+    def test_puts_the_file_back_and_releases_the_ref(self):
+        """The fixture passes: the file returns with its time, and the ref goes."""
+        self.settle()
+        self.assertEqual(
+            (self.source(), self.path.stat().st_mtime_ns, self.refs()),
+            (SOURCE, OLD_MTIME_NS, []),
+        )
+
+    def test_leaves_the_file_alone_where_the_write_was_never_reached(self):
+        """Before the write the file holds what its owner left, which is not the tool's to
+        overwrite; the ref still goes."""
+        self.settle(written=False)
+        self.assertEqual((self.source(), self.refs()), (MUTATED_SOURCE, []))
+
+    def test_keeps_the_ref_where_the_write_fails(self):
+        """The file may still hold the mutation, so the ref stays and the commands are given."""
+        with (
+            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
+            self.assertRaises(NotRestored) as raised,
+        ):
+            self.settle()
+        message = str(raised.exception)
+        self.assertEqual(
+            (
+                self.refs(),
+                [line.strip() in message for line in self.recovery_lines()],
+                "disk full" in message,
+            ),
+            ([self.tracked.ref], [True, True, True], True),
+        )
+
+    def test_blocks_every_caught_signal_while_it_writes_and_releases(self):
+        """A signal landing inside the write would leave the file truncated, and one
+        between the write and the release would leave the ref over a file that is back."""
+        seen = []
+        real_put_back = mutate_module.put_back
+        real_release_ref = mutate_module.release_ref
+
+        def put_back_recording(
+            path: Path, original: bytes, mtime_ns: int, **keywords: bool
+        ) -> None:
+            """Record the blocked signals, then put the file back as usual."""
+            seen.append(blocked_signals())
+            real_put_back(path, original, mtime_ns, **keywords)
+
+        def release_recording(tracked: Tracked, snapshot: str) -> None:
+            """Record the blocked signals, then release the ref as usual."""
+            seen.append(blocked_signals())
+            real_release_ref(tracked, snapshot)
+
+        with (
+            unittest.mock.patch("mutate.put_back", side_effect=put_back_recording),
+            unittest.mock.patch("mutate.release_ref", side_effect=release_recording),
+        ):
+            self.settle()
+        self.assertEqual([set(CAUGHT_SIGNALS) <= blocked for blocked in seen], [True, True])
+
+    def test_sets_the_earlier_mask_back_after_a_success(self):
+        """A mask left blocked would make the rest of the process deaf to all three signals."""
+        self.settle()
+        self.assertEqual(blocked_signals() & set(TOOL_SIGNALS), set())
+
+    def test_sets_the_earlier_mask_back_after_a_failure(self):
+        """The failure is reported by a caller that must still be able to hear a signal."""
+        with (
+            unittest.mock.patch("mutate.put_back", side_effect=OSError("disk full")),
+            self.assertRaises(NotRestored),
+        ):
+            self.settle()
+        self.assertEqual(blocked_signals() & set(TOOL_SIGNALS), set())
+
+    def test_keeps_a_signal_the_caller_had_blocked_blocked(self):
+        """The mask set back is the one found, not an empty one."""
+        signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGHUP,))
+        self.settle()
+        self.assertEqual(blocked_signals() & set(TOOL_SIGNALS), {signal.SIGHUP})
 
 
 if __name__ == "__main__":

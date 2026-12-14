@@ -1,8 +1,8 @@
 """Drift tests: what SKILL.md and mutate.py both encode must be one thing.
 
-The verdict words the tool prints, the limits it applies, the flags that recover a file,
-and the exit codes a scripted run keys on. Each is a fact the agent acts on, so a skill
-that names a stale one sends it the wrong way with nothing to say so.
+The verdict words the tool prints, the limits it applies, and the exit codes a scripted
+run keys on. Each is a fact the agent acts on, so a skill that names a stale one sends it
+the wrong way with nothing to say so.
 """
 
 import re
@@ -99,18 +99,6 @@ class LimitTests(unittest.TestCase):
         for cache in mutate.HANDLED_CACHES:
             with self.subTest(cache=cache):
                 self.assertIn(cache, skill_text())
-
-
-class RecoveryFlagTests(unittest.TestCase):
-    """The skill names the flags that recover a file after a run that did not finish."""
-
-    def test_names_restore(self):
-        """SKILL.md names the flag that puts a file back, as the tool spells it."""
-        self.assertIn(mutate.RESTORE_FLAG, skill_text())
-
-    def test_names_discard(self):
-        """SKILL.md names the flag that deletes a copy, as the tool spells it."""
-        self.assertIn(mutate.DISCARD_FLAG, skill_text())
 
 
 class ExitCodeTests(unittest.TestCase):
