@@ -141,7 +141,7 @@ symlinked parent, where an unresolved anchor and a caller's resolved path compar
 [ADR 024]: 024-resolve-the-repository-root-from-the-path-in-hand.md
 [ADR 027]: 027-anchor-a-script-to-the-tree-it-acts-on.md
 [`adr.py`]: ../../skills/writing-adrs/adr.py
-[`mutate.py`]: ../../scripts/dev/mutate.py
+[`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [`release_notes.py`]: ../../scripts/ci/release_notes.py
 [`test_release_notes.py`]: ../../scripts/ci/test_release_notes.py
 [`test_validate_manifests.py`]: ../../scripts/ci/test_validate_manifests.py
