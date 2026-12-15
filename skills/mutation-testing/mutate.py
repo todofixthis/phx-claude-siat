@@ -156,8 +156,13 @@ MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 CPU_LIMIT_SECONDS = int(2 * DEFAULT_TIMEOUT_SECONDS)
 
 # Said where the test command ended as the CPU cap ends it: a guess, since the
-# out-of-memory killer's SIGKILL looks the same.
+# out-of-memory killer's SIGKILL looks the same. The baseline refusal says it outright;
+# the verdict line, which may follow a kill seconds into the run, only where it took minutes.
 CPU_CAP_CAUSE = f"the tool's cap of {CPU_LIMIT_SECONDS} seconds of CPU time is the likely cause"
+CPU_CAP_POSSIBLE_CAUSE = (
+    f"where the run took minutes, the tool's cap of {CPU_LIMIT_SECONDS} seconds of CPU time "
+    "is a possible cause"
+)
 
 # What the probe runs under the tool's own interpreter: nothing, so only the set-up can fail.
 PROBE_SCRIPT = "pass"
@@ -194,6 +199,9 @@ INVOCATION_ALLOWANCE_SECONDS = (
 
 # The exit code a wrapper such as `uv run` or `sh -c` gives for a child killed by SIGKILL.
 WRAPPED_SIGKILL_EXIT = 128 + signal.SIGKILL
+
+# The same for a child killed by SIGXCPU.
+WRAPPED_SIGXCPU_EXIT = 128 + signal.SIGXCPU
 
 # How much of the test command's output UNKNOWN and INVALID show: the end is where a
 # crash, an import error or the timeout says what happened. Bounded in bytes too, so one
@@ -874,6 +882,7 @@ def unexpected_failure_message(path: Path) -> str:
     try:
         tracked = locate(path)
         left = ref_exists(tracked)
+        relative = (snapshot_path(tracked.top, tracked.ref) or tracked.relative) if left else ""
     # Any exception: one escaping here would leave `main` as exit 1, which is a verdict.
     except Exception as error:  # noqa: BLE001
         left = None
@@ -891,7 +900,6 @@ def unexpected_failure_message(path: Path) -> str:
             f"the tool failed unexpectedly. The ref {tracked.ref} does not exist, so the "
             "file was not left mutated"
         )
-    relative = snapshot_path(tracked.top, tracked.ref) or tracked.relative
     return (
         f"the tool failed unexpectedly. The ref {tracked.ref} exists, so "
         f"{tracked.top / relative} may still hold the mutation. "
@@ -1227,11 +1235,16 @@ def run_tests(
 def ended_like_the_cpu_cap(code: int) -> bool:
     """Return whether `code` is how a test command stopped by the CPU cap ends.
 
-    That is SIGKILL, seen directly or through a wrapper such as `uv run` or `sh -c`, which
-    exits 128 plus the signal's number where the process it ran was killed; or SIGXCPU,
-    which the kernel sends for that cap alone, and which macOS is expected to send.
+    That is SIGKILL, or SIGXCPU, which the kernel sends for that cap alone and which macOS
+    is expected to send; each seen directly or through a wrapper such as `uv run` or
+    `sh -c`, which exits 128 plus the signal's number where the process it ran was killed.
     """
-    return code in (-signal.SIGKILL, WRAPPED_SIGKILL_EXIT, -signal.SIGXCPU)
+    return code in (
+        -signal.SIGKILL,
+        WRAPPED_SIGKILL_EXIT,
+        -signal.SIGXCPU,
+        WRAPPED_SIGXCPU_EXIT,
+    )
 
 
 def summary_counts(stderr: str) -> tuple[int, int] | None:
@@ -1360,7 +1373,7 @@ def how_it_ended(code: int | None) -> str:
 
 def cpu_cap_clause(code: int) -> str:
     """Return a clause naming the CPU cap where `code` ended as the cap ends a run, else ""."""
-    return f"; {CPU_CAP_CAUSE}" if ended_like_the_cpu_cap(code) else ""
+    return f"; {CPU_CAP_POSSIBLE_CAUSE}" if ended_like_the_cpu_cap(code) else ""
 
 
 def report(code: int | None, stdout: str, stderr: str, baseline: tuple[int, int]) -> int:

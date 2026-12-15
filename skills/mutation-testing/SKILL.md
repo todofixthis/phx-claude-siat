@@ -131,12 +131,13 @@ says it printed none. Act on the first of these that applies:
   mutated file: the mutation does not import. A test command that names a module rather
   than discovering tests reports this as UNKNOWN; an `ImportError` still reports INVALID.
   Choose a replacement that parses.
-- The verdict line names the tool's cap on CPU time: the test command was killed by
-  `SIGKILL` or `SIGXCPU`, or exited 137, and most likely reached that cap, which a test
-  command that keeps several cores busy reaches sooner. Which of the two signals macOS
-  sends for the cap is not yet verified. Narrow the test command and run again. Where it
-  cannot be narrowed, report that the tests use more CPU time than the tool allows, and
-  stop.
+- The verdict line names the tool's cap on CPU time, and the run took minutes: the test
+  command was killed by `SIGKILL` or `SIGXCPU`, or exited 137 or 152, and most likely
+  reached that cap, which a test command that keeps several cores busy reaches sooner.
+  Which of the two signals macOS sends for the cap is not yet verified. Narrow the test
+  command and run again. Where it cannot be narrowed, report that the tests use more CPU
+  time than the tool allows, and stop. Where the run ended within seconds, the cap was
+  not the cause: treat it as the crash below.
 - Anything else is a crash. Run the same command once more. If it reports UNKNOWN again,
   pick a different mutation of the same check, and say in your report that the first one
   crashed the test command.
@@ -189,11 +190,10 @@ and no Git process is running, stop and ask the user. The third deletes the ref.
 
 Then stop any test command the killed run left running on the mutated code, in a session
 of its own. A test command using CPU stops by itself after 600 seconds of CPU time; one
-that is waiting never stops. Find it by words from its command line and stop it:
+that is waiting never stops. Find it by words from its command line:
 
 ```
 ps -Ao pid,ppid,args | grep -F -- 'unittest tests.test_module' | cut -c1-300
-kill <pid>
 ```
 
 Ignore the `grep` line itself, and any shell whose command line merely contains the words.
@@ -205,15 +205,17 @@ a line's parent IDs up, with its process ID in place of `<pid>`:
 p=<pid>; while [ "${p:-0}" -gt 1 ]; do ps -o pid=,args= -p "$p" | cut -c1-300; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
 ```
 
-Stop the line only where no `mutate.py` line appears in what that prints.
+Stop the line, with `kill <pid>`, only where no `mutate.py` line appears in what that
+prints.
 
 Last, delete the bytecode cached for the file: the restore does not set the file's
 modification time back, so bytecode compiled from the mutation can still pass for
 current. Where `<path>` is `<directory>/<name>.py`, run this, quoting `<top>` as the
-printed commands do and dropping `<directory>/` for a file at the top:
+printed commands do and dropping `<directory>/` for a file at the top. `<name>` is
+matched as written, so a name holding `[` or `*` needs no escaping:
 
 ```
-find <top>/<directory>/ -maxdepth 2 -path '*/__pycache__/<name>.*.pyc' -delete
+find <top>/<directory>/ -maxdepth 2 -path '*/__pycache__/*.pyc' | grep -F -- '/__pycache__/<name>.' | while IFS= read -r f; do rm -f -- "$f"; done
 ```
 
 It prints nothing and exits 0 where there is nothing to delete. Then run the refused
@@ -228,7 +230,9 @@ Where the work tree was moved or renamed after the kill, the run finds no ref, a
 "Limits" says. First run the filter above with `mutate.py` as the pattern: a live run in
 another work tree of the repository holds a ref that the next command lists too, so wait
 until no run of the tool is going. A run whose `--file` is in another repository does
-not count. Then list the tool's refs, and print the path of the file the ref names:
+not count. Where a run is still listed after 11 minutes, the longest one run can take, or
+you cannot tell whether a listed run is in this repository, stop and ask the user. Then
+list the tool's refs, and print the path of the file the ref names:
 
 ```
 git -C <top> for-each-ref refs/mutation-testing/
