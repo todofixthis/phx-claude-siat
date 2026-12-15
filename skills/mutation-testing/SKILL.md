@@ -210,16 +210,17 @@ prints.
 
 Last, delete the bytecode cached for the file: the restore does not set the file's
 modification time back, so bytecode compiled from the mutation can still pass for
-current. Where `<path>` is `<directory>/<name>.py`, run this, quoting `<top>` as the
-printed commands do and dropping `<directory>/` for a file at the top. `<name>` is
+current. Where `<path>` is `<directory>/<name>.py`, run this, quoting `<top>` and
+`<directory>` as the printed commands quote the path, and dropping `<directory>/` for a
+file at the top. `<name>` is
 matched as written, so a name holding `[` or `*` needs no escaping:
 
 ```
 find <top>/<directory>/ -maxdepth 2 -path '*/__pycache__/*.pyc' | grep -F -- '/__pycache__/<name>.' | while IFS= read -r f; do rm -f -- "$f"; done
 ```
 
-It prints nothing and exits 0 where there is nothing to delete. Then run the refused
-mutation again.
+It prints nothing where there is nothing to delete, and exits 0, or 1 in a shell that has
+`pipefail` set. Then run the refused mutation again.
 
 Never use a plain `git restore <file>`: it restores from the index and discards the check
 under test.
@@ -268,7 +269,9 @@ listed too.
   hard links or its extended attributes.
 
 A test command that passes when you run it by hand can fail under the tool's caps, and the
-refusal names the cap that is the likely cause. Narrow the test command first, because a
+refusal names the cap that is the likely cause. Where the test command was killed within
+seconds, the cap on CPU time was not the cause, whatever the refusal says: treat it as a
+crash in the test command. Otherwise narrow the test command first, because a
 narrower one may fit under the cap. Where the narrowest test command that still covers the
 check also fails only under the tool, report the cap that refusal names, and stop: that
 the tests need more address space than the tool allows where it names the 2 GiB cap on
