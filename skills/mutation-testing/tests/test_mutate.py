@@ -49,6 +49,7 @@ import mutate as mutate_module
 from mutate import (
     CAUGHT_SIGNALS,
     CPU_CAP_CAUSE,
+    CPU_CAP_POSSIBLE_CAUSE,
     CPU_LIMIT_SECONDS,
     DRAIN_GRACE_SECONDS,
     DROPPED_HEAD_NOTE,
@@ -72,6 +73,7 @@ from mutate import (
     VERDICT_CAUGHT,
     VERDICT_MISSED,
     VERDICT_UNKNOWN,
+    WRAPPED_SIGXCPU_EXIT,
     CommandNotStarted,
     Interrupted,
     NotRestored,
@@ -1628,6 +1630,13 @@ class EndedLikeTheCpuCapTests(unittest.TestCase):
         """SIGXCPU is sent for the cap alone, on any platform."""
         self.assertTrue(ended_like_the_cpu_cap(-signal.SIGXCPU))
 
+    def test_is_true_for_sigxcpu_seen_through_a_wrapper(self):
+        """`uv run` and `sh -c` report a child's SIGXCPU as 128 plus its number."""
+        self.assertEqual(
+            (WRAPPED_SIGXCPU_EXIT, ended_like_the_cpu_cap(WRAPPED_SIGXCPU_EXIT)),
+            (128 + signal.SIGXCPU, True),
+        )
+
     def test_is_false_for_another_signal_or_an_exit_code(self):
         """A SIGTERM, a failing exit and a pass are not the cap."""
         self.assertEqual(
@@ -2044,14 +2053,20 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(report(1, "", REAL_FAILURE, ONE_TEST_RAN), EXIT_CAUGHT)
 
     def test_names_the_cpu_cap_on_the_verdict_line_for_each_of_its_signals(self):
-        """A run killed by SIGKILL, by a wrapper's 137 or by SIGXCPU, with or without a
-        summary line, may have reached the CPU cap, and the verdict line says so."""
-        for code in (-signal.SIGKILL, 137, -signal.SIGXCPU):
+        """A run killed by SIGKILL or SIGXCPU, seen directly or as a wrapper's 137 or 152,
+        with or without a summary line, may have reached the CPU cap, and the verdict line
+        says so as a possible cause, where the run took minutes, never as the likely one."""
+        for code in (-signal.SIGKILL, 137, -signal.SIGXCPU, 152):
             for output in ("", "Ran 1 test in 0.001s\n\n"):
                 with self.subTest(code=code, output=output):
                     out, _ = self.streams(code, output)
                     self.assertEqual(
-                        (out.startswith(VERDICT_UNKNOWN), CPU_CAP_CAUSE in out), (True, True)
+                        (
+                            out.startswith(VERDICT_UNKNOWN),
+                            CPU_CAP_POSSIBLE_CAUSE in out,
+                            "likely cause" in out,
+                        ),
+                        (True, True, False),
                     )
 
     def test_does_not_name_the_cpu_cap_for_another_signal(self):
@@ -2312,6 +2327,14 @@ class UnexpectedFailureMessageTests(GitRepoTestCase):
         self.assertEqual(
             ("could not check" in message, "was not left mutated" in message), (True, False)
         )
+
+    def test_does_not_raise_where_reading_the_ref_s_file_fails(self):
+        """Where the ref exists but the file it names cannot be read from it, the message
+        says it could not check, rather than the failure leaving `main` as exit 1."""
+        self.leave_killed()
+        with unittest.mock.patch("mutate.snapshot_path", side_effect=RuntimeError("broken")):
+            message = unexpected_failure_message(self.path)
+        self.assertEqual(("could not check" in message, "(broken)" in message), (True, True))
 
     def test_does_not_raise_whatever_the_lookup_raises(self):
         """An exception of any kind while looking is reported as not knowing, never let out

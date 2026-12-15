@@ -79,13 +79,14 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     session, so a hung suite outlives the failed test.
 13. The CPU cap in `mutate.py`, twice the timeout in CPU seconds, kills a suite that keeps
     more than two cores busy for the whole 300 seconds, since CPU time counts every
-    thread. `ended_like_the_cpu_cap` reads a `SIGKILL`, seen directly or as a wrapper's
-    exit 137, and a `SIGXCPU` as the cap, and both `check_baseline`'s refusal and the
-    UNKNOWN verdict line then name it. The kernel's out-of-memory killer also sends
-    `SIGKILL`, so that guess can be wrong, and nothing tells the two apart. The cap sends
-    `SIGKILL` on Linux; which signal it sends on macOS stays unverified until the first
-    real run on a Mac (item 18). The memory cap, where it applies, does not kill: under it
-    Python raises `MemoryError`, which shows as failing tests.
+    thread. `ended_like_the_cpu_cap` reads a `SIGKILL` or a `SIGXCPU`, seen directly or as
+    a wrapper's exit 137 or 152, as the cap. `check_baseline`'s refusal then names the cap
+    as the likely cause, and the UNKNOWN verdict line as a possible cause where the run
+    took minutes. The kernel's out-of-memory killer also sends `SIGKILL`, so that guess
+    can be wrong, and nothing tells the two apart. The cap sends `SIGKILL` on Linux; which
+    signal it sends on macOS stays unverified until the first real run on a Mac
+    (item 18). The memory cap, where it applies, does not kill: under it Python raises
+    `MemoryError`, which shows as failing tests.
 14. One run at a time in each work tree is the work tree's ref: `refuse_existing_ref` and
     `claim_ref` in `mutate.py` refuse while it exists. Running several mutations in one
     work tree at once needs each run isolated from the others, so that one run's mutation

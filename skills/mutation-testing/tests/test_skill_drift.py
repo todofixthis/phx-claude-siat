@@ -84,6 +84,16 @@ class LimitTests(unittest.TestCase):
         """SKILL.md states the exit code a wrapper reports for a suite stopped by `SIGKILL`."""
         self.assertIn(f"exited {mutate.WRAPPED_SIGKILL_EXIT}", skill_text())
 
+    def test_states_the_wait_for_a_run_in_minutes(self):
+        """SKILL.md bounds the wait for a listed run by the time one run of the tool can take."""
+        self.assertIn(
+            f"after {mutate.INVOCATION_ALLOWANCE_SECONDS // 60} minutes", skill_text()
+        )
+
+    def test_states_the_exit_code_of_a_wrapped_cpu_signal(self):
+        """SKILL.md states the exit code a wrapper reports for a suite stopped by `SIGXCPU`."""
+        self.assertIn(f"or {mutate.WRAPPED_SIGXCPU_EXIT}", skill_text())
+
     def test_states_the_memory_cap(self):
         """SKILL.md states the address-space cap in GiB."""
         self.assertIn(f"{mutate.MEMORY_LIMIT_BYTES // 2**30} GiB", skill_text())
