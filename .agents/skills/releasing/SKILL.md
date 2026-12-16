@@ -22,11 +22,27 @@ or the change is "small" is still skipping it — don't.
 `phx:writing-release-notes` and `phx:creative-commits` must resolve. Both are plugin
 skills (`phx:` prefix); this skill is a project skill (unprefixed) and loads from the
 working tree either way, so a cached plugin serves the release fine. The exception is a
-release that changes one of those two — check with
-`git diff --stat origin/main..develop -- skills/writing-release-notes skills/creative-commits`,
-and where that is non-empty, stop and ask the maintainer to relaunch with `--plugin-dir ./`
-so the release is cut by the skill it is about to ship rather than the one already
-published.
+release that changes one of those two. Check what will ship, not what the clone last
+saw: `git fetch origin`, then
+`git diff --stat origin/main..origin/develop -- skills/writing-release-notes skills/creative-commits`.
+Where that is non-empty, the release must be cut by the skill it is about to ship rather
+than the one already published, and the maintainer may already have launched with
+`--plugin-dir ./`. Find out before asking: load each changed skill, read the base directory
+it reports, and act on nothing it says until Phase 1 reaches it, where you invoke it as
+normal.
+
+- **Under this checkout's `skills/`:** the working tree is live, but skills register at
+  session start, so a change pulled since then is not served. Where the diff touches the
+  skill's `SKILL.md`, read it with `git diff origin/main..origin/develop -- skills/<name>/SKILL.md` and
+  check the loaded text carries it. Its other files are read from disk when used and need
+  no check. Where the loaded text is current, carry on. Where it isn't, the working tree
+  needs the change before a reload can serve it. Run the validation gate's first two
+  checks now, stopping where they stop: on `develop` with a clean working tree, then
+  `git pull --ff-only` if local `develop` is behind `origin/develop`. Then ask the
+  maintainer to run `/reload-plugins`, and load the skill again.
+- **Anywhere else** — under `…/plugins/cache/…`, under another checkout, or
+  `Unknown skill`: this tree is not what serves it. Stop and ask the maintainer to
+  relaunch from this checkout with `--plugin-dir ./`.
 
 ## Inputs (both optional)
 
