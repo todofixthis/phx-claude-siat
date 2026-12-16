@@ -135,7 +135,7 @@ jobs:
 
   # Mirrors the tooling each skill's pyproject.toml already declares. One job looping
   # over the skills, never a matrix: gate reads needs, which passed a matrix whose leg
-  # never got a runner (ADR 041). Add a skill that gains tooling to SKILLS by hand, and
+  # never got a runner (ADR 039). Add a skill that gains tooling to SKILLS by hand, and
   # to the `changes` job's python arm: validate_manifests.py only looks for each skill
   # directory anywhere in this file, and that arm already names it, so the manifest
   # check passes with the skill missing here. A change to any one skill checks every skill,
@@ -241,7 +241,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Passes only on results known to be good, so a result GitHub adds later fails
-      # rather than slipping through. Keep every job here matrix-free (ADR 041). The
+      # rather than slipping through. Keep every job here matrix-free (ADR 039). The
       # results are printed even on a pass, so a red run with a green gate shows what
       # needs reported
       - name: Fail unless every needed job passed or was skipped
