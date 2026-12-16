@@ -1,0 +1,27 @@
+[project]
+authors = [{ name = "Phoenix Zerin", email = "phx@phx.nz" }]
+description = "Supply-chain checks for the dependency-supply-chain-check skill"
+license = "MIT"
+name = "dependency-supply-chain-check"
+requires-python = ">=3.12, <4"
+# No build backend below, so nothing reads this — uv requires the field for a
+# workspace member, not for it to be meaningful.
+version = "1.0.0"
+
+# No runtime dependencies on purpose: the tool is standard library only, so a consumer
+# runs `python3 ${CLAUDE_SKILL_DIR}/check.py` with no virtualenv to build. This project
+# exists for the dev toolchain below, which the PR workflow mirrors.
+
+[tool.autohooks]
+mode = "pythonpath"
+pre-commit = [
+    "autohooks.plugins.black",
+    "autohooks.plugins.pytest",
+    "autohooks.plugins.ruff",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+# Dev toolchain pins and black/ruff settings live once at the workspace root (ADR 031).

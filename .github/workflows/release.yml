@@ -1,6 +1,7 @@
 # Finishes release Phase 2 (tag, Release, back-merge) as the release GitHub App.
-# The App permissions, the develop/main/tag rulesets, and the rollout order this
-# workflow relies on live in docs/release-automation.md — change both together.
+# The App permissions and the rollout order this workflow relies on live in
+# docs/release-automation.md — change both together. The rulesets, and the App's
+# bypass on develop, live in infra/github/ (ADR 040).
 name: Release
 
 on:
