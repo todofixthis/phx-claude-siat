@@ -1,5 +1,5 @@
 # This repo's own GitHub settings, provisioned by the todofixthis module
-# (ADR 040). Change them only here, never in the UI or through gh
+# (ADR 037). Change them only here, never in the UI or through gh
 terraform {
   required_version = ">= 1.9"
 

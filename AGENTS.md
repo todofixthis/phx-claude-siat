@@ -14,7 +14,7 @@ manifests); its skills are invoked as `phx:<skill-name>`.
 ## GitHub settings
 
 `infra/github/` manages this repo's GitHub settings through the todofixthis Terraform
-module (ADR 040). Never change them any other way — the UI, `gh repo edit`, `gh api` —
+module (ADR 037). Never change them any other way — the UI, `gh repo edit`, `gh api` —
 since the next apply reverts it. A setting the module has no input for is a change to the
 module in todofixthis/terraform-github-repository, never a raw resource beside the
 `module` block here: stop and ask. `develop_bypass_app_ids` holds the release App's ID:
@@ -51,7 +51,7 @@ if `gh run list --branch <branch> --event pull_request --limit 1 --json database
 newer run, watch that one instead, and never rerun the superseded one. Then, when a PR's
 run concludes `failure` or `cancelled` while `gate` passed, report it to the
 maintainer with `gate`'s printed `needs` results, even if a rerun later goes green: it
-reopens ADR 039. A rerun hides earlier attempts from `gh run view <id>`, so check each
+reopens ADR 036. A rerun hides earlier attempts from `gh run view <id>`, so check each
 with `gh run view <id> --attempt <n>`. A job cancelled with no steps run never got a
 runner: run `gh run rerun --failed <id>` once, and report it if it repeats.
 
