@@ -18,7 +18,7 @@ first. When either this file or the workflow changes, update the other to match.
 3. In [`infra/github/main.tf`](../infra/github/main.tf), set `develop_bypass_app_ids` to
    the App's numeric **App ID**, replacing any ID already there. The rulesets come from
    the todofixthis Terraform module, so never edit them in the GitHub UI or with `gh`
-   ([ADR 040](adr/040-manage-this-repository-s-github-settings-with-the-terraform-module.md)).
+   ([ADR 037](adr/037-manage-this-repository-s-github-settings-with-the-terraform-module.md)).
    The change is an infra change like any other:
    1. Open a PR into `develop`.
    2. Plan it on the machine that holds `infra/github/terraform.tfstate`:

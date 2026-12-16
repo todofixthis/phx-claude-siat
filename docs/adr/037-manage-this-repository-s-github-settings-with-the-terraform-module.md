@@ -6,7 +6,7 @@ summary: Provision this repository's GitHub settings, its rulesets and the relea
 revisit-when: A second person or machine needs to plan or apply; a change to infra/github/, a Renovate module or provider update included, merges without a plan; the module can no longer express a setting this repository's release automation needs.
 ---
 
-# 040: Manage this repository's GitHub settings with the Terraform module
+# 037: Manage this repository's GitHub settings with the Terraform module
 
 ## Context
 

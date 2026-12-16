@@ -200,7 +200,7 @@ only way it is current:
   the maintainer to merge `origin/main` into `develop` first. If `develop` has no new
   commits, there is nothing to release;
 - `gh auth status` succeeds and a GitHub remote exists;
-- the GitHub settings match `infra/github/` (ADR 040). The release's last step is the
+- the GitHub settings match `infra/github/` (ADR 037). The release's last step is the
   App's back-merge push to `develop`, which only `develop_bypass_app_ids` lets through; a
   bypass removed outside Terraform shows only in a plan, and otherwise first shows as that
   push refused after the release has merged. Only the maintainer's main checkout holds
@@ -249,7 +249,7 @@ only way it is current:
   tests in under one skill's configuration and dies on collection. The directory list is
   derived, so a skill that starts shipping a `pyproject.toml` is picked up without
   editing this file — the `SKILLS` entry ADR 005 requires in `pr.yml` is still added by
-  hand (ADR 039).
+  hand (ADR 036).
 
   A failing skill is not always a failing test: `uv run pytest` installs the whole dev
   group first, so a corrupt cache entry or an unpackable wheel fails that skill over a tool
