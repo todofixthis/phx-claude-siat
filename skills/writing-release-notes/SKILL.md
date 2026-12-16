@@ -244,7 +244,7 @@ pre-release being any `0.y.z` version, or one with a pre-release segment (`4.0.0
 
 ```markdown
 > [!CAUTION]
-> **Alpha software — here be dragons**
+> **Pre-release software — here be dragons**
 > This is an early release. APIs, configuration formats, and CLI flags may change without notice in future versions. Bugs and crashes are possible.
 ```
 
