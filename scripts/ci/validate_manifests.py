@@ -54,7 +54,7 @@ SKILL_ROOTS = (Path("skills"), Path(".agents/skills"))
 WORKFLOW_FILE = Path(".github/workflows/pr.yml")
 
 # What a published skill's text must carry so it reads the same on a harness that
-# substitutes nothing (ADR 039). The sentences are fixed word for word, and compared with
+# substitutes nothing (ADR 041). The sentences are fixed word for word, and compared with
 # whitespace collapsed, so a skill may wrap them to its own line length.
 PUBLISHED_SKILL_ROOT = Path("skills")
 SKILL_DIR_VARIABLE = "CLAUDE_SKILL_DIR"
@@ -293,7 +293,7 @@ def check_skills(repo_root: Path, errors: list) -> None:
 
 
 def check_skill_text(repo_root: Path, errors: list) -> None:
-    """A published skill's text must read the same where no harness rewrites it (ADR 039).
+    """A published skill's text must read the same where no harness rewrites it (ADR 041).
 
     OpenCode and Pi substitute no variable and resolve no plugin prefix, so a skill names
     its own directory and another skill each in one spelling, beside the sentence that

@@ -336,7 +336,7 @@ def touched_paths(event: dict) -> list[Path]:
 def data_directory_mismatch(env: dict) -> str | None:
     """What to tell the person where Claude Code's data directory is not the implied one.
 
-    The skill's commands are never told the data directory (ADR 039): `sync.sh` derives it
+    The skill's commands are never told the data directory (ADR 041): `sync.sh` derives it
     from the plugin cache's path. A hook is handed the real one, so it is the only place
     the two can be compared. None where they agree, where the plugin is not in the cache,
     or where the check itself cannot run: it guards a derivation, and must never cost the

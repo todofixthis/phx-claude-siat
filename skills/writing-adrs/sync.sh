@@ -4,7 +4,7 @@
 #   sh sync.sh [--if-needed | --data-dir | --implied-data-dir]
 #
 # Works out the data directory and the venv from where the plugin sits and what runs it
-# (ADR 039), so no caller names either:
+# (ADR 041), so no caller names either:
 #
 #   - under Claude Code's plugin cache, the venv is DATA/venvs/<plugin version>;
 #   - with OPENCODE or PI_SESSION_ID set, it is DATA/venvs/<plugin version>-<uv.lock
