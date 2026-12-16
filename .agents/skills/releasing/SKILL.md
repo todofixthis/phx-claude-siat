@@ -249,7 +249,7 @@ only way it is current:
   tests in under one skill's configuration and dies on collection. The directory list is
   derived, so a skill that starts shipping a `pyproject.toml` is picked up without
   editing this file — the `SKILLS` entry ADR 005 requires in `pr.yml` is still added by
-  hand (ADR 041).
+  hand (ADR 039).
 
   A failing skill is not always a failing test: `uv run pytest` installs the whole dev
   group first, so a corrupt cache entry or an unpackable wheel fails that skill over a tool
