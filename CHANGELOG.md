@@ -1,5 +1,81 @@
 # Changelog
 
+## 9.3.0 - 2026-12-16
+
+### For phx plugin users
+
+#### Added
+
+- **`phx:dependency-supply-chain-check`** checks a dependency update for a hijacked
+  release before it merges: a GitHub Action pinned to a new digest, or an npm or PyPI
+  package moving to a new version. Your agent runs a bundled tool with five checks. One
+  confirms that each action is pinned to a digest, and that the digest is the commit its
+  version comment's tag points at upstream. Two check an npm or PyPI release's provenance:
+  that it has some, that it covers the files published, and that it names the same
+  repository and workflow as the previous release. Two compare the files of the two
+  releases and flag install-time code that is new or changed. For npm that is the whole
+  package. For PyPI it is the sdist and the one wheel pip would install on the platform
+  you name, so a tampered wheel for another platform passes. The tool reports and changes
+  nothing, and your agent says in its review what each finding means. It covers GitHub
+  Actions and the public npm and PyPI registries, whichever client installs from them,
+  and nothing else: not a private registry or a mirror. It
+  reads provenance without verifying its signature: for that, run `npm audit signatures`
+  for npm, or the `pypi-attestations` tool for PyPI. It needs
+  `python3` 3.10 or newer and `git` on your `PATH`, and network access to
+  `registry.npmjs.org`, `pypi.org` and `github.com`. It uses only the standard library,
+  so you install nothing else. See [the
+  skill](https://github.com/todofixthis/phx-claude-siat/blob/c3360910476fd9bb8341824845174d5bf93dda0e/skills/dependency-supply-chain-check/SKILL.md)
+  for each check and its limits.
+
+#### Changed
+
+- **Pre-release notes now say "Pre-release software", not "Alpha software".**
+  `phx:writing-release-notes` puts a caution block above the notes for a `0.y.z` version
+  or one with a pre-release segment, and its title called betas and release candidates
+  alphas too. Notes you have already published keep the old title.
+- **Dependencies:** the bundled tooling for `phx:creative-commits` now runs on `regex`
+  2026.12.10. You have nothing to do. The tool rebuilds its environment with uv on its
+  first run after the update, which needs network access once.
+
+### For contributors
+
+#### Breaking changes
+
+- **GitHub settings now live in Terraform, under `infra/github/`.** The maintainer applies
+  the rulesets, the release App's bypass on `develop` and the other repository settings
+  through the todofixthis Terraform module. The next apply reverts a change made any other
+  way: the UI, `gh repo edit` or `gh api`. Change a setting by pull request to
+  `infra/github/`, then run `terraform fmt -check -recursive infra` and
+  `terraform -chdir=infra/github init -input=false -backend=false && terraform -chdir=infra/github validate`.
+  If you don't have `terraform`, say so on the pull request. Never run `apply` or `import`.
+  CI checks nothing under `infra/`, so the maintainer plans each such pull request,
+  Renovate's included, before it merges. See [ADR
+  037](https://github.com/todofixthis/phx-claude-siat/blob/c3360910476fd9bb8341824845174d5bf93dda0e/docs/adr/037-manage-this-repository-s-github-settings-with-the-terraform-module.md).
+
+#### Changed
+
+- **CI checks every skill in one `python` job**, not one matrix leg per skill, so the
+  `python (skills/…)` checks become a single `python` check. `gate` now passes only when
+  every job it needs reports `success` or `skipped`, and prints each result. A skill that
+  gains tooling needs an entry in both `SKILLS` and the `changes` job's python filter in
+  `pr.yml`. The manifest check won't catch a missing `SKILLS` entry. A run that concludes
+  `failure` or `cancelled` while `gate` passes reopens [ADR
+  036](https://github.com/todofixthis/phx-claude-siat/blob/c3360910476fd9bb8341824845174d5bf93dda0e/docs/adr/036-keep-the-jobs-gate-needs-matrix-free-and-pass-gate-only-on-success-or-skipped.md),
+  so report it to the maintainer. `AGENTS.md` says how.
+- **Renovate waits three days after a release before offering an update**, so a hijacked
+  release is likely caught first. Lock-file maintenance, updates with no single release
+  such as pins and rollbacks, and todofixthis's own releases skip the wait. Renovate now
+  also rebases a pull request that falls behind `develop`, and updates the Terraform
+  module and provider in `infra/github/`. It never offers a new major of the GitHub
+  provider, which arrives with a module release.
+- **Cutting a release now plans `infra/github/` first.** The `releasing` skill stops if
+  the live settings differ from `develop` or the plan errors. Where the state file or
+  `terraform` is missing, it hands the plan commands to the maintainer and waits until
+  they confirm a clean plan. The `tags-release` ruleset now also blocks a fast-forward
+  move of any tag, so a hand-cut recovery tag can't be moved once pushed.
+- **Dev tooling refreshed:** `black` 26.12.0, `ruff` 0.17.7 and `astral-sh/setup-uv`
+  v10.4.2 in CI. Run `uv sync --locked` at the repo root to match.
+
 ## 9.2.0 - 2026-11-26
 
 ### For phx plugin users
