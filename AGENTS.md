@@ -51,7 +51,7 @@ if `gh run list --branch <branch> --event pull_request --limit 1 --json database
 newer run, watch that one instead, and never rerun the superseded one. Then, when a PR's
 run concludes `failure` or `cancelled` while `gate` passed, report it to the
 maintainer with `gate`'s printed `needs` results, even if a rerun later goes green: it
-reopens ADR 041. A rerun hides earlier attempts from `gh run view <id>`, so check each
+reopens ADR 039. A rerun hides earlier attempts from `gh run view <id>`, so check each
 with `gh run view <id> --attempt <n>`. A job cancelled with no steps run never got a
 runner: run `gh run rerun --failed <id>` once, and report it if it repeats.
 
