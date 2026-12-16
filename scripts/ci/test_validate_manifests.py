@@ -313,6 +313,74 @@ class CheckHooksTests(ManifestTestCase):
         self.assertIn("is not an object", self.check()[0])
 
 
+class CheckSkillTextTests(ManifestTestCase):
+    """Unit tests for ``check_skill_text()``."""
+
+    SKILL = vm.PUBLISHED_SKILL_ROOT / "neutral"
+
+    def check(self, body: str) -> list:
+        """Run the text check over one published skill whose text ends with `body`."""
+        self.write_skill(self.SKILL, body=SKILL_FRONTMATTER.format(name="neutral") + body)
+        return self.errors_from(vm.check_skill_text, self.root)
+
+    def test_accepts_text_that_uses_neither_spelling(self):
+        """A skill naming no variable and no other skill needs neither sentence."""
+        self.assertEqual(self.check("Run `ls`.\n"), [])
+
+    def test_accepts_the_skill_directory_beside_its_sentence(self):
+        """The variable may appear once the sentence says what it stands for."""
+        body = f"{vm.SKILL_DIR_SENTENCE}\n\nRun `python3 ${{CLAUDE_SKILL_DIR}}/tool.py`.\n"
+        self.assertEqual(self.check(body), [])
+
+    def test_accepts_a_sentence_wrapped_across_lines(self):
+        """A skill wraps the sentence to its own line length without failing the match."""
+        wrapped = vm.SKILL_DIR_SENTENCE.replace(" and not ", " and\nnot ")
+        self.assertNotEqual(wrapped, vm.SKILL_DIR_SENTENCE)
+        self.assertEqual(self.check(f"{wrapped}\n\n`${{CLAUDE_SKILL_DIR}}/tool.py`\n"), [])
+
+    def test_reports_the_skill_directory_without_its_sentence(self):
+        """Without the sentence an agent on another harness runs a path under `/`."""
+        (error,) = self.check("Run `python3 ${CLAUDE_SKILL_DIR}/tool.py`.\n")
+        self.assertIn("uses ${CLAUDE_SKILL_DIR} without the sentence", error)
+
+    def test_reports_a_reworded_sentence(self):
+        """The sentence is fixed word for word, so a paraphrase does not count."""
+        reworded = vm.SKILL_DIR_SENTENCE.replace("has not filled it in", "left it alone")
+        (error,) = self.check(f"{reworded}\n\n`${{CLAUDE_SKILL_DIR}}/tool.py`\n")
+        self.assertIn("without the sentence", error)
+
+    def test_reports_any_other_claude_variable(self):
+        """Only the skill's directory has a fallback; any other variable means nothing elsewhere."""
+        for spelling in ("${CLAUDE_PLUGIN_DATA}", "$CLAUDE_PLUGIN_ROOT"):
+            with self.subTest(spelling=spelling):
+                (error,) = self.check(f"Run `tool {spelling}`.\n")
+                self.assertIn("which only Claude Code substitutes", error)
+
+    def test_accepts_a_prefixed_skill_beside_its_sentence(self):
+        """Another skill may be named once the sentence says how the name reads elsewhere."""
+        body = f"{vm.SKILL_NAME_SENTENCE}\n\nThen use `phx:nz-english`.\n"
+        self.assertEqual(self.check(body), [])
+
+    def test_reports_a_prefixed_skill_without_its_sentence(self):
+        """Each plugin whose skills are named here is caught, sentence missing."""
+        for plugin in vm.SKILL_PLUGINS:
+            with self.subTest(plugin=plugin):
+                (error,) = self.check(f"Then use `{plugin}:some-skill`.\n")
+                self.assertIn("names a plugin's skill without the sentence", error)
+
+    def test_ignores_a_colon_pair_that_names_no_plugin(self):
+        """`path:line` and its like are prose, not a skill's name."""
+        self.assertEqual(self.check("Report each hit as `path:line`.\n"), [])
+
+    def test_ignores_project_local_skills(self):
+        """A skill that ships nowhere is read only in Claude Code, and is left alone."""
+        local = vm.SKILL_ROOTS[1] / "local"
+        self.write_skill(
+            local, body=SKILL_FRONTMATTER.format(name="local") + "${CLAUDE_PLUGIN_DATA}\n"
+        )
+        self.assertEqual(self.errors_from(vm.check_skill_text, self.root), [])
+
+
 class CheckSkillsTests(ManifestTestCase):
     """Unit tests for ``check_skills()``."""
 
