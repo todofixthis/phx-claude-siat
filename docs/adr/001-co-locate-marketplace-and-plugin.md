@@ -91,7 +91,7 @@ marketplace, or when stable and latest channels are needed.
 > from the default branch, including the ambiguity between version and commit, on that
 > point only. The decision above stands.
 
-> **Amended by [ADR 036][]:** OpenCode and Pi load the plugin through a `package.json`,
+> **Amended by [ADR 038][]:** OpenCode and Pi load the plugin through a `package.json`,
 > which carries no version, so `plugin.json` stays the only home for it. Pi's changelog
 > notice, which needs one there, is given up. A harness that cannot install or update
 > the plugin without one reopens this decision, and `revisit-when` says so.
@@ -119,4 +119,4 @@ marketplace, or when stable and latest channels are needed.
 
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
-[ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 038]: 038-hand-write-the-harness-adapters-and-validate-them.md

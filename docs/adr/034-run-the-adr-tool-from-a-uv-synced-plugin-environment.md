@@ -223,7 +223,7 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 
 ## Consequences
 
-> **Amended by [ADR 037][]:** on OpenCode and Pi a shim names the data directory, a
+> **Amended by [ADR 039][]:** on OpenCode and Pi a shim names the data directory, a
 > per-user one outside the plugin's checkout, and sets it as `CLAUDE_PLUGIN_DATA` for the
 > hook. That supersedes, for those two harnesses only, the rule above that a plugin
 > loaded from outside the plugin cache uses its checkout's own environment. The decision
@@ -309,7 +309,7 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [ADR 025]: 025-deliver-binding-decisions-by-hook-at-first-touch.md
 [ADR 035]: 035-run-repo-scripts-under-uv-with-declared-dependencies.md
-[ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 039]: 039-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 041]: 041-spell-skill-text-one-way-for-every-harness.md
 [`adr.py`]: ../../skills/writing-adrs/adr.py
 [backlog item]: https://github.com/todofixthis/phx-claude-siat/blob/b314689/docs/backlog/scripts-frontmatter-parser-should-use-pyyaml.md

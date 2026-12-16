@@ -1,23 +1,23 @@
 # An init command would set up a consumer's project and a user's preferences
 
 > Recorded 2026-12-07, at the maintainer's request while planning OpenCode and Pi
-> support. [ADR 037][] and [ADR 038][] each leave one line for it to write.
+> support. [ADR 039][] and [ADR 040][] each leave one line for it to write.
 
 ## What
 
-Add a command that sets the plugin up, on every harness [ADR 036][] supports. Decide its
+Add a command that sets the plugin up, on every harness [ADR 038][] supports. Decide its
 design in an ADR first, because it writes into files the plugin does not own.
 
 At project level it:
 
 - writes the line telling an agent to read `docs/adr/INDEX.md` into the consumer's
-  `AGENTS.md`, which ADR 037 leaves undecided;
+  `AGENTS.md`, which ADR 039 leaves undecided;
 - directs the agent to add the index pre-commit hook and the `check` CI job, following
   that project's own conventions.
 
 At user level it offers the opt-in preferences, written to the harness's global
 instructions file: always commit with `creative-commits`, and chain each superpowers
-skill to its `-conventions` skill (ADR 038).
+skill to its `-conventions` skill (ADR 040).
 
 Three things shape the design:
 
@@ -41,7 +41,7 @@ The command would live under `commands/`, with its deterministic half beside
 - It runs under its harness's name on Claude Code, OpenCode, and Pi.
 
 [ADR 023]: ../adr/023-let-a-shipped-tool-write-what-it-wholly-owns.md
-[ADR 036]: ../adr/036-hand-write-the-harness-adapters-and-validate-them.md
-[ADR 037]: ../adr/037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
-[ADR 038]: ../adr/038-extend-another-plugin-s-skill-without-requiring-it.md
+[ADR 038]: ../adr/038-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 039]: ../adr/039-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 040]: ../adr/040-extend-another-plugin-s-skill-without-requiring-it.md
 [`skills/writing-adrs/`]: ../../skills/writing-adrs/

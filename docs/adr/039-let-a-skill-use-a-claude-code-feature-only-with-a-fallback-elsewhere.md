@@ -6,7 +6,7 @@ summary: A skill may use what only Claude Code provides only if its text says ho
 revisit-when: A skill needs a Claude Code feature for which no fallback an agent can follow exists on a supported harness, or a supported harness runs Claude Code hooks natively, or the ADR tool is ported to a runtime the harnesses embed, or the hooks' cost on a supported harness exceeds the turn budget ADR 034 sets.
 ---
 
-# 037: Let a skill use a Claude Code feature only with a fallback elsewhere
+# 039: Let a skill use a Claude Code feature only with a fallback elsewhere
 
 ## Context
 
@@ -20,7 +20,7 @@ The skills were written for Claude Code, and lean on things only it provides:
   [ADR 003][] has a skill locate its files, `${CLAUDE_PLUGIN_DATA}` in `writing-adrs`,
   and skill names prefixed with a plugin, such as `phx:nz-english`.
 
-[ADR 036][] adds OpenCode and Pi. Each offers some of these in another form and lacks
+[ADR 038][] adds OpenCode and Pi. Each offers some of these in another form and lacks
 others: Pi, for one, has no built-in subagents. Nothing so far says what a skill owes a
 harness that lacks what it uses, and each new skill would otherwise answer that for
 itself. The hooks are the hardest case and the one in hand, so the rest of this Context
@@ -148,7 +148,7 @@ what only Claude Code provides if, on every supported harness:
 2. **Where the feature is code the harness runs, the code exists once.** This is
    Option 2. The logic lives in code no harness owns and takes a harness-neutral input.
    On each other harness that has a counterpart to the feature, the adapter module
-   ([ADR 036][]) carries a thin shim: it
+   ([ADR 038][]) carries a thin shim: it
    decides whether to run, finds the environment, passes the harness's native event in,
    and puts the output where the harness allows. It holds nothing the feature decides.
    The translation between event shapes lives beside the implementation, in its
@@ -222,8 +222,8 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
 - The skills that dispatch subagents or name a built-in tool state condition 1's steps
   in the same pass as the neutral text. On Pi, `writing-adrs`' first review pass is then
   the agent's own, and no longer independent.
-- The shims live in the adapter modules ADR 036 adds. The [backlog item][landing] that
-  ADR 036 opens also holds adding those paths to `scope` here.
+- The shims live in the adapter modules ADR 038 adds. The [backlog item][landing] that
+  ADR 038 opens also holds adding those paths to `scope` here.
 - On OpenCode and Pi a decision arrives appended to a tool's result, where Claude Code
   delivers it as additional context. The text is the same.
 - OpenCode and Pi users need `uv`, as Claude Code users do. ADR 034 reopens if a consumer
@@ -251,7 +251,7 @@ Claude Code substitutes, so that [backlog item][neutral] lands before either ada
 [ADR 025]: 025-deliver-binding-decisions-by-hook-at-first-touch.md
 [ADR 026]: 026-report-findings-by-delta-from-a-session-baseline.md
 [ADR 034]: 034-run-the-adr-tool-from-a-uv-synced-plugin-environment.md
-[ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 038]: 038-hand-write-the-harness-adapters-and-validate-them.md
 [ADR 041]: 041-spell-skill-text-one-way-for-every-harness.md
 [`hook.py`]: ../../skills/writing-adrs/hook.py
 [`hooks.json`]: ../../hooks/hooks.json

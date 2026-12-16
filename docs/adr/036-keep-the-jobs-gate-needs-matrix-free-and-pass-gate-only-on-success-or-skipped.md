@@ -6,7 +6,7 @@ summary: gate passes only when every needs.*.result is success or skipped, and n
 revisit-when: A job gate needs has to run on more than one runner or configuration; GitHub documents needs.<job>.result as reporting a matrix leg cancelled before it got a runner; a run concludes failure or cancelled while gate passes; the python job takes more than 5 minutes.
 ---
 
-# 039: Keep the jobs gate needs matrix-free, and pass gate only on success or skipped
+# 036: Keep the jobs gate needs matrix-free, and pass gate only on success or skipped
 
 ## Context
 

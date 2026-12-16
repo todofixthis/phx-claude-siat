@@ -94,7 +94,7 @@ catalogue before anything fails. The checkpoint guards the review path, not ever
 
 ## Revisit watch
 
-- 2026-12-07: [ADR 038][] weighed a second plugin, holding the skills that extend
+- 2026-12-07: [ADR 040][] weighed a second plugin, holding the skills that extend
   superpowers, and rejected it for a soft dependency inside this plugin. The trigger has
   not fired: the catalogue still advertises one plugin.
 
@@ -104,7 +104,7 @@ catalogue before anything fails. The checkpoint guards the review path, not ever
 [ADR 008]: 008-release-only-x-y-z-versions.md
 [ADR 009]: 009-keep-a-standing-develop-bypass.md
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
-[ADR 038]: 038-extend-another-plugin-s-skill-without-requiring-it.md
+[ADR 040]: 040-extend-another-plugin-s-skill-without-requiring-it.md
 [`release_notes.py`]: ../../scripts/ci/release_notes.py
 [`releasing`]: ../../.agents/skills/releasing/SKILL.md
 [`validate_manifests.py`]: ../../scripts/ci/validate_manifests.py

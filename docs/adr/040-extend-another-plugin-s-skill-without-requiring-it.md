@@ -6,7 +6,7 @@ summary: A phx skill that extends another plugin's skill takes that skill's name
 revisit-when: Every supported harness namespaces skills by plugin, or a conventions skill cannot do its job without the skill it extends.
 ---
 
-# 038: Extend another plugin's skill without requiring it
+# 040: Extend another plugin's skill without requiring it
 
 ## Context
 
@@ -22,7 +22,7 @@ That arrangement has two costs:
   either skill. `receiving-code-review` is mostly pull-request mechanics, which need
   nothing from superpowers.
 - **The shared names collide outside Claude Code.** Claude Code namespaces a skill by its
-  plugin, so `phx:writing-plans` and `superpowers:writing-plans` coexist. [ADR 036][] adds
+  plugin, so `phx:writing-plans` and `superpowers:writing-plans` coexist. [ADR 038][] adds
   OpenCode and Pi, which do not. Pi keeps the first skill it discovers under a name and
   warns about the rest ([Pi's skills documentation][]). OpenCode lets a later source
   replace an earlier one that has the same id, with no warning. With both plugins
@@ -113,7 +113,7 @@ package's by accident on Pi, and nothing here prevents that.
 - Nothing checks this rule. `scope` delivers it to a session that touches `skills/`.
 
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
-[ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 038]: 038-hand-write-the-harness-adapters-and-validate-them.md
 [`AGENTS.md`]: ../../AGENTS.md
 [init]: ../backlog/give-the-plugin-an-init-command.md
 [neutral]: ../backlog/write-skill-text-that-reads-the-same-on-every-harness.md

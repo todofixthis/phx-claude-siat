@@ -6,7 +6,7 @@ summary: Support Claude Code, OpenCode's V2 plugin API and Pi through adapter fi
 revisit-when: A second plugin needs the same adapters, or another harness joins the supported set, or everyharness delivers a plugin's own hooks on OpenCode and Pi.
 ---
 
-# 036: Hand-write the harness adapters and validate them
+# 038: Hand-write the harness adapters and validate them
 
 ## Context
 
@@ -30,7 +30,7 @@ and [toolsmith][] is a plugin built with it. The findings below come from everyh
 ## Options
 
 Options 2 to 4 all bring a JavaScript toolchain into CI, and all need hook delivery
-written for OpenCode and Pi ([ADR 037][]), which everyharness does not have. Neither cost
+written for OpenCode and Pi ([ADR 039][]), which everyharness does not have. Neither cost
 ranks them. Where the hook code can live does.
 
 ### Option 1: Do nothing
@@ -131,7 +131,7 @@ committed OpenCode module is V1 only.
 [ADR 006]: 006-validate-the-declaration-to-catch-mirror-drift.md
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
-[ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 039]: 039-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [backlog item]: ../backlog/land-the-harness-adapters-under-the-decisions-that-bind-them.md
 [everyharness]: https://github.com/prime-radiant-inc/everyharness
 [everyharness#20]: https://github.com/prime-radiant-inc/everyharness/pull/20

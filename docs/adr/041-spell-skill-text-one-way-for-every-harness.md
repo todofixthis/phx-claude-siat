@@ -11,7 +11,7 @@ revisit-when: A supported harness stops telling the agent a loaded skill's direc
 ## Context
 
 Claude Code rewrites three things in a skill's text before the agent reads it, or
-resolves them when the agent acts. [ADR 037][] left all three to this decision, and holds
+resolves them when the agent acts. [ADR 039][] left all three to this decision, and holds
 every new use of per-user state until it is made.
 
 - **`${CLAUDE_SKILL_DIR}`** becomes the skill's directory. `writing-adrs` and
@@ -25,7 +25,7 @@ every new use of per-user state until it is made.
 - **`plugin:skill` names**, such as `phx:nz-english`, name a skill to the Skill tool.
   Five `SKILL.md` files and the note [`hook.py`][] injects use them.
 
-OpenCode and Pi ([ADR 036][]) do none of this. A shell there expands either variable to
+OpenCode and Pi ([ADR 038][]) do none of this. A shell there expands either variable to
 nothing, so `sh "${CLAUDE_SKILL_DIR}/adr.sh"` runs `/adr.sh` and fails, and a skill is
 loaded by its bare name. Both do tell the agent where a loaded skill lives, read from
 source at OpenCode `053b2429` and Pi `33a7ca1`: OpenCode's skill tool returns "Base
@@ -37,7 +37,7 @@ content through its plugin API. Pi reads `SKILL.md` from the package itself: a s
 patch the result of the read for a skill the agent loads, and transform the input for a
 skill invoked as `/skill:name`, which Pi expands with no tool call.
 
-The data directory has a second reader. On OpenCode and Pi, ADR 037 has the shim keep the
+The data directory has a second reader. On OpenCode and Pi, ADR 039 has the shim keep the
 environment in a per-user directory keyed by the plugin's version and `uv.lock`, and
 names no path. A command the agent runs passes through no shim, so the launcher has to
 arrive at the same directory with nothing handed to it. Both harnesses mark the commands
@@ -51,7 +51,7 @@ three.
 ### Option 1: Do nothing
 
 **Pros:** No change to text that works in Claude Code.
-**Cons:** No `writing-adrs` or `nz-english` command runs on OpenCode or Pi, so ADR 037's
+**Cons:** No `writing-adrs` or `nz-english` command runs on OpenCode or Pi, so ADR 039's
 steps for a session without hooks cannot be followed.
 **Risks:** An agent guesses a path, and copies of a skill sit at several guessable ones.
 
@@ -82,7 +82,7 @@ subagent substitutes a wrong but real directory.
 
 **Pros:** Exact substitution everywhere.
 **Cons:** Three routes to keep working, two of them on Pi, each a patch to text in
-flight that ADR 037's shims otherwise never make.
+flight that ADR 039's shims otherwise never make.
 **Risks:** A skill reads correctly by one route and not by another on the same harness,
 and nothing in the text says which the agent got.
 
@@ -101,7 +101,7 @@ is and what runs it. The environment is:
 
 1. under Claude Code's plugin cache, `venvs/<version>` in the data directory, as today;
 2. with `OPENCODE` or `PI_SESSION_ID` set, `venvs/<version>-<checksum>` in the data
-   directory, which is ADR 037's per-user environment: the version is `plugin.json`'s,
+   directory, which is ADR 039's per-user environment: the version is `plugin.json`'s,
    and the checksum is the first field `cksum` prints for `uv.lock`;
 3. otherwise the checkout's own, as ADR 034 decided.
 
@@ -162,7 +162,7 @@ skills carry no plugin prefix, load the skill by the name after the colon.
 **Pros:** Claude Code's Skill tool needs the prefix, and the name still says which plugin
 a skill comes from. One spelling.
 **Cons:** One more sentence in each skill that names another.
-**Risks:** A bare name matches another plugin's skill. [ADR 038][]'s suffix removes the
+**Risks:** A bare name matches another plugin's skill. [ADR 040][]'s suffix removes the
 two collisions known today.
 
 ### Option 9: Bare skill names everywhere
@@ -196,7 +196,7 @@ The first reads correctly once Claude Code has substituted the path into it.
 `creative-commits` moves to `${CLAUDE_SKILL_DIR}`, so one spelling holds across the
 plugin and its small-model subagent gets a substituted path.
 
-Per-user state, which ADR 037 held, follows Option 6. A skill's code that needs it
+Per-user state, which ADR 039 held, follows Option 6. A skill's code that needs it
 resolves the data directory by those four rules and keeps its state beneath it, in a
 directory named for the skill; `hook.py`'s state stays where it is. Where they give
 none, it uses the system's temporary directory, as `hook.py` does. In a Claude Code
@@ -215,7 +215,7 @@ there.
   directory from its environment, where it is also the check on the implied one. Every `writing-adrs`
   command in `SKILL.md` shortens to `sh "${CLAUDE_SKILL_DIR}/adr.sh" <command>`.
 - ADR 034 carries a note: the skill no longer passes the data directory to its launcher.
-  ADR 037 carries one too: its hold is discharged here, its per-user directory is the
+  ADR 039 carries one too: its hold is discharged here, its per-user directory is the
   one named here, and `sync.sh` works out the key and prunes by age.
 - A test fails on a `SKILL.md` that uses `${CLAUDE_SKILL_DIR}` without the first
   sentence, names a `plugin:skill` without the second, or contains any other
@@ -225,16 +225,16 @@ there.
 - ADR 003 stands. Its mechanism, the base directory the harness reports, is what the
   first sentence falls back to.
 - The same pass gives the skills that dispatch a subagent or name a built-in tool the
-  steps ADR 037's first condition asks for, and renames the two skills ADR 038 names.
+  steps ADR 039's first condition asks for, and renames the two skills ADR 040 names.
   The [backlog item][neutral] holding this work is deleted on the branch that finishes
   it.
 
 [ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 022]: 022-ship-the-adr-tooling-and-hooks-with-the-skill.md
 [ADR 034]: 034-run-the-adr-tool-from-a-uv-synced-plugin-environment.md
-[ADR 036]: 036-hand-write-the-harness-adapters-and-validate-them.md
-[ADR 037]: 037-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
-[ADR 038]: 038-extend-another-plugin-s-skill-without-requiring-it.md
+[ADR 038]: 038-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 039]: 039-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 040]: 040-extend-another-plugin-s-skill-without-requiring-it.md
 [`adr.sh`]: ../../skills/writing-adrs/adr.sh
 [`hook.py`]: ../../skills/writing-adrs/hook.py
 [neutral]: ../backlog/write-skill-text-that-reads-the-same-on-every-harness.md
