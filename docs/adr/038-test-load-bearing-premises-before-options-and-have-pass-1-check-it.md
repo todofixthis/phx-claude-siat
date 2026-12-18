@@ -27,7 +27,7 @@ A reviewer-only change would leave the first review round recommending a rewrite
 ### Option 1: Do nothing
 
 **Pros:** No extra words in the skill, and no extra questions for the maintainer.
-**Cons:** In a replay of nine historical decisions (see Decision), the current text reproduced the framing fault, or missed the reframing, in five. Its Pass 1 questioned how an option was rejected in one of the five, and the premise behind the options in none.
+**Cons:** In the first replay, of nine historical decisions (see Decision), the current text reproduced the framing fault, or missed the reframing, in five. Its Pass 1 questioned how an option was rejected in one of the five, and the premise behind the options in none.
 **Risks:** Each such ADR costs a rewrite or a superseding ADR later.
 
 ### Option 2: Add a framing check to Pass 1 only
@@ -87,14 +87,32 @@ The result is weaker than the table looks, in six ways:
 - The Pass 1 check has little evidence of its own. On a first-wording draft of the seed case, its reviewer ranked the unchecked premise minor; the list of material findings was reworded afterwards and not run again. On ADR 015 it raised a contradiction with a prior ADR as material where the current text's reviewer ranked it minor, which is next to the premise and not the premise.
 - The text that ships differs from the text the nine ran on. The rule limiting questions was added because both controls drew three questions each, then checked on one control, which asked none, and on one fault, which asked the one question it needed. Three later reviews of the skill by a reader standing in for its audience changed rules, not only wording: which rule wins when an in-force ADR set the constraint, where dropping a premise is weighed, and what Pass 1 may report. None of that was replayed.
 
-The replay's drafts and reviews were working files and are not kept; the table above names what would reproduce them.
+A second replay, on 2026-12-18, ran the text that ships on six decisions from three repositories the survey had not read, though the survey had read a cookiecutter-py ADR that cites the filters-iso one. A subagent that had not seen the change chose them and wrote their problem statements. A second subagent answered the drafters' questions from a dated record alone. A third scored each pair of drafts against what landed without knowing which text wrote which:
 
-Option 3 is still chosen, on the survey more than the replay. The drafter's half is the part the replay supports. A drafter-only change would save about 300 of the added words and the extra findings, and the replay cannot tell it from Option 3. The reviewer's half is kept because a drafter who misjudges which premise is load-bearing leaves no trace, and the current Pass 1 is worded to accept the frame; the Pass 1 clause of `revisit-when` is there to remove it if it only adds findings. Option 2 fails on the cost it was meant to save. Option 4 is the noise the survey's controls argue against.
+| Sample | Repository and commit | Kind | Current text | New text |
+|---|---|---|---|---|
+| ADR 005, first draft | filters-pydantic `0c06f68` | Fault | Partial | Partial |
+| ADR 013 | cookiecutter-browser-plugin `fef17db` | Reframing | Partial | Match |
+| ADR 012 | cookiecutter-browser-plugin `5a49050` | Control | Match | Match |
+| ADR 009 | cookiecutter-browser-plugin `49f78de` | Control | Partial | Partial |
+| ADR 006 | filters-pydantic `f95ad93` | Control | Match | Match |
+| ADR 005 | filters-iso `f66abad` | Control | Match | Match |
+
+- On the one fault, both drafters named the cause, in a library the same maintainer owns, and kept a local lock. Neither asked whether that library could change, which is the question the new text exists to raise. The current-text draft listed the upstream fix as a rejected option; the new-text draft weighed it only in Decision. Each text's Pass 1 then read the new-text draft, and each raised the unweighed upstream fix as material, with two material findings apiece. That draft names the premise in Context, as the new text asks, so this does not show the current Pass 1 finds a frame the draft leaves unstated.
+- The one gain is the reframing, which the selector marked weak, and it is thin. Both drafts acted on the fact that nothing consumes the template, which came with the request, and both rejected shared machinery. The new-text draft matched what landed on one point, catching up when the maintainer asks, and that phrase came almost word for word from the reply to its question about a move to copier. So this gain also turns on a reply.
+- On two of the four controls the new-text draft spent a question and a paragraph on a premise already on record, and on one of them a fifth option. Both texts asked the same number of questions on each, give or take one, and every control scored the same under both.
+- The six new-text drafts total 7,612 words against 7,024.
+
+This replay also ran once per arm, with one fault and one weak reframing, so it gives no rate. It shows the new text does little harm on decisions whose frame is sound, and it shows no gain on a fault the text was not shaped on. The current text also did better than in the first replay: its fault draft beat the real first draft.
+
+Neither replay's drafts and reviews are kept; they were working files, and the tables above name what would reproduce them.
+
+Option 3 is still chosen, on the survey more than on either replay. The drafter's half is the part they support: every gain, in sample and out, came from a drafter asking about a premise or checking one. A drafter-only change would save about 300 of the added words and the extra findings, and neither replay can tell it from Option 3. The reviewer's half is kept because a drafter who misjudges which premise is load-bearing leaves no trace, and the current Pass 1 asks for assumptions to be stated, not tested. The second replay neither supports nor undercuts that: its one Pass 1 comparison was on a draft that already named the premise. The Pass 1 clause of `revisit-when` is there to remove the reviewer's half if it only adds findings. Option 2 fails on the cost it was meant to save. Option 4 is the noise the survey's controls argue against.
 
 ## Consequences
 
 - An ADR whose premise is the maintainer's to say starts with a question, so drafting can wait on an answer.
-- ADRs drafted with the new text ran 7% longer over the nine samples.
+- ADRs drafted with the new text ran 7% longer over the first replay's nine samples, and 8% longer over the second's six.
 - Pass 1 may report more. On one control, a reviewer with the new text reported six material findings on the new-text draft, against three from the current text's reviewer on its own draft. None was a bare "have you considered not doing this", which the new text rules out as a finding.
 - The check surfaces a premise and its price; the maintainer still decides. The seed case shows a drafter can see the premise and keep it.
 - A hedged premise ("unverified", "presumably") is a Pass 1 finding: the factual-accuracy check gains that sentence.
