@@ -55,7 +55,7 @@ jobs:
               case "$path" in
                   hooks/*|pyproject.toml|uv.lock|scripts/pyproject.toml|\
                   skills/creative-commits/*|skills/dependency-supply-chain-check/*|\
-                  skills/nz-english/*|skills/writing-adrs/*)
+                  skills/mutation-testing/*|skills/nz-english/*|skills/writing-adrs/*)
                       python=true ;;
               esac
               # The scripts/ suite runs here and imports what the lock pins, so the root
@@ -152,6 +152,7 @@ jobs:
       SKILLS: >-
         skills/creative-commits
         skills/dependency-supply-chain-check
+        skills/mutation-testing
         skills/nz-english
         skills/writing-adrs
     steps:
