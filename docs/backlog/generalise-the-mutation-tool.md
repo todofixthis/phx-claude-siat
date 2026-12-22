@@ -364,7 +364,7 @@ names another ADR.
    module or discovers tests, and a test pins unittest's ERROR line to each supported
    Python version.
 3. Decision first, as a revision of
-   `docs/adr/039-apply-the-memory-cap-only-where-the-system-accepts-it.md`, which records
+   `docs/adr/039-apply-a-resource-cap-only-where-the-system-accepts-it.md`, which records
    the supported platforms. Then the tool runs on Windows, or refuses there with a message
    rather than an import error, shown by a test. Every `pr.yml` job runs on Linux today,
    so a job on Windows that runs that test is part of done.
@@ -401,7 +401,7 @@ names another ADR.
 18. Two parts, each done on its own. A `pr.yml` job on macOS runs the skill's whole
     suite. The watchdog is decision first, as a new ADR
     that supersedes
-    `docs/adr/039-apply-the-memory-cap-only-where-the-system-accepts-it.md`; then a suite
+    `docs/adr/039-apply-a-resource-cap-only-where-the-system-accepts-it.md`; then a suite
     on macOS whose footprint passes the cap is stopped and the verdict names the memory
     cap, shown by a test, and `SKILL.md` and the drift test describe the bound each
     platform has.

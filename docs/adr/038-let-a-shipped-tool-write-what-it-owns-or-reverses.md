@@ -261,7 +261,7 @@ name exist.
 [ADR 011]: 011-make-scripts-a-package.md
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
-[ADR 039]: 039-apply-the-memory-cap-only-where-the-system-accepts-it.md
+[ADR 039]: 039-apply-a-resource-cap-only-where-the-system-accepts-it.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [the backlog item on generalising the tool]: ../backlog/generalise-the-mutation-tool.md
