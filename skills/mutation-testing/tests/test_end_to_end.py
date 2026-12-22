@@ -97,6 +97,9 @@ COVERED_CASE = (
 HANG_TEST_NAME = "test_hang.py"
 HANG_SECONDS = 30
 
+# How long the hook holds up the delete of the ref: longer than a signal takes to arrive.
+SLOW_RELEASE_SECONDS = 1
+
 # The bound on a whole run of the tool: two short suites and a restore.
 TOOL_TIMEOUT_SECONDS = 120.0
 
@@ -587,6 +590,81 @@ class BytecodeTests(ProjectTestCase):
         printed = self.kill_mid_run(self.project)
         self.run_from_elsewhere(self.printed_commands(printed))
         self.assertEqual(self.run_suite().returncode, 0)
+
+
+class SlowReleaseTests(ProjectTestCase):
+    """A signal to the tool's whole process group while Git deletes the ref."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.releasing = self.scratch / "releasing"
+        hook = self.project / ".git" / "hooks" / "reference-transaction"
+        hook.parent.mkdir(exist_ok=True)
+        # A delete is the transaction whose new value is all zeros.
+        hook.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = prepared ] || exit 0\n'
+            "while read -r _ new ref; do\n"
+            '    case "$ref" in\n'
+            f"    {mutate.REF_PREFIX}*)\n"
+            '        [ -n "$(printf %s "$new" | tr -d 0)" ] && continue\n'
+            f"        touch '{self.releasing}'\n"
+            f"        sleep {SLOW_RELEASE_SECONDS}\n"
+            "        ;;\n"
+            "    esac\n"
+            "done\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+
+    def test_the_slowed_release_still_gives_a_verdict(self):
+        """The case below rests on the hook acting, and on the run passing without a signal."""
+        result = self.mutate_calc(COVERED_ANCHOR, DISABLED)
+        self.assertEqual(
+            (result.returncode, self.releasing.exists(), self.refs()),
+            (mutate.EXIT_CAUGHT, True, []),
+        )
+
+    def test_signal_to_the_process_group_during_a_slow_release_still_deletes_the_ref(self):
+        """A Ctrl-C reaches every process in the terminal's foreground group: Git must live
+        to delete the ref, and the tool must then exit by the signal, with no verdict."""
+        log = self.scratch / "tool.stdout"
+        with log.open("wb") as stdout:
+            tool = subprocess.Popen(
+                self.tool_command(
+                    "--file",
+                    str(self.calc),
+                    "--anchor",
+                    COVERED_ANCHOR,
+                    "--with",
+                    DISABLED,
+                    "--",
+                    *self.suite,
+                ),
+                env=self.environment(),
+                # The test starts no threads, so a preexec_fn is safe here.
+                preexec_fn=reset_signals,  # noqa: PLW1509
+                # A group of its own, so the signal cannot reach the test runner.
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=subprocess.DEVNULL,
+            )
+        self.addCleanup(tool.wait, WAIT_SECONDS)
+        self.addCleanup(tool.kill)
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not self.releasing.exists():
+            if tool.poll() is not None:
+                self.fail(f"the tool exited {tool.returncode} before it released the ref")
+            if time.monotonic() >= deadline:
+                self.fail("the tool never came to release the ref")
+            time.sleep(0.02)
+        os.killpg(tool.pid, signal.SIGINT)
+        tool.wait(timeout=WAIT_SECONDS)
+        self.assertEqual(
+            (tool.returncode, log.read_bytes(), self.refs(), self.calc_bytes()),
+            (128 + signal.SIGINT, b"", [], CALC_SOURCE.encode()),
+        )
 
 
 class RecoveryTests(ProjectTestCase):

@@ -368,6 +368,10 @@ def git(
             capture_output=True,
             check=False,
             env=environment,
+            # A Ctrl-C goes to the terminal's whole foreground group, and must not kill
+            # the Git command that releases the ref. A group alone is not enough: a filter
+            # or hook that prompts on the terminal from a background group is stopped.
+            start_new_session=True,
         )
     except FileNotFoundError as error:
         raise Refusal(git_missing_message()) from error
@@ -725,17 +729,34 @@ class NotRestored(Exception):
     """
 
 
-class Interrupted(BaseException):
-    """A signal the tool catches arrived; `number` is that signal's.
-
-    Derived from `BaseException`, so no `except Exception` on the way out swallows it and
-    every `finally` runs: those stop the test command, put the file back and release the
-    ref.
-    """
+class Interrupted(Exception):
+    """A signal the tool catches arrived; `number` is that signal's."""
 
     def __init__(self, number: int) -> None:
         super().__init__(number)
         self.number = number
+
+
+@dataclasses.dataclass
+class Stop:
+    """The number of the last caught signal that arrived, or None where none has."""
+
+    number: int | None = None
+
+
+def record_signal(stop: Stop, number: int, _frame: FrameType | None) -> None:
+    """Store `number` in `stop`: the handler for every signal the tool catches.
+
+    Never raises. The signal lands on any line, the write that puts the file back
+    included, so the run reads what is stored at points where it can stop instead.
+    """
+    stop.number = number
+
+
+def raise_if_stopped(stop: Stop | None) -> None:
+    """Raise `Interrupted` where `stop` holds a signal; return where it is None or empty."""
+    if stop is not None and stop.number is not None:
+        raise Interrupted(stop.number)
 
 
 def find_occurrences(haystack: str, needle: str) -> list[int]:
@@ -975,14 +996,8 @@ def bound_child(memory: bool) -> None:
     set_capped_limit(resource.RLIMIT_CPU, CPU_LIMIT_SECONDS)
 
 
-def start_child(mask: set[signal.Signals], memory: bool) -> None:
-    """Run in the child before the test command: set its signal mask to `mask`, then cap it.
-
-    The tool blocks the signals it catches while it forks, and a mask is inherited through
-    the fork and the exec, so without this the test command would never see an interrupt.
-    `memory` is passed to `bound_child`.
-    """
-    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+def start_child(memory: bool) -> None:
+    """Run in the child before the test command: cap it. `memory` is for `bound_child`."""
     bound_child(memory)
 
 
@@ -994,14 +1009,13 @@ def probe_starts(memory: bool) -> bool:
     a failure; one that times out is killed. The caps are set in that child only, so the
     tool's own limits are never touched.
     """
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
         probe = subprocess.run(
             (sys.executable, "-c", PROBE_SCRIPT),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            preexec_fn=functools.partial(start_child, mask, memory),
+            preexec_fn=functools.partial(start_child, memory),
             check=False,
             timeout=PROBE_TIMEOUT_SECONDS,
         )
@@ -1085,7 +1099,9 @@ class OutputTail:
         return DROPPED_HEAD_NOTE + data.decode("utf-8", "replace")
 
 
-def read_until_exit(process: subprocess.Popen, timeout: float) -> tuple[bool, str, str]:
+def read_until_exit(
+    process: subprocess.Popen, timeout: float, stop: Stop | None = None
+) -> tuple[bool, str, str]:
     """Read the child's two pipes until it exits or `timeout` passes; then stop its group.
 
     Returns whether it timed out, and the end of what it wrote to stdout and to stderr.
@@ -1098,6 +1114,9 @@ def read_until_exit(process: subprocess.Popen, timeout: float) -> tuple[bool, st
     Once the child has exited or the deadline has passed, its process group is stopped,
     before the child is reaped and while the group ID is still its own. Reading then goes
     on until end-of-file, and no longer than `DRAIN_GRACE_SECONDS`.
+
+    A signal stored in `stop` ends the wait as the deadline does. Raises `Interrupted` for
+    it, or for one that arrives while the last output is read, once the group is stopped.
     """
     tails = {
         process.stdout.fileno(): OutputTail(OUTPUT_CAPTURE_BYTES),
@@ -1117,7 +1136,8 @@ def read_until_exit(process: subprocess.Popen, timeout: float) -> tuple[bool, st
                 # Only where it has not exited: a suite that finished as the deadline fell
                 # has a result.
                 timed_out = not exited and now >= deadline
-                if exited or timed_out:
+                stopped = stop is not None and stop.number is not None
+                if exited or timed_out or stopped:
                     stop_group(process)
                     drain_until = now + DRAIN_GRACE_SECONDS
             if drain_until is None:
@@ -1137,6 +1157,7 @@ def read_until_exit(process: subprocess.Popen, timeout: float) -> tuple[bool, st
                     tails[key.fd].add(data)
                 else:
                     selector.unregister(key.fd)
+    raise_if_stopped(stop)
     stdout, stderr = (tail.text() for tail in tails.values())
     return timed_out, stdout, stderr
 
@@ -1148,6 +1169,7 @@ def run_tests(
     memory_cap: bool,
     started: Callable[[subprocess.Popen], None] | None = None,
     extra_env: Mapping[str, str] | None = None,
+    stop: Stop | None = None,
 ) -> tuple[int | None, str, str]:
     """Run the suite, returning its exit code (None on a timeout), its stdout and its stderr.
 
@@ -1172,9 +1194,10 @@ def run_tests(
     at once, not wait out the timeout on the tool's own stdin.
 
     `started` receives the child once it exists, for a caller that needs to reach it.
-    However this exits, a caught signal's `Interrupted` included, the child's process
-    group is stopped: an interrupt must not leave the suite running in a session of its
-    own, and a suite that has finished must not leave a process running the mutated code.
+    However this exits, the `Interrupted` raised for a signal stored in `stop` included, the
+    child's process group is stopped: an interrupt must not leave the suite running in a
+    session of its own, and a suite that has finished must not leave a process running the
+    mutated code.
 
     `extra_env` adds variables to the child's environment; it cannot override the ones
     this function sets itself.
@@ -1186,47 +1209,36 @@ def run_tests(
     # Its own session, so a timeout can kill the whole group: `uv run` spawns the
     # interpreter rather than exec'ing it, and SIGKILL to `uv` alone orphans the suite.
     # preexec_fn is unsafe only alongside threads, and this process starts none.
-    process = None
-    # The caught signals are blocked while the child is made. `Popen` runs Python after
-    # the fork, so a handler raising `Interrupted` in there would leave a child that no
-    # variable names and `stop_group` never reaches. The mask is set back as soon as
-    # `process` is bound, inside the `try` that stops the group, since that call is where
-    # a signal that arrived meanwhile raises. The child sets its own mask back.
-    earlier = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
-        try:
-            signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT_SIGNALS)
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                preexec_fn=functools.partial(start_child, earlier, memory_cap),  # noqa: PLW1509
-                start_new_session=True,
-                # Colour codes on the `FAIL:` line would hide a real catch from
-                # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.
-                env=os.environ
-                | dict(extra_env or {})
-                | {
-                    RECURSION_FLAG: json.dumps(list(command)),
-                    "PYTHON_COLORS": "0",
-                    "NO_COLOR": "1",
-                },
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            raise CommandNotStarted(error) from error
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, earlier)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            preexec_fn=functools.partial(start_child, memory_cap),  # noqa: PLW1509
+            start_new_session=True,
+            # Colour codes on the `FAIL:` line would hide a real catch from
+            # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.
+            env=os.environ
+            | dict(extra_env or {})
+            | {
+                RECURSION_FLAG: json.dumps(list(command)),
+                "PYTHON_COLORS": "0",
+                "NO_COLOR": "1",
+            },
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CommandNotStarted(error) from error
+    try:
         if started is not None:
             started(process)
-        timed_out, stdout, stderr = read_until_exit(process, timeout)
+        timed_out, stdout, stderr = read_until_exit(process, timeout, stop)
         # After its group was stopped, so the group ID was the child's own until here.
         code = process.wait()
     finally:
-        if process is not None:
-            stop_group(process)
-            process.stdout.close()
-            process.stderr.close()
+        stop_group(process)
+        process.stdout.close()
+        process.stderr.close()
     if timed_out:
         return None, stdout, f"{stderr}\ntimed out after {timeout:g}s without finishing\n"
     return code, stdout, stderr
@@ -1265,6 +1277,7 @@ def check_baseline(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
     memory_cap: bool,
+    stop: Stop | None = None,
 ) -> tuple[int, int]:
     """Run the command once on the unmutated source, refusing where it does not pass.
 
@@ -1277,11 +1290,11 @@ def check_baseline(
 
     Where the command failed, ended as the CPU cap ends it, or printed no `Ran N tests` line,
     the end of its output goes to stderr first: the refusal says that it failed, and only
-    the output says why. `memory_cap` is passed to `run_tests`, and only where it is set
-    does a failing suite's refusal name that cap as the likely cause.
+    the output says why. `memory_cap` and `stop` are passed to `run_tests`, and only where
+    `memory_cap` is set does a failing suite's refusal name that cap as the likely cause.
     """
     try:
-        code, stdout, stderr = run_tests(command, timeout, memory_cap=memory_cap)
+        code, stdout, stderr = run_tests(command, timeout, memory_cap=memory_cap, stop=stop)
     except CommandNotStarted as error:
         raise Refusal(
             f"the test command could not be started ({error}); nothing was mutated. Check "
@@ -1488,16 +1501,6 @@ def ignore_caught_signals() -> None:
         signal.signal(caught, signal.SIG_IGN)
 
 
-def raise_interrupted(number: int, _frame: FrameType | None) -> None:
-    """Ignore the caught signals from here on, then raise `Interrupted` for this one.
-
-    Ignored first, so no second signal interrupts the `finally` blocks that stop the test
-    command, put the file back and release the ref. `reinstate_handlers` undoes it.
-    """
-    ignore_caught_signals()
-    raise Interrupted(number)
-
-
 def reinstate_handlers(previous: dict[int, SignalHandler]) -> None:
     """Put back the handlers `install_handlers` replaced."""
     for number, handler in previous.items():
@@ -1545,68 +1548,6 @@ def file_lock(path: Path) -> Iterator[None]:
         os.close(descriptor)
 
 
-@dataclasses.dataclass
-class Progress:
-    """How far a run is from leaving the work tree as it found it.
-
-    `restored` is whether the file holds what its owner left: true until the mutating
-    write, and again once the file is put back. `released` is whether the work tree's ref
-    is none of this run's: true until the claim, and again once the ref is deleted. Kept
-    in one object so that a second pass through `put_back_and_release`, made after a
-    signal, does only what the first left undone.
-    """
-
-    restored: bool = True
-    released: bool = True
-
-
-def put_back_and_release(
-    tracked: Tracked,
-    snapshot: str,
-    original: bytes,
-    mtime_ns: int,
-    progress: Progress,
-    *,
-    warn: bool,
-) -> None:
-    """Put the file back unless it is, then release the ref unless it is, with signals blocked.
-
-    The caught signals are blocked for the whole of it, and the earlier mask is set back
-    afterwards, so none lands inside the write, which opens by truncating the file, nor
-    between the write and the release. A signal that arrives meanwhile is delivered as
-    the mask is set back, once the file is back and the ref is gone, and raises
-    `Interrupted` from here.
-
-    `progress` says what is left to do and is updated as each step finishes, before the
-    mask is set back. A step it records as done is never done again: writing the file a
-    second time would truncate a file that is already right, after the ref that could
-    restore it has gone. `warn` is passed to `put_back`.
-
-    Where the write fails the ref is kept, as the only way back, and `NotRestored` gives
-    the commands. Whatever fails in here stands: an `Interrupted` raised as the mask is
-    set back is dropped, so the exit says what was left behind and not which signal came.
-    """
-    # Read first and changed inside the `try`, so the mask is set back even where a
-    # signal that was already waiting raises from the call that blocks.
-    earlier = signal.pthread_sigmask(signal.SIG_BLOCK, ())
-    try:
-        signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT_SIGNALS)
-        if not progress.restored:
-            try:
-                put_back(tracked.path, original, mtime_ns, warn=warn)
-            except OSError as error:
-                raise NotRestored(not_put_back_message(tracked, error)) from error
-            progress.restored = True
-        if not progress.released:
-            release_ref(tracked, snapshot)
-            progress.released = True
-    except BaseException:
-        with contextlib.suppress(Interrupted):
-            signal.pthread_sigmask(signal.SIG_SETMASK, earlier)
-        raise
-    signal.pthread_sigmask(signal.SIG_SETMASK, earlier)
-
-
 def run_claimed(
     tracked: Tracked,
     snapshot: str,
@@ -1616,31 +1557,35 @@ def run_claimed(
     command: tuple[str, ...],
     *,
     memory_cap: bool,
+    stop: Stop,
 ) -> tuple[int | None, str, str, tuple[int, int]]:
     """Claim the ref, run the baseline, write `mutated`, run the tests, put `original` back.
 
     Returns the mutated run's exit code, stdout and stderr, and the baseline's counts,
     for `report`. The caller holds the lock on the file and has installed the handlers.
-    `memory_cap` is passed to both runs.
+    `memory_cap` and `stop` are passed to both runs.
 
     However this exits once the claim is made, the file is back and the ref is released,
-    or the ref is kept and `NotRestored` says how to recover. The put-back and the release
-    are one section, so nothing releases the ref over a file still mutated.
+    or the ref is kept and `NotRestored` says how to recover. A claim that fails holds
+    nothing, so it raises from outside the `try`.
+
+    A signal the handlers stored in `stop` raises `Interrupted` from fixed points, the last
+    of them after the release: a run stopped while it puts the file back gives no verdict.
     """
     path = tracked.path
-    progress = Progress()
-    # Whether `claim_ref` has yet to return, so the ref may or may not be this run's.
-    claiming = True
+    # Whether the mutating write began, so the file may not hold what its owner left.
+    written = False
     # Whether the test command may have run against the mutation.
     tested = False
+    claim_ref(tracked, snapshot)
+    # Nothing goes between the claim and the `try`: raising there would leave the ref.
     try:
-        claim_ref(tracked, snapshot)
-        claiming = False
-        progress.released = False
+        raise_if_stopped(stop)
         print_stderr(
             f"{KILLED_RUN_NOTE}\n{recovery_text(tracked.top, tracked.ref, tracked.relative)}"
         )
-        baseline = check_baseline(command, memory_cap=memory_cap)
+        baseline = check_baseline(command, memory_cap=memory_cap, stop=stop)
+        raise_if_stopped(stop)
         try:
             unchanged = path.read_bytes() == original
         except FileNotFoundError:
@@ -1649,14 +1594,13 @@ def run_claimed(
             raise Refusal(
                 f"{path} changed or was deleted while the baseline ran; nothing was mutated"
             )
-        # Set before the write, so a signal landing inside it still puts the file back.
-        progress.restored = False
+        raise_if_stopped(stop)
+        # Set before the write, which can fail with the file already truncated.
+        written = True
         path.write_bytes(mutated)
-        tested = True
         try:
             set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
         except OSError as error:
-            tested = False
             raise Refusal(
                 f"cannot set the modification time of {path} ({error}), which the tool "
                 "needs to keep stale bytecode from running; the file was put back and "
@@ -1664,9 +1608,13 @@ def run_claimed(
             ) from error
         # Bytecode compiled from the mutation is not written, so no later run can find
         # it; the restored modification time covers a cache written all the same.
+        tested = True
         try:
             code, stdout, stderr = run_tests(
-                command, memory_cap=memory_cap, extra_env={"PYTHONDONTWRITEBYTECODE": "1"}
+                command,
+                memory_cap=memory_cap,
+                extra_env={"PYTHONDONTWRITEBYTECODE": "1"},
+                stop=stop,
             )
         except CommandNotStarted as error:
             # A refusal, as at the baseline; the `finally` below puts the file back.
@@ -1675,19 +1623,14 @@ def run_claimed(
                 "the file was put back and nothing was tested. Run this again"
             ) from error
     finally:
-        # The claim refused, or a signal cut it short. The ref is this run's only where it
-        # points at this run's snapshot; any other ref is another run's way back.
-        if claiming and ref_target(tracked) == snapshot:
-            progress.released = False
-        try:
-            put_back_and_release(tracked, snapshot, original, mtime_ns, progress, warn=tested)
-        except Interrupted:
-            # The signal landed before the section had blocked it, or was delivered as
-            # the section ended. The handler has set the caught signals to be ignored, so
-            # this second pass cannot be interrupted; it does only what `progress` says
-            # is left, which is nothing where the first pass finished.
-            put_back_and_release(tracked, snapshot, original, mtime_ns, progress, warn=tested)
-            raise
+        if written:
+            try:
+                put_back(path, original, mtime_ns, warn=tested)
+            except OSError as error:
+                # The ref is kept, as the only way back.
+                raise NotRestored(not_put_back_message(tracked, error)) from error
+        release_ref(tracked, snapshot)
+    raise_if_stopped(stop)
     return code, stdout, stderr, baseline
 
 
@@ -1719,13 +1662,21 @@ def mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...]) 
         memory_cap = memory_cap_applies()
         if not memory_cap:
             print_stderr(MEMORY_CAP_REJECTED_NOTE)
+        stop = Stop()
         previous: dict[int, SignalHandler] = {}
         try:
             # Installed before the claim, so from the moment the ref exists a signal
             # releases it, and long before the write, so the file is put back too.
-            install_handlers(raise_interrupted, previous)
+            install_handlers(functools.partial(record_signal, stop), previous)
             code, stdout, stderr, baseline = run_claimed(
-                tracked, snapshot, original, mutated, mtime_ns, command, memory_cap=memory_cap
+                tracked,
+                snapshot,
+                original,
+                mutated,
+                mtime_ns,
+                command,
+                memory_cap=memory_cap,
+                stop=stop,
             )
         finally:
             reinstate_handlers(previous)
