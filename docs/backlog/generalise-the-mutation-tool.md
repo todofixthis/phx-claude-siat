@@ -11,8 +11,10 @@
 > added from the rework's design. The rework's final fix wave closed the item on the
 > narrow exception handler in `unexpected_failure_message` and deleted it, renumbering
 > the items after it. The skill's design listed items 1 to 8, its build and reviews found
-> items 9 to 21, and the rework's design added items 22 to 24. Not a GitHub issue
-> (ADR 020).
+> items 9 to 21, and the rework's design added items 22 to 24. Updated 2026-12-22, when
+> the signal handling was simplified: items 25 and 26 were added, and "Approaches tried
+> for the bytecode items" records two mechanisms that were built or designed and then
+> dropped. Not a GitHub issue (ADR 020).
 
 ## What
 
@@ -203,13 +205,106 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     file's cached bytecode under `__pycache__` after the restore. That step misses a
     cache that `PYTHONPYCACHEPREFIX` moves elsewhere, and no test covers it.
 
+Found on 2026-12-22, when the signal handlers changed from raising to storing the signal:
+
+25. Three late signals end with an exit code that is not `128` plus the signal's number.
+    In each, the file is as it was and the run leaves no ref of its own. A signal that
+    arrives while `claim_ref` in `mutate.py` is refusing leaves the refusal's exit `2`. So does one that
+    arrives between the last poll in `run_claimed` and `reinstate_handlers` while a
+    refusal is in flight. A `SIGINT` that arrives after `main` returns is handled by
+    CPython, which exits `1` after the tool has printed its verdict; a script with none of
+    the tool's code does the same. Exit `1` means "not caught", so a caller that reads
+    only the exit code can misread that run. A fuzz of 800 runs under paired signals
+    produced it once.
+26. A caught signal waits for the Git command in progress. `git` in `mutate.py` keeps
+    the caught signals blocked in the tool until the Git command exits, and runs Git in a
+    session of its own, so that a Ctrl-C sent to the terminal's group cannot kill the
+    command that releases the ref. The block in the tool is what makes the signal wait.
+    So a hook or a content filter of the consumer's that holds a Git command up also
+    holds the signal up: with a 6-second smudge filter, Ctrl-C ended the tool in 0.02
+    seconds before commit `4be42ea` and ends it in 6 seconds from commit `f035fd6`. A filter that never returns leaves only
+    `SIGKILL`. `cat-file --filters` runs before the ref is claimed, so nothing is left
+    behind in that case.
+
+## Approaches tried for the bytecode items
+
+Items 9, 11 and 24 share one cause: the tool keeps stale bytecode out by setting the
+mutated file's modification time, which only the file's owner can do, and which a restore
+by `git restore` does not reproduce. Two replacements were tried on 2026-12-22. Neither
+shipped, and what each cost is recorded here so the next attempt does not repeat it.
+
+### A separate bytecode directory
+
+**The idea.** Run the mutated suite with `PYTHONPYCACHEPREFIX` set to a scratch
+directory, so it neither reads nor writes bytecode in the tree.
+
+**What held.** On Python 3.13, and through `uv run` on 3.14, a run with the variable set
+ignored stale bytecode in the tree, both timestamp-based and unchecked hash-based. It
+would have closed item 9 as well.
+
+**Why it was dropped at design review.**
+
+- With `PYTHONDONTWRITEBYTECODE` also set, every Python start recompiled the standard
+  library: a start went from about 110 ms to about 500 ms.
+- A suite that asserts on `__pycache__` paths fails under it.
+- A test command that drops the environment, as `python -I` or `-E` does, loses the
+  variable, which is the same case items 9 and 24 already fail on.
+- The scratch directory has to live somewhere, and ADR 038 lets the tool keep no state
+  outside the repository.
+
+The prefix without `PYTHONDONTWRITEBYTECODE` was not measured. It would let the scratch
+directory cache the standard library after the first start.
+
+### Each write in a new whole second
+
+**The idea.** Stop choosing modification times. After the mutating write, wait until the
+file's time is in a later whole second than the original's. After the put-back, wait
+until it is in a later second than the mutated file's. Setting a file's time to now needs
+write access only, so the ownership refusal goes (item 11). It was also meant to cover a
+restore by `git restore` (item 24), and did not: see below.
+
+**What held.** A prototype caught a same-length mutation written in the original's own
+second 6 times out of 6, where the same test without any handling reported a false
+`MISSED` 6 times out of 6. The built version passed its two end-to-end tests 20 times
+out of 20. CPython checks the source's size as well as its time, so the wait is needed
+only where the mutation has the same length as the original; that held on Python 3.12,
+3.13 and 3.14.
+
+**Why it was reverted after two review rounds.**
+
+- `mutate.py` ended 30 lines longer than with the offset, not shorter. Handling a time
+  that will not advance costs about what the offset code did.
+- The tool's own suite went from 48 seconds to 107, and to about 70 once different-length
+  mutations skipped the wait. A real run on a sub-second suite waited about a second
+  more.
+- Each review found a new case. A test command that sets the mutated file's time and
+  then imports it in a child with an empty environment left bytecode that survived the
+  put-back: the tool reported `CAUGHT`, the source was back, and a later import ran the
+  mutation, with no warning. The offset mechanism passed the same test. The fix was to
+  read the time again before the put-back, which left a further case, reasoned and not
+  reproduced, for a time set in the future.
+- Whole seconds must be taken as `importlib` takes them, `int(st_mtime)`. Floor division
+  of `st_mtime_ns` disagrees for a time in about the last 120 ns of a second.
+- Without the ownership check, a file owned by another user in a sticky directory can be
+  mutated but not recovered: `git restore` cannot replace it.
+- It added a refusal, for a time that never advances, and a warning after the put-back.
+- It narrowed item 24 without closing it. The tool can make its own put-back wait, but
+  not a restore by `git restore` after a kill, and a restore in the same second as the
+  mutating write still matches the cached bytecode.
+
+**What that leaves.** The offset stays. A fix for item 9 has to stop the mutated run
+reading bytecode at all, and survive a scrubbed environment; an approach that never
+writes the consumer's file, as
+`docs/backlog/investigate-not-editing-the-file-in-place.md` investigates, removes all
+three items at once.
+
 ## Why it is still worth doing
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 24 are cases where the tool's verdict, its clean-up or its report is
+stops. Items 9 to 26 are cases where the tool's verdict, its clean-up or its report is
 wrong or thin on the platforms it supports. Items 9, 20, 22, 23 and 24 can produce a wrong
-verdict, and item 18 leaves a runaway mutation on a Mac with no memory bound. The rest
+verdict, item 25 an exit code that reads as one, and item 18 leaves a runaway mutation on a Mac with no memory bound. The rest
 leave a process, a refusal or a message to deal with.
 
 ## Complications
@@ -299,6 +394,11 @@ names another ADR.
 24. After a run killed with `SIGKILL` and the recovery `SKILL.md` gives, no bytecode
     compiled from the mutation can run, shown by a test that writes such bytecode and
     lands the restore in the mutated file's second.
+25. Each of item 25's three cases ends with exit `128` plus the signal's number, shown by
+    a test. A case that cannot is named in `SKILL.md` beside the exit codes instead.
+26. A caught signal ends the tool within a stated bound while a Git command of the tool's
+    is held up by a hook or filter, with the ref still released, or the wait stays and
+    `SKILL.md` names it.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
