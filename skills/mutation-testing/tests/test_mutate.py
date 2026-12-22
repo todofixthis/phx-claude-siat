@@ -3137,7 +3137,9 @@ class SignalTests(ToolProcessTestCase):
         "Path.write_bytes = write_then_stop",
     )
 
-    def drive(self, *setup: str) -> subprocess.CompletedProcess:
+    def drive(
+        self, *setup: str, command: tuple[str, ...] = PASSES
+    ) -> subprocess.CompletedProcess:
         """Run `mutate.main` on the fixture in a subprocess, after the `setup` lines.
 
         The driver is a process of its own because the tests that use it raise a real
@@ -3145,7 +3147,7 @@ class SignalTests(ToolProcessTestCase):
         returns. `setup` may use `mutate`, `signal`, `Path` and `unittest.mock`.
         """
         arguments = ["--file", str(self.path), "--anchor", TARGET]
-        arguments += ["--with", TARGET_REPLACEMENT, "--", *PASSES]
+        arguments += ["--with", TARGET_REPLACEMENT, "--", *command]
         driver = "\n".join(
             [
                 "import os, signal, sys, unittest.mock",
@@ -3259,6 +3261,43 @@ class SignalTests(ToolProcessTestCase):
         self.assertEqual(
             (driven.returncode, self.source(), "the ref was not deleted" in driven.stderr),
             (EXIT_NOT_RESTORED, SOURCE, True),
+            driven.stderr,
+        )
+
+    def test_a_signal_during_the_release_wins_over_a_refusal(self):
+        """The refusal is on its way out when the signal comes: the caller stopped the run,
+        so the exit names the signal, and not a fault in the test command."""
+        driven = self.drive(
+            "release_ref = mutate.release_ref",
+            "def release_then_signal(tracked, snapshot):",
+            "    release_ref(tracked, snapshot)",
+            "    signal.raise_signal(signal.SIGTERM)",
+            "mutate.release_ref = release_then_signal",
+            command=FAILS,
+        )
+        self.assertEqual(
+            (
+                driven.returncode,
+                "stopped by signal SIGTERM" in driven.stderr,
+                self.source(),
+                self.refs(),
+            ),
+            (128 + signal.SIGTERM, True, SOURCE, []),
+            driven.stderr,
+        )
+
+    def test_a_signal_as_the_handlers_are_put_back_gives_no_verdict(self):
+        """The last signal the handlers store has no later look to find it but this one."""
+        driven = self.drive(
+            "reinstate_handlers = mutate.reinstate_handlers",
+            "def signal_then_reinstate(previous):",
+            "    signal.raise_signal(signal.SIGTERM)",
+            "    reinstate_handlers(previous)",
+            "mutate.reinstate_handlers = signal_then_reinstate",
+        )
+        self.assertEqual(
+            (driven.returncode, driven.stdout, self.source(), self.refs()),
+            (128 + signal.SIGTERM, "", SOURCE, []),
             driven.stderr,
         )
 
@@ -3974,6 +4013,19 @@ class GitTests(GitRepoTestCase):
         with unittest.mock.patch("mutate.subprocess.run", side_effect=run_recording):
             git(self.repo, "status")
         self.assertEqual((seen, blocked_signals()), ([set(CAUGHT_SIGNALS)], found))
+
+    def test_sets_the_mask_back_where_git_cannot_start(self):
+        """A mask left blocked would make the rest of the process deaf to all three."""
+        earlier = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, earlier)
+        # Cached before the patch, since it runs Git too.
+        mutate_module.local_environment_names()
+        with (
+            unittest.mock.patch("mutate.subprocess.run", side_effect=FileNotFoundError("git")),
+            self.assertRaises(Refusal),
+        ):
+            git(self.repo, "status")
+        self.assertEqual(blocked_signals(), earlier)
 
     def run_under_hook(self, *lines: str) -> None:
         """Run a Git command that makes a ref, with `lines` as its `#!/bin/sh` hook."""

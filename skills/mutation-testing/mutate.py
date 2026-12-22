@@ -1636,7 +1636,8 @@ def run_claimed(
                 # The ref is kept, as the only way back.
                 raise NotRestored(not_put_back_message(tracked, error)) from error
         release_ref(tracked, snapshot)
-    raise_if_stopped(stop)
+        # In the `finally`, so that a signal also wins over a refusal on its way out.
+        raise_if_stopped(stop)
     return code, stdout, stderr, baseline
 
 
@@ -1686,6 +1687,8 @@ def mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...]) 
             )
         finally:
             reinstate_handlers(previous)
+    # For a signal that arrived after the run's last look and before the handlers went.
+    raise_if_stopped(stop)
     return report(code, stdout, stderr, baseline)
 
 
