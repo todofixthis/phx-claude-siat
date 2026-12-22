@@ -64,12 +64,19 @@ ordinary `Exception`, from there:
    release the ref with `release_ref`, which is unchanged.
 
 The tool runs each of its own Git commands in a session of its own
-(`start_new_session=True`), as it already runs the test command. A Ctrl-C from a
-terminal goes to the whole foreground group, and today the blocked mask keeps it from
-Git. Without the mask, the separate session does. A session and not only a process
-group: a filter or hook that prompts on the terminal from a background group is stopped
-by the kernel and hangs, where in a new session it fails to open the terminal and Git
-returns at once.
+(`start_new_session=True`), as it already runs the test command, and blocks the caught
+signals around the call. Both are needed, as the implementation's fuzz showed:
+
+- **The session** keeps Git, and what its hooks run, out of the group a terminal's
+  Ctrl-C goes to. A session and not only a process group: a filter or hook that prompts
+  on the terminal from a background group is stopped by the kernel and hangs.
+- **The blocked signals** cover the gap between the fork and the new session, about
+  0.1 ms per Git command. With the session alone, 1 of 800 runs under paired signals
+  left the ref behind. The child sets its mask back once it has the session, so Git
+  and a consumer's hooks run with an ordinary mask.
+
+A signal that arrives while the claim is being refused leaves the refusal's exit `2`
+standing, because the claim is outside the `try`.
 
 Unchanged:
 
