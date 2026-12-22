@@ -62,7 +62,7 @@ because the refusal blames the command.
 ### Option 2: No bound required: apply the memory cap only where the system accepts it (Accepted)
 
 Before the baseline, [`memory_cap_applies`][] starts a throwaway child through the same
-[`start_child`][] call that the test command gets, address-space cap included. If that
+[`bound_child`][] call that the test command gets, address-space cap included. If that
 child exits 0, both runs get both caps. If it fails, the tool starts a second child through
 the same call without the cap. The cap is dropped only where that second child exits 0: the
 cap alone is what failed. Any other failure keeps the cap, and the baseline's own refusal
@@ -158,6 +158,5 @@ the tool run or refuse cleanly there is a revision of this ADR.
 [`RLIMIT_CPU`]: https://docs.python.org/3/library/resource.html#resource.RLIMIT_CPU
 [`RLIMIT_DATA`]: https://docs.python.org/3/library/resource.html#resource.RLIMIT_DATA
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
-[`start_child`]: ../../skills/mutation-testing/mutate.py
 [`stop_group`]: ../../skills/mutation-testing/mutate.py
 [The backlog file on generalising the tool]: ../backlog/generalise-the-mutation-tool.md

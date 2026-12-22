@@ -354,6 +354,8 @@ def git(
     added to the environment, after every variable Git reads as pointing at one
     repository is removed from it: a `GIT_DIR` left by a hook would otherwise win over
     `-C` and aim these commands at another repository.
+
+    A caught signal that arrives while Git runs is delivered to the tool once Git exits.
     """
     environment = {
         name: value
@@ -361,6 +363,11 @@ def git(
         if name not in local_environment_names()
     }
     environment.update(env or {})
+    # A Ctrl-C goes to the terminal's whole foreground group, and must not kill the Git
+    # command that releases the ref. It takes both guards. Git inherits the blocked signals,
+    # which covers it from the fork until it is in a session of its own. The session covers
+    # what a hook runs: a shell such as dash unblocks the signals for its commands.
+    earlier = signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT_SIGNALS)
     try:
         return subprocess.run(
             ["git", "-C", str(directory), *arguments],
@@ -368,13 +375,14 @@ def git(
             capture_output=True,
             check=False,
             env=environment,
-            # A Ctrl-C goes to the terminal's whole foreground group, and must not kill
-            # the Git command that releases the ref. A group alone is not enough: a filter
-            # or hook that prompts on the terminal from a background group is stopped.
+            # Not only a group: a hook or filter that prompts on the terminal from a
+            # background group is stopped by the kernel, and Git waits on it for ever.
             start_new_session=True,
         )
     except FileNotFoundError as error:
         raise Refusal(git_missing_message()) from error
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, earlier)
 
 
 def ref_name(top: Path) -> str:
@@ -996,14 +1004,9 @@ def bound_child(memory: bool) -> None:
     set_capped_limit(resource.RLIMIT_CPU, CPU_LIMIT_SECONDS)
 
 
-def start_child(memory: bool) -> None:
-    """Run in the child before the test command: cap it. `memory` is for `bound_child`."""
-    bound_child(memory)
-
-
 def probe_starts(memory: bool) -> bool:
     """Return whether a throwaway child runs `PROBE_SCRIPT` to exit 0 after the same
-    `start_child` call the test command gets, with `memory` passed through.
+    `bound_child` call the test command gets, with `memory` passed through.
 
     A child that cannot be started, exits non-zero, or outlasts `PROBE_TIMEOUT_SECONDS` is
     a failure; one that times out is killed. The caps are set in that child only, so the
@@ -1015,7 +1018,7 @@ def probe_starts(memory: bool) -> bool:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            preexec_fn=functools.partial(start_child, memory),
+            preexec_fn=functools.partial(bound_child, memory),
             check=False,
             timeout=PROBE_TIMEOUT_SECONDS,
         )
@@ -1215,7 +1218,7 @@ def run_tests(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            preexec_fn=functools.partial(start_child, memory_cap),  # noqa: PLW1509
+            preexec_fn=functools.partial(bound_child, memory_cap),  # noqa: PLW1509
             start_new_session=True,
             # Colour codes on the `FAIL:` line would hide a real catch from
             # RE_FAILING_TEST, and Python 3.14 colours it where FORCE_COLOR is set.

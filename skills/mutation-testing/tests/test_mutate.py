@@ -446,6 +446,11 @@ def outside_top_message(test: "GitRepoTestCase", path: Path) -> str:
     )
 
 
+def blocked_signals() -> set[int]:
+    """Return the signals this thread has blocked, changing nothing."""
+    return set(signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+
+
 class SourceFileTestCase(unittest.TestCase):
     """A throwaway source file for a mutation to be applied to and restored."""
 
@@ -3951,9 +3956,27 @@ class GitTests(GitRepoTestCase):
         result = git(self.repo, "var", "GIT_AUTHOR_IDENT", env=GIT_IDENTITY)
         self.assertIn(b"mutation-testing <mutation-testing@localhost>", result.stdout)
 
+    def test_blocks_the_caught_signals_while_git_runs(self):
+        """A signal to the tool's process group can land before Git is in its own session,
+        and must not kill it there. The mask found is the one set back, not an empty one."""
+        found = {signal.SIGHUP}
+        earlier = signal.pthread_sigmask(signal.SIG_SETMASK, found)
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, earlier)
+        seen = []
+        real_run = subprocess.run
+
+        def run_recording(*args, **kwargs) -> subprocess.CompletedProcess:
+            """Record the blocked signals, which the child inherits, then run as usual."""
+            seen.append(blocked_signals())
+            return real_run(*args, **kwargs)
+
+        with unittest.mock.patch("mutate.subprocess.run", side_effect=run_recording):
+            git(self.repo, "status")
+        self.assertEqual((seen, blocked_signals()), ([set(CAUGHT_SIGNALS)], found))
+
     def test_git_commands_run_in_their_own_session(self):
-        """A Ctrl-C goes to the terminal's whole foreground group, and must not kill the
-        Git command that releases the ref."""
+        """A shell can unblock the signals for the commands a hook runs, so a Ctrl-C to the
+        terminal's foreground group must not reach them."""
         result = git(self.repo, "-c", "alias.session=!ps -o sid= -p $$", "session")
         session = int(result.stdout)
         self.assertNotEqual(session, os.getsid(0))
