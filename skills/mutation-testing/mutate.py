@@ -364,9 +364,8 @@ def git(
     }
     environment.update(env or {})
     # A Ctrl-C goes to the terminal's whole foreground group, and must not kill the Git
-    # command that releases the ref. It takes both guards. Git inherits the blocked signals,
-    # which covers it from the fork until it is in a session of its own. The session covers
-    # what a hook runs: a shell such as dash unblocks the signals for its commands.
+    # command that releases the ref. The session of its own keeps it, and what its hooks run,
+    # out of that group. The blocked signals cover it from the fork until it has the session.
     earlier = signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT_SIGNALS)
     try:
         return subprocess.run(
@@ -378,6 +377,10 @@ def git(
             # Not only a group: a hook or filter that prompts on the terminal from a
             # background group is stopped by the kernel, and Git waits on it for ever.
             start_new_session=True,
+            # Runs once the session is set. A signal already waiting goes to the tool's own
+            # handler, still in place until the exec, and Git and its hooks start with the
+            # mask the tool had: under a blocked SIGTERM, a hook's `timeout` stops nothing.
+            preexec_fn=functools.partial(signal.pthread_sigmask, signal.SIG_SETMASK, earlier),
         )
     except FileNotFoundError as error:
         raise Refusal(git_missing_message()) from error

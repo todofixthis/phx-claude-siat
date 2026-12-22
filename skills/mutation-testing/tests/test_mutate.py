@@ -32,6 +32,7 @@ import io
 import json
 import os
 import resource
+import shlex
 import shutil
 import signal
 import subprocess
@@ -3966,7 +3967,7 @@ class GitTests(GitRepoTestCase):
         real_run = subprocess.run
 
         def run_recording(*args, **kwargs) -> subprocess.CompletedProcess:
-            """Record the blocked signals, which the child inherits, then run as usual."""
+            """Record the signals blocked as the child is made, then run as usual."""
             seen.append(blocked_signals())
             return real_run(*args, **kwargs)
 
@@ -3974,9 +3975,44 @@ class GitTests(GitRepoTestCase):
             git(self.repo, "status")
         self.assertEqual((seen, blocked_signals()), ([set(CAUGHT_SIGNALS)], found))
 
+    def run_under_hook(self, *lines: str) -> None:
+        """Run a Git command that makes a ref, with `lines` as its `#!/bin/sh` hook."""
+        hook = self.repo / ".git" / "hooks" / "reference-transaction"
+        hook.parent.mkdir(exist_ok=True)
+        # Once the update is done, so that the hook runs its lines once.
+        lines = ("#!/bin/sh", '[ "$1" = committed ] || exit 0', *lines)
+        hook.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.assertEqual(git(self.repo, "update-ref", "refs/x", "HEAD").returncode, 0)
+
+    def test_git_and_its_hooks_run_with_the_mask_the_tool_had(self):
+        """A hook or filter that signals its own children must not find them deaf to it.
+
+        The first case is a command the hook's shell runs. The second takes the shell's
+        place, so it has the mask Git was started with: a shell such as dash resets the
+        mask of the commands it runs, and its own once it has waited for one.
+        """
+        record = self.repo / "blocked"
+        script = (
+            "import signal; "
+            "print([int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, ())])"
+        )
+        command = shlex.join([sys.executable, "-c", script]) + f" > {shlex.quote(str(record))}"
+        for line in (command, f"exec {command}"):
+            with self.subTest(line=line):
+                self.run_under_hook(line)
+                self.assertEqual(record.read_text(encoding="utf-8"), "[]\n")
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs the `timeout` command")
+    def test_a_timeout_in_a_hook_stops_its_command(self):
+        """`timeout` sends SIGTERM, which a command that inherits a block never sees."""
+        started = time.monotonic()
+        self.run_under_hook("exec timeout 1 sleep 4")
+        self.assertLess(time.monotonic() - started, 3)
+
     def test_git_commands_run_in_their_own_session(self):
-        """A shell can unblock the signals for the commands a hook runs, so a Ctrl-C to the
-        terminal's foreground group must not reach them."""
+        """A Ctrl-C goes to the terminal's whole foreground group, and must not kill the
+        Git command that releases the ref, nor what its hooks run."""
         result = git(self.repo, "-c", "alias.session=!ps -o sid= -p $$", "session")
         session = int(result.stdout)
         self.assertNotEqual(session, os.getsid(0))
