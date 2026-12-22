@@ -1,4 +1,4 @@
-# Simplify the mutation tool: three changes
+# Simplify the mutation tool: two changes
 
 **Date:** 2026-12-22
 **Branch:** `claude/exciting-edison-mtyejm` (pull request 118, not yet merged)
@@ -6,17 +6,21 @@
 
 ## Why
 
-`skills/mutation-testing/mutate.py` is about 1,780 lines. Three mechanisms account for
-most of its review cost, and each has a simpler replacement under the constraints the
+`skills/mutation-testing/mutate.py` is about 1,780 lines. Two mechanisms account for
+much of its review cost, and each has a simpler replacement under the constraints the
 maintainer set on 2026-12-14: the caller owns the run and its recovery, a run and its
 recovery use one harness, and Git is the backstop.
 
-This spec replaces those three mechanisms. It changes no verdict, no exit code, no
-recovery command, and nothing else about how the snapshot is built.
+This spec replaces those two mechanisms. It changes no verdict, no exit code, no
+recovery command, and nothing about the snapshot, the ref, or the lock on the
+source file.
 
-A review of the first draft ran each change against copies of the tool. It found that
-two of them, as first written, could leave a file mutated or a ref behind. The fixes
-are part of the changes below, and "What the review changed" lists them.
+A first draft also dropped the lock on the source file. The maintainer decided on
+2026-12-22 to keep it: without it, a recovery run under a live run could leave a later
+run with a false verdict, and in a narrow window leave the file mutated with no ref.
+
+A review of the drafts ran each change against copies of the tool, and "What the
+review changed" lists what it altered.
 
 ## Change 1: the signal handler records the signal and does not raise
 
@@ -51,18 +55,13 @@ ordinary `Exception`, from there:
   put-back still ends the run with the signal's exit code and not a verdict.
   `NotRestored` takes precedence over it.
 
-`run_claimed` has this shape, with two local flags in place of `Progress`:
+`run_claimed` has this shape, with one local flag in place of `Progress`:
 
 1. Claim the ref, outside the `try`. A claim that fails changes nothing and raises.
 2. In the `try`: baseline, the checks before the write, the mutating write, the mutated
    run.
 3. In the `finally`: put the file back only where the mutating write began, then
-   release the ref. What a ref that is no longer this run's means depends on whether
-   the mutating write began:
-   - **It had not begun:** the ref is left alone, and the refusal or signal exit that
-     ended the run stands. This run changed nothing, so it has nothing to report.
-   - **It had begun:** a ref that points elsewhere exits `3`, as today, and a missing
-     ref counts as released.
+   release the ref with `release_ref`, which is unchanged.
 
 The tool runs each of its own Git commands in a session of its own
 (`start_new_session=True`), as it already runs the test command. A Ctrl-C from a
@@ -187,101 +186,37 @@ than it removes:
 Backlog item 9 stays open and records the prefix, with these costs, as its candidate
 fix.
 
-## Change 3: no lock on the source file
-
-### Today
-
-The tool holds a `flock` on the file from before the snapshot until the ref is
-released. A second run uses that lock to tell a live run, where it says to wait, from a
-dead one, where it prints the recovery commands. The lock fails where a program saves
-the file by renaming a new file over it, or deletes it: backlog item 23. A file system
-that cannot lock is refused.
-
-### After
-
-The lock goes: `file_lock`, `file_is_locked`, and the `holds_lock` branch of
-`existing_ref_message`. The ref is the only lock. Two additions make it carry what the
-file lock did:
-
-- **Each run's snapshot is unique.** Today two snapshots of the same bytes taken in the
-  same second are the same commit, so a ref cannot say whose it is. The tool puts a
-  random token in the snapshot's committer name.
-- **The run checks its ref again before the mutating write.** It refuses, with nothing
-  written, unless the ref still points at its own snapshot. This covers a recovery run
-  under a live run's baseline: without the check, that run would go on to mutate with
-  no ref, and a later run would take the mutated bytes for the original.
-
-Where the ref exists, a new run refuses with one message for both cases. It names the
-file the ref was taken of, says that a run on it is still going or did not finish,
-says to check for a running `mutate.py` before recovering, and prints the three
-recovery commands. `SKILL.md` gives the `ps` command for that check, in the same form
-as the one it already gives for a leftover test command, and says:
-
-- where a run is listed, wait for it to exit and run the tool again, and after
-  11 minutes stop and ask the user, as the moved-work-tree section already says;
-- where none is listed, run the recovery commands.
-
-This removes backlog item 23 and the refusal on a file system that cannot lock.
-
-### What it costs
-
-The tool no longer says "wait". An agent that skips the check and recovers under a
-live run causes one of these, by where the live run is:
-
-- **In its baseline:** the live run refuses at the check before the write. Nothing was
-  mutated.
-- **In its mutated run:** the recovery puts the original back under the running tests,
-  so that run's verdict is wrong. The file ends correct. The live run then finds its
-  ref gone, which it treats as released. A third run started before the live one ends
-  can claim the ref: the live run's put-back then erases the third run's mutation, so
-  the third run can report a false `MISSED`, and the live run exits `3` because the
-  ref is no longer its own.
-- **Between that run's check and its write:** where the ref is deleted inside that
-  window, which is one Git command wide, the run mutates with no ref. A third run
-  started at any time before that run ends would take the mutated bytes for the
-  original. Today's lock closes this case, and after this change nothing does.
-
-ADR 042 already records that nothing stops a recovery under a live run.
-
 ## What the review changed
 
 | Finding | Where it is answered |
 |---|---|
-| Recovery under a baseline, then a third run, left the file mutated with no ref | Change 3: unique snapshots and the check before the write; the window that remains is stated |
 | A Ctrl-C to the foreground group killed Git during the release, leaving the ref | Change 1: Git commands run in their own session |
 | A separate process group hung Git where a filter prompted on the terminal | Change 1: a session, not only a group |
 | The stamping loop had no bound and no rule for failure | Change 2: the 5-second bound and the two failure rules |
-| A run that lost its ref before its mutating write exited `3` with a false message | Change 1: before the write, a ref that is not this run's is left alone and the run's own exit stands |
 | A signal late in the run was never read, so the tool reported a verdict | Change 1: polls when the read loop ends and after the release |
-| "One `try`/`finally`" could overwrite another run's file or delete its ref | Change 1: the stated shape of `run_claimed`; Change 3: unique snapshots |
+| "One `try`/`finally`" could run the put-back where nothing was written | Change 1: the stated shape of `run_claimed` |
 | The bytecode directory slowed every Python start and had three other faults | Change 2: replaced by the write-in-a-new-second rule |
-| ADR 042 conditions the first draft broke without saying | Change 2 now keeps both; the Documents section lists what does change |
 
 ## Documents
 
-- **ADR 042** changes in place, since it has not merged. Its condition that the
-  refusal "tells a run still in progress from one that did not finish" becomes: the
-  refusal prints the recovery commands and tells the caller to check that no run is
-  still going. Its consequences on the file-system lock and on the modification time
-  are rewritten to match, as are its references to backlog items by number. Both
-  review passes of `phx:writing-adrs` run again.
-- **`SKILL.md`** loses the ownership prerequisite and the bytecode clean-up step, and
-  its section on a refusal changes as Change 3 says. Its prerequisites gain write
-  access to the file and its directory, and its "Limits" gain the owner change on a
-  recovery by hand. An agent-audience reader reviews
-  it.
+- **ADR 042** changes in place, since it has not merged. Its conditions stand. Its
+  consequence on the modification time is rewritten for Change 2, as are its
+  references to backlog items by number. That edits a consequence and not the
+  decision, so the review passes of `phx:writing-adrs` are not owed again; a reader
+  checks the rewritten text against the code.
+- **`SKILL.md`** loses the ownership prerequisite and the bytecode clean-up step. Its
+  prerequisites gain write access to the file's directory, and its "Limits" gain the
+  owner change on a recovery by hand. An agent-audience reader reviews it.
 - **`.agents/rules/testing.md`**, **`README.md`**, and the pull-request description are
-  checked against the three changes and corrected.
-- **`docs/backlog/generalise-the-mutation-tool.md`** loses items 11, 23, and 24, gains
-  the prefix as item 9's candidate fix, and is renumbered.
-  **`docs/backlog/investigate-not-editing-the-file-in-place.md`** cites the lock on the
-  source file and is corrected.
+  checked against the two changes and corrected.
+- **`docs/backlog/generalise-the-mutation-tool.md`** loses items 11 and 24, gains the
+  prefix as item 9's candidate fix, and is renumbered.
 - **ADR 043** is unaffected.
 
 ## Tests
 
 - Tests of the removed code go with it: the signal mask, `Progress`, the second pass,
-  the chosen modification times, ownership, and the file lock.
+  the chosen modification times, and ownership.
 - The signal tests that remain assert the same outcomes as today: for each caught
   signal, at the baseline and at the mutated run, the file is byte-identical, the ref
   is gone, no test process is left, and the exit code is `128` plus the number.
@@ -295,12 +230,6 @@ ADR 042 already records that nothing stops a recovery under a live run.
   mutation written in the original's second reports `CAUGHT`; a file the user does
   not own but can write is mutated; a file in a directory the user cannot write is
   refused before the baseline.
-- New tests for Change 3: two snapshots of the same bytes in the same second differ;
-  a run whose ref is deleted during its baseline, or replaced by another run's,
-  refuses with exit `2`, nothing written, and the other run's ref left in place; a
-  run whose baseline fails after its ref was replaced exits `2` with the baseline's
-  refusal and leaves that ref in place; the
-  refusal on an existing ref prints the commands whether or not another run is live.
 - The drift test in `test_skill_drift.py` follows `SKILL.md`.
 - Each new or changed check is mutated with the tool, and the suite must catch it.
 - The signal fuzz from the last review is repeated, with signals sent to the process
@@ -308,6 +237,7 @@ ADR 042 already records that nothing stops a recovery under a live run.
 
 ## Out of scope
 
+- The lock on the source file, which stays, and with it backlog item 23.
 - The memory-cap probe and the rare-failure messages, which the maintainer did not
   select.
 - A rebase onto `develop`, which the branch needs before it merges and which is done
