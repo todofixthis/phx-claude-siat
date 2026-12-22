@@ -106,7 +106,11 @@ read it.
   skill's own job. A name anywhere satisfies it, even in a comment. Once there is a second
   package, one skill's job would satisfy another skill's declaration. Scoping the match
   needs the workflow parsed as YAML, and the repo has no dependency for that. Both halves
-  of the check are substring tests and share that weakness. The check proves a name is
+  of the check are substring tests and share that weakness. (As of 2026-12-22 the first
+  half differs for a skill under `skills/` that ships only a `pyproject.toml`: the
+  workflow finds those by a glob, and the check holds each to the uv workspace's members
+  exactly. Its test that the workflow still contains the glob is a substring test like
+  the rest.) The check proves a name is
   present, never that a job runs it. It catches the drift people actually commit, not
   deliberate evasion.
 - A tool in `dev` dependencies but missing from `[tool.autohooks]` raises nothing. That

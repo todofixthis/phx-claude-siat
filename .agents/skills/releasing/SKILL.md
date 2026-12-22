@@ -264,8 +264,9 @@ only way it is current:
   collects from the working directory, so one run from the repo root pulls every skill's
   tests in under one skill's configuration and dies on collection. The directory list is
   derived, so a skill that starts shipping a `pyproject.toml` is picked up without
-  editing this file — the `SKILLS` entry ADR 005 requires in `pr.yml` is still added by
-  hand (ADR 036).
+  editing this file. `pr.yml` derives its list the same way. The one entry still added by
+  hand is the skill's line in the root `pyproject.toml`'s workspace members, and the
+  `manifests` job fails where it is missing.
 
   A failing skill is not always a failing test: `uv run pytest` installs the whole dev
   group first, so a corrupt cache entry or an unpackable wheel fails that skill over a tool
