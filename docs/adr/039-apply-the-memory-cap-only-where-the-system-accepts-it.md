@@ -146,6 +146,25 @@ the tool run or refuse cleanly there is a revision of this ADR.
   can report MISSED. The Python floor stays 3.12, and 3.12 on macOS is untested.
 - Nothing here has run on macOS yet. The tests stub the system calls on Linux.
 
+## Revisit watch
+
+- 2026-12-23: the first real run on a Mac (macOS 27.3.1, arm64, Python 3.13, 3.14 and
+  3.15) matched the stubbed behaviour. The probe failed with the cap and passed without
+  it. Every run of a valid mutation gave a verdict and printed the notice once. The CPU
+  cap, shrunk to 2 seconds for the test, ended a spinning suite with `SIGXCPU`, and the
+  baseline refused naming that cap, so the condition on a platform rejecting the CPU cap
+  has not fired. The other runs that refused were given a `--file`
+  in the wrong letter case or Unicode normalisation, and refused on that input before
+  the test command ran. None of these is the run with no verdict that the condition
+  means, so the condition on a real run has not fired. A run stopped with `kill -9`
+  left the file mutated until the printed recovery commands restored it. That is the
+  recovery ADR 038 designs for a kill the tool cannot catch, not a mutation the missing
+  memory cap left behind, so the condition on a host left unusable or a file left
+  mutated has not fired either. The condition on a kernel memory limit was not
+  re-checked: on 27.3.1 only the probe's failure with `RLIMIT_AS` was seen, and the other
+  limits were last tested on macOS 27.2. Python 3.12 was not run, so its path without
+  `os.waitid` is still untested on macOS.
+
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [ADR 038]: 038-let-a-shipped-tool-write-what-it-owns-or-reverses.md
 [`bound_child`]: ../../skills/mutation-testing/mutate.py

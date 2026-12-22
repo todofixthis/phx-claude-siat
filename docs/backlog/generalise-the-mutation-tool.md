@@ -14,7 +14,9 @@
 > items 9 to 21, and the rework's design added items 22 to 24. Updated 2026-12-22, when
 > the signal handling was simplified: items 25 and 26 were added, and "Approaches tried
 > for the bytecode items" records two mechanisms that were built or designed and then
-> dropped. Not a GitHub issue (ADR 020).
+> dropped. Updated 2026-12-23 after the tool's first real run on a Mac: items 13 and 18
+> record what it showed, item 18's first real run on a Mac is done and dropped from its
+> acceptance, and item 27 was added. Not a GitHub issue (ADR 020).
 
 ## What
 
@@ -84,11 +86,15 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     thread. `ended_like_the_cpu_cap` reads a `SIGKILL` or a `SIGXCPU`, seen directly or as
     a wrapper's exit 137 or 152, as the cap. `check_baseline`'s refusal then names the cap
     as the likely cause, and the UNKNOWN verdict line as a possible cause where the run
-    took minutes. The kernel's out-of-memory killer also sends `SIGKILL`, so that guess
-    can be wrong, and nothing tells the two apart. The cap sends `SIGKILL` on Linux; which
-    signal it sends on macOS stays unverified until the first real run on a Mac
-    (item 18). The memory cap, where it applies, does not kill: under it Python raises
-    `MemoryError`, which shows as failing tests.
+    took minutes. The cap sends `SIGKILL` on Linux and `SIGXCPU` on macOS, where a run
+    with the cap shrunk to 2 seconds refused with the cap named as the likely cause
+    (item 18). On Linux the kernel's out-of-memory killer also sends `SIGKILL`, so the
+    guess can be wrong there, and nothing tells the two apart. On macOS only a CPU limit
+    sends `SIGXCPU`, unless the suite sends it itself, so the guess is close to certain.
+    The tool names the cap for either signal on either platform; `SKILL.md` tells the
+    agent to treat the other platform's signal as a crash. The memory cap, where it
+    applies, does not kill: under it Python raises `MemoryError`, which shows as failing
+    tests.
 14. One run at a time in each work tree is the work tree's ref: `refuse_existing_ref` and
     `claim_ref` in `mutate.py` refuse while it exists. Running several mutations in one
     work tree at once needs each run isolated from the others, so that one run's mutation
@@ -116,12 +122,25 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     each version gave a verdict, and the suite passed apart from the test of that cap.
     The CPU cap, `RLIMIT_CPU`, works on macOS.
 
-    The tool as it stands has never run on a Mac. The probe and the path without
-    `os.waitid` (items 16 and 20) are tested on Linux with the system calls stubbed, and
-    every `pr.yml` job runs on Linux.
+    The tool first ran on a Mac on 2026-12-23: macOS 27.3.1, arm64, with Python 3.13,
+    3.14 and 3.15. Each version reported CAUGHT for a covered check and MISSED for an
+    uncovered one, and printed once that the test command runs without a cap on address
+    space. Each run put the file back byte for byte, an uncommitted edit included, and
+    left no ref behind. After a `kill -9`, the recovery commands the tool printed restored
+    the file and deleted the ref. The CPU cap sends `SIGXCPU` there (item 13). A `--file`
+    given in the wrong letter case below the top refuses, though with misleading advice
+    (item 27). A `--file` whose parent directory differs from the disk in Unicode
+    normalisation refuses where the path is absolute, saying to spell it as on disk, and
+    gives a verdict where it is relative. That refusal's advice works, so it needs no
+    item of its own.
+
+    The skill's suite passes on the macOS 27.3.1 Mac. The tests that need the cap on
+    address space are skipped there, and a test with no stubs checks the notice. Python
+    3.12 was not installed, so the path without `os.waitid` (item 16) is still tested
+    only on Linux with the system calls stubbed, as is item 20. Every `pr.yml` job runs on Linux.
 
     macOS has no kernel cap an unprivileged process can use. These facts come from the
-    public XNU source and were tested on that Mac:
+    public XNU source and were tested on the macOS 27.2 Mac:
 
     - `RLIMIT_AS` and `RLIMIT_DATA` both limit the whole virtual map, not memory in use.
       The kernel rejects any value below the map's current size. That size is about
@@ -136,8 +155,8 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     The one bound that works without privilege is a watchdog in the tool. It polls the
     memory footprint of every process in the suite's group, through `proc_pid_rusage`
     from `libproc` via `ctypes`, and stops the group with `SIGKILL` once the total passes
-    the cap. This was tested on that Mac: a child holding 300 MiB read as a 305 MiB
-    footprint. It differs from the cap on Linux in three ways:
+    the cap. This was tested on the macOS 27.2 Mac: a child holding 300 MiB read as a
+    305 MiB footprint. It differs from the cap on Linux in three ways:
 
     - It is soft: a child can allocate past it between two polls.
     - It measures footprint, which is close to memory in use, where `RLIMIT_AS` measures
@@ -149,7 +168,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
       `MemoryError`, its tests fail, and the run reports CAUGHT. Under the watchdog the
       suite dies with no failing test named, which `report` reads as UNKNOWN. The tool
       knows when the watchdog fired, so it can name the memory cap for certain. That is
-      unlike the CPU cap, which the tool guesses at from a `SIGKILL` (item 13).
+      unlike the CPU cap, which the tool guesses at from a `SIGKILL` on Linux (item 13).
 
     The watchdog makes a memory bound required on every platform, which reverses ADR 039,
     so building it needs a new ADR that supersedes that one.
@@ -225,6 +244,18 @@ Found on 2026-12-22, when the signal handlers changed from raising to storing th
     seconds while its handlers raised, and ends it in 6 seconds now that `git` blocks. A filter that never returns leaves only
     `SIGKILL`. `cat-file --filters` runs before the ref is claimed, so nothing is left
     behind in that case.
+
+Found on 2026-12-23, on the first real run on a Mac:
+
+27. On a file system that ignores letter case, as macOS does by default, a `--file` in
+    the wrong case inside the work tree, such as `PKG/mod.py` for `pkg/mod.py`, reaches
+    the `ls-files --error-unmatch` check in `locate` in `mutate.py`. It refuses with "Git
+    does not track PKG/mod.py; run `git add` on it first", though the file is tracked. On
+    the macOS 27.3.1 Mac, `git add PKG/mod.py` exited 0 and staged nothing, and the next
+    run refused in the same words. Nothing is mutated either way, but the advice is a dead
+    end. A wrong case in the path above the work tree's top is a different case: it
+    reaches `relative_to_top`, which on the 27.3.1 Mac refused with exit 2, saying to
+    spell the path as on disk. That advice works.
 
 ## Approaches tried for the bytecode items
 
@@ -302,7 +333,7 @@ three items at once.
 
 The tool is the one way the skill lets an agent mutate a file, and the skill tells the
 agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
-stops. Items 9 to 26 are cases where the tool's verdict, its clean-up or its report is
+stops. Items 9 to 27 are cases where the tool's verdict, its clean-up or its report is
 wrong or thin on the platforms it supports. Items 9, 20, 22, 23 and 24 can produce a wrong
 verdict, item 25 an exit code that reads as one, and item 18 leaves a runaway mutation on a Mac with no memory bound. The rest
 leave a process, a refusal or a message to deal with.
@@ -367,13 +398,8 @@ names another ADR.
     test run there, or the supported floor on macOS is raised to a version that has
     `os.waitid`. The `pr.yml` job on macOS that item 18 adds runs that test.
 17. A CAUGHT run names and counts every unexpected success, shown by a test with two.
-18. Three parts, each done on its own. A first real run of the tool on a Mac ends with a
-    verdict, the tool saying once that the test command runs without a cap on address
-    space; where it does not, ADR 039's `revisit-when` has fired, and that ADR is
-    revisited first. That run, or another on that Mac, records which signal the CPU cap
-    delivers there, and covers a `--file` given in the wrong letter case below the top
-    and a parent directory whose name differs in Unicode normalisation. A `pr.yml` job
-    on macOS runs the skill's whole suite. The watchdog is decision first, as a new ADR
+18. Two parts, each done on its own. A `pr.yml` job on macOS runs the skill's whole
+    suite. The watchdog is decision first, as a new ADR
     that supersedes
     `docs/adr/039-apply-the-memory-cap-only-where-the-system-accepts-it.md`; then a suite
     on macOS whose footprint passes the cap is stopped and the verdict names the memory
@@ -399,6 +425,10 @@ names another ADR.
 26. A caught signal ends the tool within a stated bound while a Git command of the tool's
     is held up by a hook or filter, with the ref still released, or the wait stays and
     `SKILL.md` names it.
+27. A `--file` that differs from the tracked path only in letter case either gives a
+    verdict on the tracked file or refuses with advice that works, shown by a test on a
+    case-insensitive file system. The `pr.yml` job on macOS that item 18 adds runs that
+    test.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py

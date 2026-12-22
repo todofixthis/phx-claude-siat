@@ -18,8 +18,10 @@ After adding or changing a check, before committing it. The tool needs:
   before mutating anything.
 - Git, and a file to mutate that Git tracks, in a repository with at least one commit.
   Run `git add` on a new file first.
-- A POSIX system: Linux or macOS. The tool is tested on Linux only. macOS rejects the
-  tool's memory cap, so there the tool is built to run the test command without it.
+- A POSIX system: Linux or macOS. The tool is tested on Linux, and on macOS with Python
+  3.13 to 3.15. Python 3.12 on macOS is untested: use it if it is what you have, and say
+  in your report that the run was on that untested combination. macOS rejects the tool's
+  memory cap, so there the tool runs the test command without it.
 - `python3` 3.12 or newer to run the tool.
 - The file to mutate owned by the user running the tool, because the tool sets the file's
   modification time. The tool refuses a file it does not own, unless it runs as root.
@@ -134,10 +136,13 @@ says it printed none. Act on the first of these that applies:
 - The verdict line names the tool's cap on CPU time, and the run took minutes: the test
   command was killed by `SIGKILL` or `SIGXCPU`, or exited 137 or 152, and most likely
   reached that cap, which a test command that keeps several cores busy reaches sooner.
-  Which of the two signals macOS sends for the cap is not yet verified. Narrow the test
-  command and run again. Where it cannot be narrowed, report that the tests use more CPU
-  time than the tool allows, and stop. Where the run ended within seconds, the cap was
-  not the cause: treat it as the crash below.
+  A wrapper's exit 137 is `SIGKILL`, and its exit 152 is `SIGXCPU`. The cap sends
+  `SIGKILL` on Linux and `SIGXCPU` on macOS. Where the signal is the other platform's,
+  something else sent it, though the verdict line still names the cap: treat it as the
+  crash below. Otherwise, narrow the test command and run again. Where it cannot be
+  narrowed, report that the tests use more CPU time than the tool allows, and stop.
+  Where the run ended within seconds, the cap was not the cause: treat it as the crash
+  below.
 - Anything else is a crash. Run the same command once more. If it reports UNKNOWN again,
   pick a different mutation of the same check, and say in your report that the first one
   crashed the test command.
@@ -270,12 +275,15 @@ listed too.
 
 A test command that passes when you run it by hand can fail under the tool's caps, and the
 refusal names the cap that is the likely cause. Where the test command was killed within
-seconds, the cap on CPU time was not the cause, whatever the refusal says: treat it as a
-crash in the test command. Otherwise narrow the test command first, because a
-narrower one may fit under the cap. Where the narrowest test command that still covers the
-check also fails only under the tool, report the cap that refusal names, and stop: that
-the tests need more address space than the tool allows where it names the 2 GiB cap on
-address space, or more CPU time than the tool allows where it names the cap on CPU time.
+seconds, or by the signal the cap on CPU time does not send on this platform, that cap
+was not the cause, whatever the refusal says: treat it as a crash in the test command.
+That cap sends `SIGKILL`, which a wrapper reports as exit 137, on Linux, and `SIGXCPU`,
+which a wrapper reports as exit 152, on macOS.
+Otherwise narrow the test command first, because a narrower one may fit under the cap.
+Where the narrowest test command that still covers the check also fails only under the
+tool, report the cap that refusal names, and stop: that the tests need more address space
+than the tool allows where it names the 2 GiB cap on address space, or more CPU time than
+the tool allows where it names the cap on CPU time.
 
 ## Report
 

@@ -1253,8 +1253,8 @@ def run_tests(
 def ended_like_the_cpu_cap(code: int) -> bool:
     """Return whether `code` is how a test command stopped by the CPU cap ends.
 
-    That is SIGKILL, or SIGXCPU, which the kernel sends for that cap alone and which macOS
-    is expected to send; each seen directly or through a wrapper such as `uv run` or
+    That is SIGKILL, which Linux sends, or SIGXCPU, which macOS sends and which the kernel
+    sends for that cap alone; each seen directly or through a wrapper such as `uv run` or
     `sh -c`, which exits 128 plus the signal's number where the process it ran was killed.
     """
     return code in (
