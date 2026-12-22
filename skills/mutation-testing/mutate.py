@@ -228,12 +228,12 @@ KILLED_RUN_NOTE = (
 # handler installed from outside Python.
 SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
-# How long the tool waits for a file's reported modification time to reach a new second. A
-# file system with 2-second time resolution, such as FAT, needs two of these seconds.
-STAMP_WAIT_SECONDS = 5.0
-
-# How often the tool stamps the file again during that wait.
-STAMP_POLL_SECONDS = 0.05
+# Added to the original's modification time while the file is mutated. CPython trusts a
+# cached `.pyc` while the source's size and whole-second time match it, so a same-length
+# mutation written within the original's second would otherwise run as the original. Two
+# seconds, not one: on a file system with 2-second time resolution, such as FAT, a 1-second
+# offset rounds back onto the original's stamp.
+MUTATED_MTIME_OFFSET_NS = 2_000_000_000
 
 # The caches of the mutated code the tool keeps from running stale, for the skill to name.
 HANDLED_CACHES = ("CPython bytecode (`__pycache__`)",)
@@ -789,11 +789,11 @@ def find_occurrences(haystack: str, needle: str) -> list[int]:
     return positions
 
 
-def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, bytes]:
+def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, bytes, int]:
     """Plan replacing the anchor, which must match exactly once; write nothing.
 
-    Returns the original bytes and the mutated bytes. Nothing is written, so a refusal
-    further on leaves the file untouched.
+    Returns the original bytes, the mutated bytes, and the file's modification time in
+    nanoseconds. Nothing is written, so a refusal further on leaves the file untouched.
 
     Uniqueness is required rather than offering an index to pick between matches, for
     the reason the edit tools take the same line: an index is derived from a count the
@@ -825,6 +825,7 @@ def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, byt
         raise Refusal(f"{path} is not a file")
 
     original = path.read_bytes()
+    mtime = path.stat().st_mtime_ns
     try:
         text = original.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -843,7 +844,7 @@ def plan_mutation(path: Path, anchor: str, replacement: str) -> tuple[bytes, byt
 
     index = positions[0]
     mutated = text[:index] + replacement + text[index + len(anchor) :]
-    return original, mutated.encode("utf-8")
+    return original, mutated.encode("utf-8"), mtime
 
 
 def write_durably(path: Path, data: bytes) -> None:
@@ -854,52 +855,42 @@ def write_durably(path: Path, data: bytes) -> None:
         os.fsync(handle.fileno())
 
 
-def whole_second(path: Path) -> int:
-    """Return the second of `path`'s modification time that a `.pyc` compiled from it records.
+def set_mtime(path: Path, mtime_ns: int) -> None:
+    """Set the modification time of `path`, leaving its access time as it is."""
+    os.utime(path, ns=(path.stat().st_atime_ns, mtime_ns))
 
-    Rounded as importlib rounds it, by way of a float: a time under 100 ns short of a
-    second counts as that second.
+
+def set_mtime_or_warn(path: Path, mtime_ns: int) -> None:
+    """Set the original modification time back, warning rather than raising where it fails.
+
+    Called once the original bytes are back. Failing the run for the time alone would
+    keep the ref over a file that needs nothing put back.
     """
-    return int(path.stat().st_mtime)
-
-
-def stamp_apart(path: Path, earlier: int) -> bool:
-    """Stamp `path` with the current time until its whole second is another than `earlier`.
-
-    CPython trusts a cached `.pyc` while the source's size and whole-second modification
-    time match it, so a write that keeps the size needs a stamp in another second than the
-    content before it had. Returns at once where it has one, and False where the reported
-    time has not moved after `STAMP_WAIT_SECONDS`. An `OSError` propagates.
-
-    Compares the times the file system reports, whatever their resolution. Stamping with
-    the current time needs write access to the file, not ownership of it.
-    """
-    deadline = time.monotonic() + STAMP_WAIT_SECONDS
-    while whole_second(path) == earlier:
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(STAMP_POLL_SECONDS)
-        os.utime(path)
-    return True
-
-
-def stamp_failure(path: Path, earlier: int) -> str | None:
-    """Return why `stamp_apart` could not move the time of `path`, or None where it did."""
     try:
-        if stamp_apart(path, earlier):
-            return None
+        set_mtime(path, mtime_ns)
     except OSError as error:
-        return str(error)
-    return "the reported time did not advance"
+        print_stderr(
+            f"Warning: {path} holds its original bytes, but its modification time could "
+            f"not be set back ({error}). Delete the `__pycache__` entry for this module, "
+            "or stale bytecode from the mutation could run"
+        )
 
 
-def put_back(path: Path, original: bytes) -> None:
-    """Write the original bytes back to `path`.
+def put_back(path: Path, original: bytes, mtime_ns: int, *, warn: bool = True) -> None:
+    """Write the original bytes back to `path`, then its modification time.
 
     Flushed to the disk, because the ref is deleted next: a power loss must not leave a
     truncated file with nothing that says how to restore it.
+
+    `warn` is False only where nothing ran against the mutation: a time that cannot be set
+    back then leaves no stale bytecode to warn of.
     """
     write_durably(path, original)
+    if warn:
+        set_mtime_or_warn(path, mtime_ns)
+    else:
+        with contextlib.suppress(OSError):
+            set_mtime(path, mtime_ns)
 
 
 def not_put_back_message(tracked: Tracked, error: OSError) -> str:
@@ -948,16 +939,16 @@ def unexpected_failure_message(path: Path) -> str:
     )
 
 
-def refuse_unwritable_directory(path: Path) -> None:
-    """Refuse a file whose directory the user cannot write.
+def refuse_unowned(path: Path, owner: int, euid: int) -> None:
+    """Refuse a file whose owner is not the effective user, unless that user is root.
 
-    `git restore` replaces the file, which needs write access to its directory, so after a
-    kill the recovery commands would fail there.
+    The tool sets the file's modification time on the way in and out, and only the owner
+    or root may set it. Refused before the baseline, so nothing runs or changes.
     """
-    if not os.access(path.parent, os.W_OK):
+    if euid != 0 and owner != euid:
         raise Refusal(
-            f"the directory {path.parent} cannot be written, so Git could not put {path.name} "
-            f"back after a kill; {NOTHING_DONE}"
+            f"{path} is owned by user {owner}, not by you (user {euid}); the tool must set "
+            "the file's modification time, which only its owner can, so nothing was mutated"
         )
 
 
@@ -1568,6 +1559,7 @@ def run_claimed(
     snapshot: str,
     original: bytes,
     mutated: bytes,
+    mtime_ns: int,
     command: tuple[str, ...],
     *,
     memory_cap: bool,
@@ -1589,12 +1581,8 @@ def run_claimed(
     path = tracked.path
     # Whether the mutating write began, so the file may not hold what its owner left.
     written = False
-    # A `.pyc` records the source's size too, so only a mutation of the same length can be
-    # mistaken for the original, or the original for it.
-    same_length = len(mutated) == len(original)
-    # The second of the mutated file's stamp, set once the test command may run against a
-    # same-length mutation; None where the restored file needs no stamp in another second.
-    mutated_second: int | None = None
+    # Whether the test command may have run against the mutation.
+    tested = False
     claim_ref(tracked, snapshot)
     # Nothing goes between the claim and the `try`: raising there would leave the ref.
     try:
@@ -1605,7 +1593,6 @@ def run_claimed(
         baseline = check_baseline(command, memory_cap=memory_cap, stop=stop)
         raise_if_stopped(stop)
         try:
-            original_second = whole_second(path)
             unchanged = path.read_bytes() == original
         except FileNotFoundError:
             unchanged = False
@@ -1617,21 +1604,17 @@ def run_claimed(
         # Set before the write, which can fail with the file already truncated.
         written = True
         path.write_bytes(mutated)
-        if same_length:
-            failure = stamp_failure(path, original_second)
-            if failure is not None:
-                raise Refusal(
-                    f"the modification time of {path} could not be moved into a new second "
-                    f"({failure}), which the tool needs to keep stale bytecode from running; "
-                    "the file was put back and nothing was tested. Run the same command once "
-                    "more; if it refuses again, the check cannot be mutated on this file "
-                    "system, so report that and stop. Do not mutate the file by hand"
-                )
-            # For a signal that arrived during the wait.
-            raise_if_stopped(stop)
-            mutated_second = whole_second(path)
-        # Bytecode compiled from the mutation is not written, so no later run can find it;
-        # the restored file's size or stamp covers a cache written all the same.
+        try:
+            set_mtime(path, mtime_ns + MUTATED_MTIME_OFFSET_NS)
+        except OSError as error:
+            raise Refusal(
+                f"cannot set the modification time of {path} ({error}), which the tool "
+                "needs to keep stale bytecode from running; the file was put back and "
+                "nothing was tested"
+            ) from error
+        # Bytecode compiled from the mutation is not written, so no later run can find
+        # it; the restored modification time covers a cache written all the same.
+        tested = True
         try:
             code, stdout, stderr = run_tests(
                 command,
@@ -1646,26 +1629,12 @@ def run_claimed(
                 "the file was put back and nothing was tested. Run this again"
             ) from error
     finally:
-        if mutated_second is not None:
-            # The test command may have stamped the file again, and cached it with that.
-            with contextlib.suppress(OSError):
-                mutated_second = max(mutated_second, whole_second(path))
         if written:
             try:
-                put_back(path, original)
+                put_back(path, original, mtime_ns, warn=tested)
             except OSError as error:
                 # The ref is kept, as the only way back.
                 raise NotRestored(not_put_back_message(tracked, error)) from error
-        if mutated_second is not None:
-            failure = stamp_failure(path, mutated_second)
-            if failure is not None:
-                # Not an error: the ref would be kept over a file that holds its own bytes.
-                print_stderr(
-                    f"Warning: {path} holds its original bytes, but its modification time "
-                    f"could not be moved into a new second ({failure}). Delete the "
-                    "`__pycache__` entry for this module, or stale bytecode from the "
-                    "mutation could run"
-                )
         release_ref(tracked, snapshot)
         # In the `finally`, so that a signal also wins over a refusal on its way out.
         raise_if_stopped(stop)
@@ -1682,17 +1651,17 @@ def mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...]) 
     A ref that exists is refused before the file is read: after a kill the file may hold
     the mutation, so the anchor lookup or the baseline would otherwise refuse for the
     wrong reason and never say how to recover. Then come the other refusals that need
-    nothing run: an anchor that does not match once, a file in a directory the user cannot
-    write, a file that cannot be written or that another run holds locked, and a file whose
-    snapshot Git would not restore exactly.
+    nothing run: an anchor that does not match once, a file the user does not own, a file
+    that cannot be written or that another run holds locked, and a file whose snapshot
+    Git would not restore exactly.
 
     Raises `NotRestored` where putting the file back or releasing the ref fails, and
     `Interrupted` where a caught signal stopped the run, with the file back by then.
     """
     tracked = locate(path)
     refuse_existing_ref(tracked)
-    original, mutated = plan_mutation(tracked.path, anchor, replacement)
-    refuse_unwritable_directory(tracked.path)
+    original, mutated, mtime_ns = plan_mutation(tracked.path, anchor, replacement)
+    refuse_unowned(tracked.path, tracked.path.stat().st_uid, os.geteuid())
     with file_lock(tracked.path):
         snapshot = take_snapshot(tracked)
         refuse_unrestorable(tracked, snapshot, original)
@@ -1711,6 +1680,7 @@ def mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...]) 
                 snapshot,
                 original,
                 mutated,
+                mtime_ns,
                 command,
                 memory_cap=memory_cap,
                 stop=stop,
