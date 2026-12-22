@@ -6,7 +6,7 @@ summary: A tool shipped with a skill may write what it wholly owns — a generat
 revisit-when: A shipped tool needs to leave text outside the kinds listed here changed after it exits; a file a shipped tool edited and should have put back reaches a commit still changed; a shipped tool needs more than one such edit in progress in a work tree at once; a shipped tool needs to make such an edit to a file Git does not track or cannot restore exactly; a tool that makes such an edit must support a stack whose caches of the edited code it cannot clear; another tool needs to make such an edit; or nothing under scripts/ imports the frontmatter parser any longer.
 ---
 
-# 042: Let a shipped tool write what it owns, or what it reverses
+# 038: Let a shipped tool write what it owns, or what it reverses
 
 ## Context
 
@@ -141,8 +141,7 @@ Git holds the snapshot, and the tool holds nothing. The skill as first built kep
 original in a per-user state directory and put the file back itself after a kill. That
 copy needed a hash, two locks, a refusal that blocked every project while any copy
 existed, and two recovery flags, and most faults that reviews found were in that
-machinery. It also could not follow [ADR 039][], whose fallback for per-user state is
-the temporary directory. The maintainer set three constraints that remove it: the
+machinery. The maintainer set three constraints that remove it: the
 caller owns the run and its recovery, a run and its recovery use one harness, and Git
 is the backstop. Recovery therefore covers the common failures and no more.
 The revisit conditions about a commit, about edits in progress at once, and about
@@ -253,7 +252,7 @@ name exist.
   kept by `git gc` in another work tree, and that `git stash create` fails on an
   unrelated `git add -N` entry, which is why the snapshot holds one file and the ref is
   shared. macOS rejects the cap on address space, so the tool applies that cap only
-  where the system accepts it, as [ADR 043][] records.
+  where the system accepts it, as [ADR 039][] records.
 
   The comparison of this option with Option 3 and with an import overlay is recorded in
   [the backlog item on not editing the file in place][]. The decision stands until that
@@ -262,8 +261,7 @@ name exist.
 [ADR 011]: 011-make-scripts-a-package.md
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
-[ADR 039]: 039-spell-skill-text-one-way-for-every-harness.md
-[ADR 043]: 043-apply-the-memory-cap-only-where-the-system-accepts-it.md
+[ADR 039]: 039-apply-the-memory-cap-only-where-the-system-accepts-it.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [the backlog item on generalising the tool]: ../backlog/generalise-the-mutation-tool.md

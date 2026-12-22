@@ -7,7 +7,7 @@
 > Rewritten 2026-12-14, when the tool moved its safety copy into Git: the items that
 > existed only because of the copy store, the state directory, the run lock, `--restore`
 > or `--discard`, and two on signal handling that the rework closed, were deleted, the
-> rest renumbered, the footprint watchdog item rewritten after ADR 043, and three items
+> rest renumbered, the footprint watchdog item rewritten after ADR 039, and three items
 > added from the rework's design. The rework's final fix wave closed the item on the
 > narrow exception handler in `unexpected_failure_message` and deleted it, renumbering
 > the items after it. The skill's design listed items 1 to 8, its build and reviews found
@@ -34,7 +34,7 @@ Known when the skill was designed:
    test command names a module, a `SyntaxError` or any other exception raised while
    importing it escapes unittest as a bare traceback with no `Ran N tests` line, which
    reports UNKNOWN.
-3. The tool is POSIX-only: ADR 043 makes Linux and macOS the supported platforms. It sets
+3. The tool is POSIX-only: ADR 039 makes Linux and macOS the supported platforms. It sets
    the suite's limits through `preexec_fn`, and Windows has no `resource` module, so the
    import fails there.
 4. The 300-second timeout for each run is fixed.
@@ -95,7 +95,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     agent to compare a timed-out mutated run with it. The skill's guidance for a run that
     timed out says to narrow the test command, and has no instruction for a test command
     that is already the narrowest one that covers the check.
-16. On Python 3.12 on macOS, which ADR 043 supports, `os.waitid` does not exist, so
+16. On Python 3.12 on macOS, which ADR 039 supports, `os.waitid` does not exist, so
     `child_has_exited` in `mutate.py` reaps the test command to see that it exited.
     `stop_group` then leaves the command's process group alone, and a process the suite
     left in that group runs on. The fallback is tested only with `os.waitid` patched away,
@@ -106,7 +106,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
 18. **The footprint watchdog.** On macOS the test command runs with no memory cap.
     `memory_cap_applies` in `mutate.py` probes for the address-space cap before the
     baseline, macOS rejects it, and the tool then drops it and keeps only the CPU cap, as
-    ADR 043 decides. A runaway mutation on macOS has no memory bound until the 300-second
+    ADR 039 decides. A runaway mutation on macOS has no memory bound until the 300-second
     timeout. Before that ADR, the tool was checked on macOS 27.2, arm64, with Python 3.13,
     3.14 and 3.15. With the address-space cap set, `bound_child` failed in `preexec_fn`,
     and every run refused at the baseline with "the test command could not be started
@@ -149,7 +149,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
       knows when the watchdog fired, so it can name the memory cap for certain. That is
       unlike the CPU cap, which the tool guesses at from a `SIGKILL` (item 13).
 
-    The watchdog makes a memory bound required on every platform, which reverses ADR 043,
+    The watchdog makes a memory bound required on every platform, which reverses ADR 039,
     so building it needs a new ADR that supersedes that one.
 19. `check_baseline` in `mutate.py` refuses a baseline where the skipped count is at
     least the count of tests run. A skip raised in `setUpClass` or `setUpModule` counts
@@ -185,7 +185,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     removed, and `SKILL.md` says to stop and ask the user where the diff shows more than
     the mutation. A candidate fix, from the rework's final review: tell liveness by a
     lock on a file in the Git directory named for the ref, which survives both a
-    rename-style save and a deletion. ADR 042 lets the tool write only the ref and the
+    rename-style save and a deletion. ADR 038 lets the tool write only the ref and the
     snapshot's objects there today, so that needs a clause added to it first.
 24. Bytecode compiled from the mutation can run after a `git restore` that lands in the
     mutated file's second. The tool sets the mutated file's modification time
@@ -214,7 +214,7 @@ leave a process, a refusal or a message to deal with.
 
 ## Complications
 
-- ADR 042 admitted this tool's edit to a consumer's file on the strength of one mutation
+- ADR 038 admitted this tool's edit to a consumer's file on the strength of one mutation
   of one file at a time, for Python with `unittest`. Its `revisit-when` names a stack
   whose caches the tool cannot clear, and more than one edit in progress in a work tree
   at once.
@@ -227,7 +227,7 @@ leave a process, a refusal or a message to deal with.
 
 Each item is done on its own, and the branch that does it removes it from this file.
 An item marked "decision first" starts with a decision recorded against
-`docs/adr/042-let-a-shipped-tool-write-what-it-owns-or-reverses.md` (a new ADR, or a
+`docs/adr/038-let-a-shipped-tool-write-what-it-owns-or-reverses.md` (a new ADR, or a
 `## Revisit watch` entry saying why its `revisit-when` has not fired), unless the item
 names another ADR.
 
@@ -238,7 +238,7 @@ names another ADR.
    module or discovers tests, and a test pins unittest's ERROR line to each supported
    Python version.
 3. Decision first, as a revision of
-   `docs/adr/043-apply-the-memory-cap-only-where-the-system-accepts-it.md`, which records
+   `docs/adr/039-apply-the-memory-cap-only-where-the-system-accepts-it.md`, which records
    the supported platforms. Then the tool runs on Windows, or refuses there with a message
    rather than an import error, shown by a test. Every `pr.yml` job runs on Linux today,
    so a job on Windows that runs that test is part of done.
@@ -274,13 +274,13 @@ names another ADR.
 17. A CAUGHT run names and counts every unexpected success, shown by a test with two.
 18. Three parts, each done on its own. A first real run of the tool on a Mac ends with a
     verdict, the tool saying once that the test command runs without a cap on address
-    space; where it does not, ADR 043's `revisit-when` has fired, and that ADR is
+    space; where it does not, ADR 039's `revisit-when` has fired, and that ADR is
     revisited first. That run, or another on that Mac, records which signal the CPU cap
     delivers there, and covers a `--file` given in the wrong letter case below the top
     and a parent directory whose name differs in Unicode normalisation. A `pr.yml` job
     on macOS runs the skill's whole suite. The watchdog is decision first, as a new ADR
     that supersedes
-    `docs/adr/043-apply-the-memory-cap-only-where-the-system-accepts-it.md`; then a suite
+    `docs/adr/039-apply-the-memory-cap-only-where-the-system-accepts-it.md`; then a suite
     on macOS whose footprint passes the cap is stopped and the verdict names the memory
     cap, shown by a test, and `SKILL.md` and the drift test describe the bound each
     platform has.

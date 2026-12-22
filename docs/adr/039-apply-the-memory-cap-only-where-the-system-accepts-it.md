@@ -6,7 +6,7 @@ summary: Always cap the mutation tool's test command's CPU time, and cap its add
 revisit-when: A run without the memory cap leaves a host unusable or a file mutated; a platform rejects the CPU cap; a real run on macOS contradicts the stubbed behaviour, with the probe passing there or a run giving no verdict; macOS gains a kernel memory limit an unprivileged process can set.
 ---
 
-# 043: Apply the memory cap only where the system accepts it
+# 039: Apply the memory cap only where the system accepts it
 
 ## Context
 
@@ -17,7 +17,7 @@ the child, after the fork and before the exec: its address space at 2 GiB
 that reaches the address-space cap gets `MemoryError`, its tests fail, and the run reports
 CAUGHT. The tool sees any kill of the test command, a `SIGKILL` included, and puts the file
 back. The file stays mutated only where the tool itself is killed, and then the caller
-restores it from the ref, as [ADR 042][] describes.
+restores it from the ref, as [ADR 038][] describes.
 
 macOS rejects the address-space cap. [The backlog file on generalising the tool][] records,
 in its footprint watchdog item, what was measured on macOS 27.2, arm64, with Python 3.13, 3.14 and
@@ -147,7 +147,7 @@ the tool run or refuse cleanly there is a revision of this ADR.
 - Nothing here has run on macOS yet. The tests stub the system calls on Linux.
 
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
-[ADR 042]: 042-let-a-shipped-tool-write-what-it-owns-or-reverses.md
+[ADR 038]: 038-let-a-shipped-tool-write-what-it-owns-or-reverses.md
 [`bound_child`]: ../../skills/mutation-testing/mutate.py
 [`child_has_exited`]: ../../skills/mutation-testing/mutate.py
 [`memory_cap_applies`]: ../../skills/mutation-testing/mutate.py

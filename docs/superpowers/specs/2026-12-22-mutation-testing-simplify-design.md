@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-22
 **Branch:** `claude/exciting-edison-mtyejm` (pull request 118, not yet merged)
-**Changes:** `skills/mutation-testing/`, ADR 042, `.agents/rules/testing.md`, `README.md`, both mutation items in `docs/backlog/`
+**Changes:** `skills/mutation-testing/`, ADR 038, `.agents/rules/testing.md`, `README.md`, both mutation items in `docs/backlog/`
 
 ## Why
 
@@ -145,7 +145,7 @@ This removes:
   that second only where a script kills the run and recovers within it;
 - backlog items 11 and 24.
 
-ADR 042's condition that no later run executes the edited code holds as far as it
+ADR 038's condition that no later run executes the edited code holds as far as it
 does today, with unchecked hash-based `.pyc` files still the exception, and by the
 same argument: bytecode of the mutation carries the mutated file's stamp, and
 the file that is put back never has that stamp.
@@ -181,7 +181,7 @@ than it removes:
 - A test that starts Python with a scrubbed environment, or with `-E` or `-I`, loses
   the prefix and with it the protection that the modification time gives today.
 - The directory exists during the edit and is left behind after a `SIGKILL`, which
-  ADR 042's condition on what the tool writes outside the repository does not allow.
+  ADR 038's condition on what the tool writes outside the repository does not allow.
 
 Backlog item 9 stays open and records the prefix, with these costs, as its candidate
 fix.
@@ -199,7 +199,7 @@ fix.
 
 ## Documents
 
-- **ADR 042** changes in place, since it has not merged. Its conditions stand. Its
+- **ADR 038** changes in place, since it has not merged. Its conditions stand. Its
   consequence on the modification time is rewritten for Change 2, as are its
   references to backlog items by number. That edits a consequence and not the
   decision, so the review passes of `phx:writing-adrs` are not owed again; a reader
@@ -211,7 +211,7 @@ fix.
   checked against the two changes and corrected.
 - **`docs/backlog/generalise-the-mutation-tool.md`** loses items 11 and 24, gains the
   prefix as item 9's candidate fix, and is renumbered.
-- **ADR 043** is unaffected.
+- **ADR 039** is unaffected.
 
 ## Tests
 

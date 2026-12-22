@@ -969,7 +969,7 @@ def bound_child(memory: bool) -> None:
     capped process. Run standalone the test does catch removal, and the cap was verified
     directly: a child asking for 3 GiB raises MemoryError instead of taking the host.
     """
-    # ADR 043: never set the address-space cap where the system rejects it.
+    # ADR 039: never set the address-space cap where the system rejects it.
     if memory:
         set_capped_limit(resource.RLIMIT_AS, MEMORY_LIMIT_BYTES)
     set_capped_limit(resource.RLIMIT_CPU, CPU_LIMIT_SECONDS)
@@ -1019,7 +1019,7 @@ def memory_cap_applies() -> bool:
     """
     if probe_starts(memory=True):
         return True
-    # ADR 043: drop the cap only where it alone stops the child, never on any other failure.
+    # ADR 039: drop the cap only where it alone stops the child, never on any other failure.
     return not probe_starts(memory=False)
 
 
@@ -1715,7 +1715,7 @@ def mutate(path: Path, anchor: str, replacement: str, command: tuple[str, ...]) 
     with file_lock(tracked.path):
         snapshot = take_snapshot(tracked)
         refuse_unrestorable(tracked, snapshot, original)
-        # ADR 043: a cap the system rejects is dropped, never a reason to refuse the run.
+        # ADR 039: a cap the system rejects is dropped, never a reason to refuse the run.
         memory_cap = memory_cap_applies()
         if not memory_cap:
             print_stderr(MEMORY_CAP_REJECTED_NOTE)
