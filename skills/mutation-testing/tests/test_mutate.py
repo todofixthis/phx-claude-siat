@@ -310,6 +310,12 @@ WAIT_SECONDS = 15.0
 # SIGINT as ignored, and the test would then wait out its sleep.
 TOOL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
+# Whether this platform accepts the address-space cap: Linux does, macOS rejects it (ADR
+# 039). Read from the platform rather than from the probe, so a probe that answers wrongly
+# fails `MemoryCapAppliesTests` instead of quietly steering every other test.
+MEMORY_CAP = sys.platform == "linux"
+MEMORY_CAP_SKIP_REASON = "this platform rejects the address-space cap"
+
 
 # A probe script that fails whether or not the cap is set.
 FAILING_PROBE_SCRIPT = "raise SystemExit(1)"
@@ -885,7 +891,7 @@ class CheckBaselineTests(unittest.TestCase):
     """Unit tests for ``check_baseline()``: the unmutated run every mutation rests on."""
 
     def refusal_and_stderr(
-        self, command: tuple[str, ...], *, memory_cap: bool = True, **kwargs: float
+        self, command: tuple[str, ...], *, memory_cap: bool = MEMORY_CAP, **kwargs: float
     ) -> tuple[str, str]:
         """Return the message `check_baseline` refuses `command` with, and what it printed."""
         err = io.StringIO()
@@ -894,19 +900,19 @@ class CheckBaselineTests(unittest.TestCase):
         return str(raised.exception), err.getvalue()
 
     def refusal(
-        self, command: tuple[str, ...], *, memory_cap: bool = True, **kwargs: float
+        self, command: tuple[str, ...], *, memory_cap: bool = MEMORY_CAP, **kwargs: float
     ) -> str:
         """Return the message `check_baseline` refuses `command` with."""
         return self.refusal_and_stderr(command, memory_cap=memory_cap, **kwargs)[0]
 
     def test_accepts_a_passing_unittest_run(self):
         """The ordinary case: a passing suite is accepted, and its counts returned to compare."""
-        self.assertEqual(check_baseline(PASSES, memory_cap=True), ONE_TEST_RAN)
+        self.assertEqual(check_baseline(PASSES, memory_cap=MEMORY_CAP), ONE_TEST_RAN)
 
     def test_returns_how_many_tests_ran_and_were_skipped(self):
         """The mutated run is compared with these, so they must be the summary's own."""
         output = f"..s\n{SUMMARY_RULE}Ran 3 tests in 0.001s\n\nOK (skipped=1)\n"
-        self.assertEqual(check_baseline(emitting(output, 0), memory_cap=True), (3, 1))
+        self.assertEqual(check_baseline(emitting(output, 0), memory_cap=MEMORY_CAP), (3, 1))
 
     def test_refuses_a_run_whose_every_test_was_skipped(self):
         """Skipped tests pass whatever the source holds, so every mutation would be MISSED."""
@@ -921,7 +927,7 @@ class CheckBaselineTests(unittest.TestCase):
             f"sys.stderr.write({PASSES_OUTPUT!r})\n"
         )
         self.assertEqual(
-            check_baseline(("python3", "-c", script), memory_cap=True), ONE_TEST_RAN
+            check_baseline(("python3", "-c", script), memory_cap=MEMORY_CAP), ONE_TEST_RAN
         )
 
     def test_refuses_a_summary_line_on_stdout_alone(self):
@@ -934,7 +940,9 @@ class CheckBaselineTests(unittest.TestCase):
     def test_reads_the_last_summary_line(self):
         """A test that writes a `Ran 0 tests` line to stderr does so before unittest's own."""
         output = "Ran 0 tests in 0.000s\n" + PASSES_OUTPUT
-        self.assertEqual(check_baseline(emitting(output, 0), memory_cap=True), ONE_TEST_RAN)
+        self.assertEqual(
+            check_baseline(emitting(output, 0), memory_cap=MEMORY_CAP), ONE_TEST_RAN
+        )
 
     def test_names_the_cpu_cap_for_a_suite_a_wrapper_reports_as_killed(self):
         """`uv run` and `sh -c` turn a child's SIGKILL into exit 137, which is the same kill."""
@@ -958,6 +966,7 @@ class CheckBaselineTests(unittest.TestCase):
         message = self.refusal(FAILS, memory_cap=False)
         self.assertNotIn("GiB", message)
 
+    @unittest.skipUnless(MEMORY_CAP, MEMORY_CAP_SKIP_REASON)
     def test_names_the_memory_cap_where_it_was_set(self):
         """A suite can pass by hand and fail under the cap, and nothing else says so."""
         message = self.refusal(FAILS, memory_cap=True)
@@ -1089,7 +1098,7 @@ class CheckBaselineTests(unittest.TestCase):
             ),
             self.assertRaises(PermissionError),
         ):
-            check_baseline(PASSES, memory_cap=True)
+            check_baseline(PASSES, memory_cap=MEMORY_CAP)
 
 
 class RunTestsTests(unittest.TestCase):
@@ -1117,23 +1126,23 @@ class RunTestsTests(unittest.TestCase):
 
     def test_returns_the_exit_code(self):
         """The verdict turns on this code, so a swallowed failure reads as a pass."""
-        code, _, _ = run_tests(PASSES, memory_cap=True)
+        code, _, _ = run_tests(PASSES, memory_cap=MEMORY_CAP)
         self.assertEqual(code, 0)
 
     def test_captures_stderr_where_unittest_writes_its_results(self):
         """unittest leaves stdout empty; reading it alone reports every run as catching none."""
-        _, _, stderr = run_tests(FAILS, memory_cap=True)
+        _, _, stderr = run_tests(FAILS, memory_cap=MEMORY_CAP)
         self.assertIn(QUALIFIED_NAME, stderr)
 
     def test_captures_stdout_as_well(self):
         """A runner that reports on stdout must still have its output shown."""
-        _, stdout, _ = run_tests(("python3", "-c", "print('on stdout')"), memory_cap=True)
+        _, stdout, _ = run_tests(("python3", "-c", "print('on stdout')"), memory_cap=MEMORY_CAP)
         self.assertIn("on stdout", stdout)
 
     def test_keeps_the_two_streams_apart(self):
         """The verdict reads stderr alone, so what a test prints to stdout must not join it."""
         script = "import sys; print('on stdout'); sys.stderr.write('on stderr\\n')"
-        _, stdout, stderr = run_tests(("python3", "-c", script), memory_cap=True)
+        _, stdout, stderr = run_tests(("python3", "-c", script), memory_cap=MEMORY_CAP)
         self.assertEqual((stdout, stderr), ("on stdout\n", "on stderr\n"))
 
     def test_holds_no_more_of_the_output_than_the_cap(self):
@@ -1147,7 +1156,7 @@ class RunTestsTests(unittest.TestCase):
             f"sys.stderr.write({REAL_FAILURE!r})\n"
             "sys.exit(1)\n"
         )
-        code, stdout, stderr = run_tests(("python3", "-c", script), memory_cap=True)
+        code, stdout, stderr = run_tests(("python3", "-c", script), memory_cap=MEMORY_CAP)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             result = report(code, stdout, stderr, ONE_TEST_RAN)
         self.assertEqual(
@@ -1169,7 +1178,7 @@ class RunTestsTests(unittest.TestCase):
             "    sys.stdout.write(line)\n"
             "sys.stdout.write('the-last-line\\n')\n"
         )
-        _, stdout, _ = run_tests(("python3", "-c", script), memory_cap=True)
+        _, stdout, _ = run_tests(("python3", "-c", script), memory_cap=MEMORY_CAP)
         self.assertEqual(
             ("the-first-line" in stdout, stdout.endswith("the-last-line\n")), (False, True)
         )
@@ -1182,12 +1191,12 @@ class RunTestsTests(unittest.TestCase):
             f"for _ in range({OUTPUT_CAPTURE_BYTES // 65536 + 2}):\n"
             "    sys.stdout.write(line)\n"
         )
-        _, stdout, _ = run_tests(("python3", "-c", script), memory_cap=True)
+        _, stdout, _ = run_tests(("python3", "-c", script), memory_cap=MEMORY_CAP)
         self.assertTrue(stdout.startswith(DROPPED_HEAD_NOTE), stdout[:200])
 
     def test_does_not_say_so_where_nothing_was_dropped(self):
         """The fixture passes: output under the cap comes back whole, with no note."""
-        _, stdout, _ = run_tests(("python3", "-c", "print('on stdout')"), memory_cap=True)
+        _, stdout, _ = run_tests(("python3", "-c", "print('on stdout')"), memory_cap=MEMORY_CAP)
         self.assertNotIn(DROPPED_HEAD_NOTE, stdout)
 
     def test_starts_the_kept_output_at_a_whole_line(self):
@@ -1198,7 +1207,7 @@ class RunTestsTests(unittest.TestCase):
             f"for _ in range({OUTPUT_CAPTURE_BYTES // 1000 + 100}):\n"
             "    sys.stdout.write(line)\n"
         )
-        _, stdout, _ = run_tests(("python3", "-c", script), memory_cap=True)
+        _, stdout, _ = run_tests(("python3", "-c", script), memory_cap=MEMORY_CAP)
         self.assertTrue(stdout.removeprefix(DROPPED_HEAD_NOTE).startswith("y" * 1000))
 
     def test_gives_the_suite_no_stdin(self):
@@ -1212,7 +1221,7 @@ class RunTestsTests(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(SKILL_DIR)!r})\n"
             "import mutate\n"
-            f"print(mutate.run_tests({child!r}, timeout=10, memory_cap=True)[1])\n"
+            f"print(mutate.run_tests({child!r}, timeout=10, memory_cap={MEMORY_CAP!r})[1])\n"
         )
         driven = subprocess.run(
             (sys.executable, "-c", driver),
@@ -1228,7 +1237,7 @@ class RunTestsTests(unittest.TestCase):
     def test_stops_a_suite_that_will_not_finish(self):
         """Disabling a loop guard is a normal mutation, and the suite then never returns."""
         code, _, stderr = run_tests(
-            ("python3", "-c", "import time; time.sleep(30)"), timeout=1, memory_cap=True
+            ("python3", "-c", "import time; time.sleep(30)"), timeout=1, memory_cap=MEMORY_CAP
         )
         self.assertIsNone(code)
         self.assertIn("timed out", stderr)
@@ -1237,7 +1246,7 @@ class RunTestsTests(unittest.TestCase):
         """A loop that prints for ever keeps the pipe busy, and the deadline must still fall."""
         script = "import sys\nwhile True:\n    sys.stdout.write('x' * 4096 + '\\n')\n"
         started = time.monotonic()
-        code, stdout, _ = run_tests(("python3", "-c", script), timeout=1, memory_cap=True)
+        code, stdout, _ = run_tests(("python3", "-c", script), timeout=1, memory_cap=MEMORY_CAP)
         self.assertEqual(
             (
                 code,
@@ -1250,13 +1259,15 @@ class RunTestsTests(unittest.TestCase):
     def test_keeps_what_the_suite_printed_before_the_timeout(self):
         """The output of a hung suite names the test that hung; it must not be thrown away."""
         script = "import time; print('marker-before-the-hang', flush=True); time.sleep(30)"
-        code, stdout, _ = run_tests(("python3", "-c", script), timeout=1, memory_cap=True)
+        code, stdout, _ = run_tests(("python3", "-c", script), timeout=1, memory_cap=MEMORY_CAP)
         self.assertEqual((code, "marker-before-the-hang" in stdout), (None, True))
 
     def test_shows_what_a_timed_out_suite_printed(self):
         """The tail after a timeout holds the suite's own output, not only the tool's line."""
         script = "import time; print('marker-before-the-hang', flush=True); time.sleep(30)"
-        code, stdout, stderr = run_tests(("python3", "-c", script), timeout=1, memory_cap=True)
+        code, stdout, stderr = run_tests(
+            ("python3", "-c", script), timeout=1, memory_cap=MEMORY_CAP
+        )
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             report(code, stdout, stderr, ONE_TEST_RAN)
@@ -1267,7 +1278,7 @@ class RunTestsTests(unittest.TestCase):
         script = (
             "import sys; sys.stderr.buffer.write(b'\\xff\\n' + " f"{PASSES_OUTPUT.encode()!r})"
         )
-        code, _, stderr = run_tests(("python3", "-c", script), memory_cap=True)
+        code, _, stderr = run_tests(("python3", "-c", script), memory_cap=MEMORY_CAP)
         self.assertEqual((code, "\ufffd" in stderr), (0, True))
 
     def test_stops_the_whole_process_group_on_a_timeout(self):
@@ -1276,7 +1287,7 @@ class RunTestsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "grandchild.pid"
             script = f"sleep 30 >/dev/null 2>&1 & echo $! > '{pid_file}'; wait"
-            run_tests(("sh", "-c", script), timeout=1, memory_cap=True)
+            run_tests(("sh", "-c", script), timeout=1, memory_cap=MEMORY_CAP)
             grandchild = int(pid_file.read_text(encoding="utf-8"))
         self.addCleanup(kill_quietly, grandchild)
         self.assertTrue(
@@ -1287,7 +1298,7 @@ class RunTestsTests(unittest.TestCase):
         """End-of-file never comes while a leftover process holds a pipe, and the suite is done."""
         script = f'sleep {SLEEP_SECONDS} & exec "$@"'
         started = time.monotonic()
-        code, _, stderr = run_tests(("sh", "-c", script, "sh", *PASSES), memory_cap=True)
+        code, _, stderr = run_tests(("sh", "-c", script, "sh", *PASSES), memory_cap=MEMORY_CAP)
         self.assertEqual(
             (code, "Ran 1 test" in stderr, time.monotonic() - started < WAIT_SECONDS),
             (0, True, True),
@@ -1298,7 +1309,7 @@ class RunTestsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "leftover.pid"
             script = f"sleep {SLEEP_SECONDS} & echo $! > '{pid_file}'; exec \"$@\""
-            run_tests(("sh", "-c", script, "sh", *PASSES), memory_cap=True)
+            run_tests(("sh", "-c", script, "sh", *PASSES), memory_cap=MEMORY_CAP)
             leftover = int(pid_file.read_text(encoding="utf-8"))
         self.addCleanup(kill_quietly, leftover)
         self.assertTrue(stopped(leftover), f"the suite's leftover {leftover} outlived it")
@@ -1310,7 +1321,7 @@ class RunTestsTests(unittest.TestCase):
             self.addCleanup(self.kill_recorded, pid_file)
             command = self.holding_the_pipes(pid_file, f"sys.stderr.write({PASSES_OUTPUT!r})")
             started = time.monotonic()
-            code, _, stderr = run_tests(command, timeout=WAIT_SECONDS, memory_cap=True)
+            code, _, stderr = run_tests(command, timeout=WAIT_SECONDS, memory_cap=MEMORY_CAP)
             elapsed = time.monotonic() - started
             self.kill_recorded(pid_file)
         self.assertEqual(
@@ -1325,7 +1336,7 @@ class RunTestsTests(unittest.TestCase):
             self.addCleanup(self.kill_recorded, pid_file)
             command = self.holding_the_pipes(pid_file, f"time.sleep({SLEEP_SECONDS})")
             started = time.monotonic()
-            code, _, _ = run_tests(command, timeout=1, memory_cap=True)
+            code, _, _ = run_tests(command, timeout=1, memory_cap=MEMORY_CAP)
             elapsed = time.monotonic() - started
             self.kill_recorded(pid_file)
         self.assertEqual((code, elapsed < 1 + DRAIN_GRACE_SECONDS + 5), (None, True))
@@ -1335,7 +1346,7 @@ class RunTestsTests(unittest.TestCase):
         # `new=None` with `create=True` leaves the name bound to None, which the subject's
         # `getattr` reads as missing, and works where the platform has no `waitid` at all.
         with unittest.mock.patch.object(os, "waitid", create=True, new=None):
-            code, _, stderr = run_tests(PASSES, memory_cap=True)
+            code, _, stderr = run_tests(PASSES, memory_cap=MEMORY_CAP)
         self.assertEqual((code, "Ran 1 test" in stderr), (0, True))
 
     def test_stops_the_suite_when_interrupted(self):
@@ -1345,7 +1356,9 @@ class RunTestsTests(unittest.TestCase):
             unittest.mock.patch("mutate.child_has_exited", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt),
         ):
-            run_tests(("sleep", str(SLEEP_SECONDS)), started=started.append, memory_cap=True)
+            run_tests(
+                ("sleep", str(SLEEP_SECONDS)), started=started.append, memory_cap=MEMORY_CAP
+            )
         self.addCleanup(started[0].kill)
         self.assertEqual(started[0].wait(timeout=WAIT_SECONDS), -signal.SIGKILL)
 
@@ -1356,7 +1369,7 @@ class RunTestsTests(unittest.TestCase):
             run_tests(
                 ("sleep", str(SLEEP_SECONDS)),
                 WAIT_SECONDS,
-                memory_cap=True,
+                memory_cap=MEMORY_CAP,
                 started=started.append,
                 stop=Stop(signal.SIGTERM),
             )
@@ -1366,7 +1379,7 @@ class RunTestsTests(unittest.TestCase):
     def test_closes_its_ends_of_the_pipes(self):
         """Two descriptors leaked per run would run a scripted sequence out of them."""
         started = []
-        run_tests(PASSES, started=started.append, memory_cap=True)
+        run_tests(PASSES, started=started.append, memory_cap=MEMORY_CAP)
         self.assertEqual((started[0].stdout.closed, started[0].stderr.closed), (True, True))
 
     def test_turns_colour_off_in_the_child(self):
@@ -1378,7 +1391,7 @@ class RunTestsTests(unittest.TestCase):
                     "-c",
                     "import os; print(os.environ.get('PYTHON_COLORS'), os.environ.get('NO_COLOR'))",
                 ),
-                memory_cap=True,
+                memory_cap=MEMORY_CAP,
             )
         self.assertIn("0 1", stdout)
 
@@ -1389,9 +1402,10 @@ class RunTestsTests(unittest.TestCase):
             "-c",
             f"import os; print(os.environ.get({RECURSION_FLAG!r}))",
         )
-        _, stdout, _ = run_tests(command, memory_cap=True)
+        _, stdout, _ = run_tests(command, memory_cap=MEMORY_CAP)
         self.assertIn(json.dumps(list(command)), stdout)
 
+    @unittest.skipUnless(MEMORY_CAP, MEMORY_CAP_SKIP_REASON)
     def test_caps_the_memory_the_suite_may_take(self):
         """Unbounded, a runaway mutation thrashes the host, and the out-of-memory killer may
         pick the tool itself, whose SIGKILL leaves the file mutated.
@@ -1446,7 +1460,7 @@ class RunTestsTests(unittest.TestCase):
                 "-c",
                 "import resource; print(resource.getrlimit(resource.RLIMIT_CPU))",
             ),
-            memory_cap=True,
+            memory_cap=MEMORY_CAP,
         )
         self.assertIn(f"({CPU_LIMIT_SECONDS}, {CPU_LIMIT_SECONDS})", stdout)
 
@@ -1675,9 +1689,11 @@ class CappedLimitTests(unittest.TestCase):
 class MemoryCapAppliesTests(unittest.TestCase):
     """Unit tests for ``memory_cap_applies()``: the probe run before the baseline."""
 
-    def test_is_true_where_the_limit_can_be_set(self):
-        """Linux accepts the cap, and must keep it."""
-        self.assertIs(memory_cap_applies(), True)
+    def test_answers_for_this_platform(self):
+        """Linux accepts the cap and must keep it; macOS rejects it, and the probe must say
+        so before the baseline, or every run there refuses as though the command could not
+        start."""
+        self.assertIs(memory_cap_applies(), MEMORY_CAP)
 
     def test_is_false_where_the_system_rejects_it(self):
         """macOS rejects the cap in the child, and the probe must see that before the
@@ -2439,11 +2455,25 @@ class MutateTests(GitRepoTestCase):
             (EXIT_CAUGHT, True, 1),
         )
 
+    @unittest.skipIf(MEMORY_CAP, "this platform accepts the address-space cap")
+    def test_says_once_that_this_platform_runs_without_the_memory_cap(self):
+        """Unstubbed, a system that really rejects the cap must still reach a verdict, and
+        say once that the command ran without that cap."""
+        code, printed, err = self.run_mutate_with_stderr(reacting(self.path, REAL_FAILURE, 1))
+        self.assertEqual(
+            (code, VERDICT_CAUGHT in printed, err.count(MEMORY_CAP_REJECTED_NOTE)),
+            (EXIT_CAUGHT, True, 1),
+        )
+
+    @unittest.skipUnless(MEMORY_CAP, MEMORY_CAP_SKIP_REASON)
     def test_says_nothing_of_the_memory_cap_where_it_applies(self):
         """The notice is for a system that rejects the cap; elsewhere it would be false."""
         _, _, err = self.run_mutate_with_stderr(reacting(self.path, REAL_FAILURE, 1))
         self.assertNotIn(MEMORY_CAP_REJECTED_NOTE, err)
 
+    # The cap stays on where the probe fails both ways, so on a system that rejects it the
+    # baseline raises `Refusal` and the test never reaches its assertion.
+    @unittest.skipUnless(MEMORY_CAP, MEMORY_CAP_SKIP_REASON)
     def test_prints_no_notice_where_the_probe_fails_either_way(self):
         """A probe that fails without the cap too says nothing about the cap, so the run
         must not claim the system rejected it."""
@@ -4065,7 +4095,9 @@ class GitTests(GitRepoTestCase):
     def test_git_commands_run_in_their_own_session(self):
         """A Ctrl-C goes to the terminal's whole foreground group, and must not kill the
         Git command that releases the ref, nor what its hooks run."""
-        result = git(self.repo, "-c", "alias.session=!ps -o sid= -p $$", "session")
+        # Not `ps -o sid=`: macOS `ps` has no `sid` keyword.
+        reader = f"{shlex.quote(sys.executable)} -c 'import os; print(os.getsid(0))'"
+        result = git(self.repo, "-c", f"alias.session=!{reader}", "session")
         session = int(result.stdout)
         self.assertNotEqual(session, os.getsid(0))
 
