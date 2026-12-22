@@ -88,8 +88,9 @@ Unchanged:
 ### What it costs
 
 - A signal that arrives while a Git command runs is acted on when that command
-  returns. The tool's Git commands take well under a second, unless a hook of the
-  consumer's, such as `reference-transaction`, holds one up. Today a signal interrupts
+  returns. The tool's Git commands take well under a second, unless a hook or a
+  content filter of the consumer's holds one up: with a 6-second smudge filter, a
+  Ctrl-C ended the old tool in 0.02 s and ends the new one in 6 s. Today a signal interrupts
   that wait, and after this change it does not.
 - A signal that arrives during the memory-cap probe ends the tool by the signal's
   default action, as it does today: the probe runs before the handlers are installed
