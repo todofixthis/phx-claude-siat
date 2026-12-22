@@ -222,7 +222,7 @@ Found on 2026-12-22, when the signal handlers changed from raising to storing th
     command that releases the ref. The block in the tool is what makes the signal wait.
     So a hook or a content filter of the consumer's that holds a Git command up also
     holds the signal up: with a 6-second smudge filter, Ctrl-C ended the tool in 0.02
-    seconds before commit `4be42ea` and ends it in 6 seconds from commit `f035fd6`. A filter that never returns leaves only
+    seconds while its handlers raised, and ends it in 6 seconds now that `git` blocks. A filter that never returns leaves only
     `SIGKILL`. `cat-file --filters` runs before the ref is claimed, so nothing is left
     behind in that case.
 
