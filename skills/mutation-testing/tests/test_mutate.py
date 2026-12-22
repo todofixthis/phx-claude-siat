@@ -62,7 +62,6 @@ from mutate import (
     MEMORY_CAP_REJECTED_NOTE,
     MEMORY_LIMIT_BYTES,
     MINIMUM_PYTHON,
-    MUTATED_MTIME_OFFSET_NS,
     NOTHING_DONE,
     OUTPUT_CAPTURE_BYTES,
     OUTPUT_TAIL_BYTES,
@@ -112,16 +111,16 @@ from mutate import (
     ref_name,
     ref_target,
     refuse_existing_ref,
-    refuse_unowned,
     refuse_unrestorable,
+    refuse_unwritable_directory,
     reinstate_handlers,
     release_ref,
     report,
     require_python,
     resolve_command,
     run_tests,
-    set_mtime_or_warn,
     snapshot_path,
+    stamp_apart,
     stop_group,
     summary_counts,
     take_snapshot,
@@ -286,15 +285,20 @@ TARGET = "raise ValueError"
 TARGET_REPLACEMENT = "pass"
 MUTATED_SOURCE = SOURCE.replace(TARGET, TARGET_REPLACEMENT)
 
-# A modification time far from now, so restoring it is told apart from leaving the time
-# the restoring write set.
+# A modification time in no second a test can run in.
 OLD_MTIME_NS = 1_000_000_000_000_000_000
+
+NANOSECONDS_PER_SECOND = 1_000_000_000
+
+# How far past a whole second to start, so the file system's clock, which can trail the
+# one `time.time` reads by a tick, has reached it too.
+SECOND_MARGIN_SECONDS = 0.05
 
 # What only the live-run refusal says; the dead-run text also says "wait", for the index lock.
 WAIT_FOR_LIVE_RUN = "wait for it to exit"
 
-# What the warning says where the original modification time could not be set back.
-STALE_TIME_WARNING = "modification time could not be set back"
+# What the warning says where the restored file's modification time did not move.
+STALE_TIME_WARNING = "its modification time could not be moved into a new second"
 
 # The tool as a consumer runs it: a script beside this directory, not the imported module.
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -447,6 +451,16 @@ def outside_top_message(test: "GitRepoTestCase", path: Path) -> str:
     )
 
 
+def start_of_a_second() -> None:
+    """Sleep until just past the next whole second."""
+    time.sleep(1 - time.time() % 1 + SECOND_MARGIN_SECONDS)
+
+
+def whole_second(stamp_ns: int) -> int:
+    """Return the whole second a time in nanoseconds falls in, which is what a `.pyc` keeps."""
+    return stamp_ns // NANOSECONDS_PER_SECOND
+
+
 def blocked_signals() -> set[int]:
     """Return the signals this thread has blocked, changing nothing."""
     return set(signal.pthread_sigmask(signal.SIG_BLOCK, ()))
@@ -533,6 +547,8 @@ class GitRepoTestCase(GitTestCase):
         self.repo = self.make_repo()
         self.path = self.repo / "module.py"
         self.path.write_text(SOURCE, encoding="utf-8")
+        # Else each run waits for the next second before it tests the mutation.
+        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
         self.git("add", "module.py")
         self.commit("add module")
 
@@ -770,7 +786,7 @@ class PlanMutationTests(SourceFileTestCase):
 
     def plan(self, anchor: str, replacement: str) -> bytes:
         """Return the mutated bytes `plan_mutation` plans for the fixture."""
-        _, mutated, _ = plan_mutation(self.path, anchor, replacement)
+        _, mutated = plan_mutation(self.path, anchor, replacement)
         return mutated
 
     def test_replaces_the_one_match(self):
@@ -789,13 +805,8 @@ class PlanMutationTests(SourceFileTestCase):
 
     def test_returns_the_original_bytes_for_restoring(self):
         """The restore is held in memory, so an interrupted run leaves no stray backup."""
-        original, _, _ = plan_mutation(self.path, "raise ValueError", "pass")
+        original, _ = plan_mutation(self.path, "raise ValueError", "pass")
         self.assertEqual(original, SOURCE.encode("utf-8"))
-
-    def test_returns_the_modification_time_of_the_file_it_read(self):
-        """A later check compares against this, so it must be the file's own nanoseconds."""
-        _, _, mtime = plan_mutation(self.path, "raise ValueError", "pass")
-        self.assertEqual(mtime, self.path.stat().st_mtime_ns)
 
     def test_writes_nothing(self):
         """The baseline runs before any write, so planning must leave the file as found."""
@@ -871,7 +882,7 @@ class PlanMutationTests(SourceFileTestCase):
     def test_preserves_line_endings_it_did_not_touch(self):
         """Text mode would rewrite every CRLF, so restoring would not return the file."""
         self.path.write_bytes(b"if guard:\r\n    raise ValueError\r\n")
-        original, mutated, _ = plan_mutation(self.path, "raise ValueError", "pass")
+        original, mutated = plan_mutation(self.path, "raise ValueError", "pass")
         self.assertEqual(mutated, b"if guard:\r\n    pass\r\n")
         self.assertEqual(original, b"if guard:\r\n    raise ValueError\r\n")
 
@@ -2132,30 +2143,43 @@ class ReportTests(unittest.TestCase):
         self.assertIn("CAUGHT", printed)
 
 
-class SetMtimeOrWarnTests(SourceFileTestCase):
-    """Unit tests for ``set_mtime_or_warn()``: a time that cannot be set back is a warning."""
+class StampApartTests(SourceFileTestCase):
+    """Unit tests for ``stamp_apart()``."""
 
-    def test_sets_the_time(self):
-        """The fixture passes: the time is set, and nothing is printed."""
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            set_mtime_or_warn(self.path, OLD_MTIME_NS)
-        self.assertEqual((self.path.stat().st_mtime_ns, err.getvalue()), (OLD_MTIME_NS, ""))
+    def test_stamp_apart_returns_at_once_where_the_seconds_differ(self):
+        """The ordinary case costs nothing: the file is not stamped again."""
+        with unittest.mock.patch("mutate.os.utime") as utime:
+            self.assertTrue(stamp_apart(self.path, OLD_MTIME_NS))
+        utime.assert_not_called()
 
-    def test_warns_rather_than_raises_where_the_time_cannot_be_set(self):
-        """The bytes are back, so failing for the time alone would keep the ref for nothing;
-        with the original time lost, bytecode of the mutation could match the file, so the
-        warning names the cache to delete."""
-        err = io.StringIO()
-        with (
-            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
-            contextlib.redirect_stderr(err),
-        ):
-            set_mtime_or_warn(self.path, OLD_MTIME_NS)
+    def test_stamp_apart_waits_into_a_new_second(self):
+        """A `.pyc` of the earlier content matches the stamp until its whole second changes."""
+        earlier_ns = self.path.stat().st_mtime_ns
+        apart = stamp_apart(self.path, earlier_ns)
         self.assertEqual(
-            (STALE_TIME_WARNING in err.getvalue(), "__pycache__" in err.getvalue()),
-            (True, True),
+            (apart, whole_second(self.path.stat().st_mtime_ns) == whole_second(earlier_ns)),
+            (True, False),
         )
+
+    def test_stamp_apart_gives_up_within_the_bound(self):
+        """A reported time that never advances must not hold the tool with the file mutated.
+
+        The stand-in for `os.utime` runs out of results, so a loop with no bound fails here
+        and does not hang.
+        """
+        with (
+            unittest.mock.patch("mutate.STAMP_WAIT_SECONDS", 0.2),
+            unittest.mock.patch("mutate.os.utime", side_effect=[None] * 20),
+        ):
+            self.assertFalse(stamp_apart(self.path, self.path.stat().st_mtime_ns))
+
+    def test_stamp_apart_lets_an_error_through(self):
+        """The caller words the failure, since what it means depends on which write it follows."""
+        with (
+            unittest.mock.patch("mutate.os.utime", side_effect=PermissionError("not allowed")),
+            self.assertRaises(PermissionError),
+        ):
+            stamp_apart(self.path, self.path.stat().st_mtime_ns)
 
 
 class PutBackTests(SourceFileTestCase):
@@ -2166,26 +2190,32 @@ class PutBackTests(SourceFileTestCase):
         with unittest.mock.patch(
             "mutate.write_durably", wraps=mutate_module.write_durably
         ) as durable:
-            put_back(self.path, SOURCE.encode("utf-8"), OLD_MTIME_NS)
+            put_back(self.path, SOURCE.encode("utf-8"))
         durable.assert_called_once_with(self.path, SOURCE.encode("utf-8"))
 
 
-class RefuseUnownedTests(SourceFileTestCase):
-    """Unit tests for ``refuse_unowned()``."""
+class RefuseUnwritableDirectoryTests(SourceFileTestCase):
+    """Unit tests for ``refuse_unwritable_directory()``."""
 
-    def test_accepts_the_owner(self):
-        """The owner can set the file's modification time, so the run goes ahead."""
-        self.assertIsNone(refuse_unowned(self.path, 1000, 1000))
+    def test_accepts_a_directory_the_user_can_write(self):
+        """The untouched fixture: the recovery commands work there, so the run goes ahead."""
+        self.assertIsNone(refuse_unwritable_directory(self.path))
 
-    def test_refuses_another_user(self):
-        """Another user cannot set the time, so the restore would fail after every run."""
-        with self.assertRaises(Refusal) as raised:
-            refuse_unowned(self.path, 1000, 1001)
-        self.assertIn("modification time", str(raised.exception))
-
-    def test_accepts_root(self):
-        """Root can set any file's time."""
-        self.assertIsNone(refuse_unowned(self.path, 1000, 0))
+    def test_refuses_naming_the_directory(self):
+        """The file itself can be written, so the message must name what cannot be."""
+        with (
+            unittest.mock.patch("mutate.os.access", return_value=False),
+            self.assertRaises(Refusal) as raised,
+        ):
+            refuse_unwritable_directory(self.path)
+        message = str(raised.exception)
+        self.assertEqual(
+            (
+                f"{self.path.parent} cannot be written" in message,
+                message.endswith(NOTHING_DONE),
+            ),
+            (True, True),
+        )
 
 
 class QuotedPathTests(GitTestCase):
@@ -2502,23 +2532,27 @@ class MutateTests(GitRepoTestCase):
         self.run_mutate(("python3", "-c", script))
         self.assertEqual(self.source(), SOURCE)
 
-    def test_restores_the_modification_time(self):
-        """A newer time on an unchanged file would send every build tool after it."""
-        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
-        self.run_mutate(PASSES)
-        self.assertEqual(self.path.stat().st_mtime_ns, OLD_MTIME_NS)
+    def test_the_mutated_and_restored_stamps_fall_in_new_seconds(self):
+        """A `.pyc` compiled from any of the three contents must not match the next one.
 
-    def test_moves_the_mutated_file_to_another_second(self):
-        """The original's cached bytecode is trusted while the time and size match, so the
-        mutated file's time is set exactly; comparing whole seconds would pass by chance
-        whenever the baseline straddled one."""
+        The file is written at the start of a second, so without the wait the mutating
+        write, and then the write that puts the file back, falls in the second before it.
+        """
         record = self.path.parent / "mutated-mtime"
-        original_mtime_ns = self.path.stat().st_mtime_ns
+        start_of_a_second()
+        self.path.write_text(SOURCE, encoding="utf-8")
+        original_ns = self.path.stat().st_mtime_ns
         self.run_mutate(
             recording(self.path, record, f"Path({str(self.path)!r}).stat().st_mtime_ns")
         )
+        mutated_ns = int(record.read_text(encoding="utf-8"))
+        restored_ns = self.path.stat().st_mtime_ns
         self.assertEqual(
-            int(record.read_text(encoding="utf-8")), original_mtime_ns + MUTATED_MTIME_OFFSET_NS
+            (
+                whole_second(original_ns) == whole_second(mutated_ns),
+                whole_second(mutated_ns) == whole_second(restored_ns),
+            ),
+            (False, False),
         )
 
     def test_stops_the_mutated_run_writing_bytecode(self):
@@ -2790,65 +2824,98 @@ class MutateTests(GitRepoTestCase):
         self.assertEqual(code, 0)
         self.assertIn("CAUGHT", printed)
 
-    def test_refuses_a_file_the_user_does_not_own_before_the_baseline(self):
-        """Without ownership the restore cannot set the time, so nothing may run or change."""
-        log = self.path.parent / "runs.log"
+    def test_a_file_owned_by_another_user_is_mutated_where_writable(self):
+        """Stamping a file with the current time needs write access and not ownership."""
         owner = self.path.stat().st_uid
         with unittest.mock.patch("mutate.os.geteuid", return_value=owner + 1):
+            code, printed = self.run_mutate(reacting(self.path, REAL_FAILURE, 1))
+        self.assertEqual(
+            (code, VERDICT_CAUGHT in printed, self.source()), (EXIT_CAUGHT, True, SOURCE)
+        )
+
+    def test_a_file_in_an_unwritable_directory_is_refused_before_the_baseline(self):
+        """`git restore` replaces the file, so the recovery commands would fail there.
+
+        Stubbed, since the suite may run as root, whom no permission bit stops.
+        """
+        log = self.path.parent / "runs.log"
+        real_access = os.access
+
+        def deny_the_directory(path: Path, mode: int) -> bool:
+            """Answer as the system does, bar for writing to the fixture's directory."""
+            return (path, mode) != (self.path.parent, os.W_OK) and real_access(path, mode)
+
+        with (
+            unittest.mock.patch("mutate.os.access", side_effect=deny_the_directory),
+            unittest.mock.patch(
+                "mutate.take_snapshot", wraps=mutate_module.take_snapshot
+            ) as snapshot,
+        ):
             message, _ = self.refused(counting(log, PASSES))
+        snapshot.assert_not_called()
         self.assertEqual(
-            (log.exists(), self.source(), "modification time" in message, self.refs()),
-            (False, SOURCE, True, []),
+            (NOTHING_DONE in message, log.exists(), self.source(), self.refs()),
+            (True, False, SOURCE, []),
         )
 
-    def test_finishes_the_run_where_only_the_restored_time_cannot_be_set(self):
-        """The bytes are back, so the verdict stands and the ref goes, with a warning."""
-        mutated_offset = MUTATED_MTIME_OFFSET_NS
-        original_mtime_ns = self.path.stat().st_mtime_ns
-        real_set_mtime = mutate_module.set_mtime
+    # How `stamp_apart` fails, and the words the tool then gives as the reason.
+    STAMP_FAILURES = (
+        (False, "the reported time did not advance"),
+        (PermissionError("not allowed"), "not allowed"),
+    )
 
-        def fail_on_restore(path: Path, mtime_ns: int) -> None:
-            """Set the mutated time as usual, and fail only when setting the original back."""
-            if mtime_ns != original_mtime_ns + mutated_offset:
-                raise PermissionError("not owner")
-            real_set_mtime(path, mtime_ns)
+    def test_a_stamp_that_never_advances_after_the_write_refuses_and_puts_back(self):
+        """Stale bytecode of the original could run in the mutation's place, so nothing is
+        tested. Nothing ran, so the put-back neither stamps the file nor warns."""
+        for outcome, reason in self.STAMP_FAILURES:
+            log = self.path.parent / f"{type(outcome).__name__}.log"
+            with (
+                self.subTest(outcome=outcome),
+                unittest.mock.patch("mutate.stamp_apart", side_effect=[outcome]) as stamp,
+            ):
+                message, printed = self.refused(counting(log, PASSES))
+                self.assertEqual(
+                    (
+                        reason in message,
+                        "the file was put back and nothing was tested" in message,
+                        self.source(),
+                        self.refs(),
+                        log.read_text(encoding="utf-8").splitlines(),
+                        stamp.call_count,
+                        STALE_TIME_WARNING in printed,
+                    ),
+                    (True, True, SOURCE, [], ["ran"], 1, False),
+                )
 
-        with unittest.mock.patch("mutate.set_mtime", side_effect=fail_on_restore):
-            code, _, printed = self.run_mutate_with_stderr(PASSES)
-        self.assertEqual(
-            (code, self.source(), self.refs(), STALE_TIME_WARNING in printed),
-            (1, SOURCE, [], True),
-        )
-
-    def test_refuses_where_the_mutated_time_cannot_be_set(self):
-        """Without the mutated time stale bytecode could run, so the run stops, cleanly."""
-        original_mtime_ns = self.path.stat().st_mtime_ns
-        real_utime = os.utime
-
-        def fail_on_mutating(path: Path, *, ns: tuple[int, int]) -> None:
-            """Fail only when setting the mutated file's time."""
-            if ns[1] == original_mtime_ns + MUTATED_MTIME_OFFSET_NS:
-                raise PermissionError("operation not permitted")
-            real_utime(path, ns=ns)
-
-        with unittest.mock.patch("mutate.os.utime", side_effect=fail_on_mutating):
-            message, printed = self.refused(PASSES)
-        self.assertEqual(
-            (
-                "cannot set the modification time" in message,
-                self.source(),
-                self.refs(),
-                STALE_TIME_WARNING in printed,
-            ),
-            (True, SOURCE, [], False),
-        )
+    def test_a_stamp_that_never_advances_after_the_put_back_warns_and_reports(self):
+        """The bytes are back, so the verdict stands and the ref goes, with a warning that
+        names the cache to delete."""
+        for outcome, reason in self.STAMP_FAILURES:
+            with (
+                self.subTest(outcome=outcome),
+                unittest.mock.patch("mutate.stamp_apart", side_effect=[True, outcome]),
+            ):
+                code, printed, err = self.run_mutate_with_stderr(
+                    reacting(self.path, REAL_FAILURE, 1)
+                )
+                self.assertEqual(
+                    (
+                        code,
+                        VERDICT_CAUGHT in printed,
+                        f"{STALE_TIME_WARNING} ({reason})" in err,
+                        "`__pycache__`" in err,
+                        self.source(),
+                        self.refs(),
+                    ),
+                    (EXIT_CAUGHT, True, True, True, SOURCE, []),
+                )
 
     def test_does_not_warn_of_stale_bytecode_where_the_mutation_was_never_written(self):
         """A mutating write that failed left no mutation for any bytecode to come from."""
         err = io.StringIO()
         with (
             unittest.mock.patch.object(Path, "write_bytes", side_effect=OSError("disk full")),
-            unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")),
+            unittest.mock.patch("mutate.stamp_apart", return_value=False),
             self.assertRaises(OSError),
             contextlib.redirect_stderr(err),
         ):
@@ -2910,14 +2977,6 @@ class MutateTests(GitRepoTestCase):
         ):
             mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
         self.assertEqual((self.source(), self.refs()), (SOURCE, []))
-
-    def test_does_not_warn_of_stale_bytecode_where_nothing_ran_against_the_mutation(self):
-        """The run stopped before the mutated tests, so no bytecode of the mutation exists."""
-        with unittest.mock.patch("mutate.set_mtime", side_effect=PermissionError("not owner")):
-            _, printed = self.refused(PASSES)
-        self.assertEqual(
-            (STALE_TIME_WARNING in printed, self.source(), self.refs()), (False, SOURCE, [])
-        )
 
     def test_refuses_a_file_another_run_is_mutating(self):
         """A run that has locked the file and not yet claimed the ref is live all the same,

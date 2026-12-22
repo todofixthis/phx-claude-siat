@@ -31,6 +31,11 @@ def skill_text() -> str:
     return SKILL_FILE.read_text(encoding="utf-8")
 
 
+def prerequisites() -> str:
+    """Return the section of SKILL.md that says what the tool needs."""
+    return skill_text().partition("## When to use it")[2].partition("\n## ")[0]
+
+
 def exit_code_line(code: int) -> re.Pattern:
     """Return a pattern for the bullet that documents exit code `code`."""
     return re.compile(rf"^- `{code}`", re.MULTILINE)
@@ -62,6 +67,19 @@ class VerdictTests(unittest.TestCase):
     def test_names_unknown(self):
         """SKILL.md names the UNKNOWN verdict."""
         self.assertIn(mutate.VERDICT_UNKNOWN, skill_text())
+
+
+class PrerequisiteTests(unittest.TestCase):
+    """The skill asks for what the tool checks, and for nothing it no longer needs."""
+
+    def test_names_write_access_to_the_directory(self):
+        """SKILL.md asks for write access to the file's directory, which the tool refuses
+        a run without."""
+        self.assertIn("directory that holds it", prerequisites())
+
+    def test_names_no_ownership(self):
+        """SKILL.md asks for no ownership of the file, which the tool no longer checks."""
+        self.assertNotRegex(prerequisites(), r"\bown(?:s|ed|er)?\b")
 
 
 class LimitTests(unittest.TestCase):
@@ -172,6 +190,11 @@ class RecoveryTests(unittest.TestCase):
         for stale in ("XDG_STATE_HOME", ".local/state", "--restore", "--discard"):
             with self.subTest(stale=stale):
                 self.assertNotIn(stale, skill_text())
+
+    def test_gives_no_bytecode_clean_up_command(self):
+        """SKILL.md has no command on a path under `__pycache__`: the mutated file's stamp is
+        the time it was written, so a later recovery leaves nothing to delete."""
+        self.assertNotIn("__pycache__/", skill_text())
 
 
 class ExitCodeTests(unittest.TestCase):

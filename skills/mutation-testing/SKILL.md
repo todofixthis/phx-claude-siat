@@ -21,8 +21,7 @@ After adding or changing a check, before committing it. The tool needs:
 - A POSIX system: Linux or macOS. The tool is tested on Linux only. macOS rejects the
   tool's memory cap, so there the tool is built to run the test command without it.
 - `python3` 3.12 or newer to run the tool.
-- The file to mutate owned by the user running the tool, because the tool sets the file's
-  modification time. The tool refuses a file it does not own, unless it runs as root.
+- Write access to the file to mutate and to the directory that holds it.
 
 Where any of these does not hold, say so and stop. Don't mutate the file by hand instead.
 
@@ -208,19 +207,7 @@ p=<pid>; while [ "${p:-0}" -gt 1 ]; do ps -o pid=,args= -p "$p" | cut -c1-300; p
 Stop the line, with `kill <pid>`, only where no `mutate.py` line appears in what that
 prints.
 
-Last, delete the bytecode cached for the file: the restore does not set the file's
-modification time back, so bytecode compiled from the mutation can still pass for
-current. Where `<path>` is `<directory>/<name>.py`, run this, quoting `<top>` and
-`<directory>` as the printed commands quote the path, and dropping `<directory>/` for a
-file at the top. `<name>` is
-matched as written, so a name holding `[` or `*` needs no escaping:
-
-```
-find <top>/<directory>/ -maxdepth 2 -path '*/__pycache__/*.pyc' | grep -F -- '/__pycache__/<name>.' | while IFS= read -r f; do rm -f -- "$f"; done
-```
-
-It prints nothing where there is nothing to delete, and exits 0, or 1 in a shell that has
-`pipefail` set. Then run the refused mutation again.
+Last, run the refused mutation again.
 
 Never use a plain `git restore <file>`: it restores from the index and discards the check
 under test.
@@ -242,9 +229,8 @@ git -C <top> log -1 --format=%B <ref>
 
 Where the first lists no ref, no run was left unfinished: copy the anchor again. Where it
 lists one, run the three commands above with that ref, that path and the new top
-directory, then stop the test command and delete the bytecode as above. Where it lists
-more than one, stop and ask the user: the refs of the repository's other work trees are
-listed too.
+directory, then stop the test command as above. Where it lists more than one, stop and ask
+the user: the refs of the repository's other work trees are listed too.
 
 ## Limits
 
@@ -266,7 +252,8 @@ listed too.
   alone until the tool exits.
 - Recovery after a run that did not finish recreates the file with the second printed
   command, so it keeps the file's executable bit but not its other permission bits, its
-  hard links or its extended attributes.
+  hard links or its extended attributes. A file that another user owned is then owned by the
+  user who ran the command.
 
 A test command that passes when you run it by hand can fail under the tool's caps, and the
 refusal names the cap that is the likely cause. Where the test command was killed within

@@ -8,10 +8,11 @@ and what unittest prints, and a cached `.pyc` that runs code other than the file
 
 CPython trusts a cached `.pyc` while the source's size and whole-second modification time
 match it, so a same-length mutation must never run as the original, nor the original as
-the mutation. The bytecode tests start each attempt just past a whole second, so the
-writes it makes share that second unless the machine is slow. They retry until one
-attempt fits in its second, and fail only where none has by a deadline, rather than pass
-without the cache ever being tested.
+the mutation. The bytecode tests need a run of the suite to end in the whole second of the
+stamp the file had when it started, so that the tool's next write comes in that second
+too. They start each attempt just past a whole second and retry until one fits, which a slow
+machine can prevent. Where no attempt fits they fail, rather than pass, or skip, without the
+cache ever being tested.
 
 Every path is absolute and the test command names the project with `-s` and `-t`, so
 nothing here chdirs; the tool finds the repository from the file it is given (ADR 024).
@@ -28,17 +29,19 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Callable
 from pathlib import Path
 
 import mutate
 from tests.test_mutate import (
+    OLD_MTIME_NS,
     TOOL_SIGNALS,
     WAIT_FOR_LIVE_RUN,
     WAIT_SECONDS,
     GitTestCase,
     kill_quietly,
+    start_of_a_second,
     stopped,
+    whole_second,
 )
 
 # The tool as a consumer runs it, rather than the imported module.
@@ -103,27 +106,19 @@ SLOW_RELEASE_SECONDS = 1
 # The bound on a whole run of the tool: two short suites and a restore.
 TOOL_TIMEOUT_SECONDS = 120.0
 
-# How far past a whole second to start, so the file system's clock, which can trail the
-# one `time.time` reads by a tick, has reached it too.
-SECOND_MARGIN_SECONDS = 0.05
+# A test module that imports `calc` in a child with an empty environment, as a suite that
+# starts Python processes of its own can: the tool's PYTHONDONTWRITEBYTECODE does not reach
+# the child, so it writes bytecode of the mutation too.
+CHILD_TEST_NAME = "test_child.py"
 
-# How long a test that needs its writes to share one second keeps trying for it. Shared
-# CI runners slow down for many seconds at once, so a short run of tries is not enough.
-FIT_DEADLINE_SECONDS = 30.0
+# How many times a test that needs a run to end in the second of the file's stamp tries.
+FIT_ATTEMPTS = 20
 
 
 def reset_signals() -> None:
     """Give a started process default dispositions for the signals a test may send."""
     for number in TOOL_SIGNALS:
         signal.signal(number, signal.SIG_DFL)
-
-
-def start_of_a_second() -> float:
-    """Sleep until just past the next whole second, and return that second."""
-    now = time.time()
-    second = float(int(now) + 1)
-    time.sleep(second - now + SECOND_MARGIN_SECONDS)
-    return second
 
 
 class ProjectTestCase(GitTestCase):
@@ -135,6 +130,8 @@ class ProjectTestCase(GitTestCase):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.calc = self.project / "calc.py"
         self.calc.write_text(CALC_SOURCE, encoding="utf-8")
+        # Else each run waits for the next second before it tests the mutation.
+        os.utime(self.calc, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
         (self.project / "test_calc.py").write_text(TEST_CALC_SOURCE, encoding="utf-8")
         self.git("add", "-A")
         self.commit("add the project")
@@ -537,55 +534,105 @@ class SummaryShapeTests(ProjectTestCase):
 class BytecodeTests(ProjectTestCase):
     """A same-length mutation against a project with cached bytecode."""
 
-    def until_one_fits(self, attempt: Callable[[], None]) -> None:
-        """Run `attempt` from the start of a second until one run finishes inside it.
+    def setUp(self) -> None:
+        super().setUp()
+        self.log = self.scratch / "runs.log"
+        (self.project / CHILD_TEST_NAME).write_text(
+            "import os\n"
+            "import subprocess\n"
+            "import time\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "def tearDownModule():\n"
+            f"    stamp = os.stat({str(self.calc)!r}).st_mtime_ns\n"
+            f"    with open({str(self.log)!r}, 'a') as handle:\n"
+            "        handle.write(f'{stamp} {time.time_ns()}\\n')\n"
+            "\n"
+            "\n"
+            "class ChildTests(unittest.TestCase):\n"
+            "    def test_clamps_in_a_child(self):\n"
+            f"        printed = subprocess.check_output({self.child_command()!r}, env={{}})\n"
+            "        self.assertEqual(printed.split(), [b'0'])\n",
+            encoding="utf-8",
+        )
 
-        Every attempt's own assertions run. Only where no attempt has fitted by the
-        deadline does the test fail, and then for the machine's speed, not the tool's.
+    def child_command(self) -> list[str]:
+        """The command that imports `calc` and prints `clamp(-1)`: 0, or -1 if mutated."""
+        script = (
+            f"import sys; sys.path.insert(0, {str(self.project)!r}); "
+            "from calc import clamp; print(clamp(-1))"
+        )
+        return [sys.executable, "-c", script]
+
+    def clamp_in_a_child(self) -> str:
+        """Return what `clamp(-1)` gives in a child with an empty environment."""
+        result = subprocess.run(
+            self.child_command(),
+            capture_output=True,
+            check=True,
+            env={},
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=WAIT_SECONDS,
+        )
+        return result.stdout.strip()
+
+    def mutate_until_a_run_fits(self, index: int) -> subprocess.CompletedProcess:
+        """Write `calc.py` afresh and mutate it, until one run of the suite ends in the whole
+        second of the stamp `calc.py` had during it; return the tool's result for that attempt.
+
+        `index` names the run: 0 for the baseline, 1 for the mutated run. Fails where no
+        attempt fits, which is the machine's speed and not a fault in the tool.
         """
-        deadline = time.monotonic() + FIT_DEADLINE_SECONDS
-        while True:
-            second = start_of_a_second()
-            attempt()
-            if time.time() < second + 1:
-                return
-            if time.monotonic() >= deadline:
-                self.fail(
-                    f"no attempt in {FIT_DEADLINE_SECONDS:g}s finished within one second: "
-                    "the machine was too slow to line the writes up in one second, so the "
-                    "cache was never tested; this is not a fault found in the tool"
-                )
-
-    def test_a_later_run_executes_the_original(self):
-        """Bytecode compiled from the mutation must not run once the file is put back."""
-        self.cache_calc()
-
-        def attempt() -> None:
-            """Mutate, then run the suite as the next command would."""
-            result = self.mutate_calc(SAME_LENGTH_ANCHOR, SAME_LENGTH_REPLACEMENT)
-            self.assertEqual(
-                (result.returncode, self.run_suite().returncode), (mutate.EXIT_CAUGHT, 0)
-            )
-
-        self.until_one_fits(attempt)
-
-    def test_the_mutated_run_executes_the_mutation(self):
-        """Bytecode compiled from the original must not run in the original's place."""
-
-        def attempt() -> None:
-            """Write and cache the original, then mutate it within the same second."""
+        for _ in range(FIT_ATTEMPTS):
+            self.log.unlink(missing_ok=True)
+            start_of_a_second()
             self.calc.write_text(CALC_SOURCE, encoding="utf-8")
-            self.cache_calc()
-            result = self.mutate_calc(SAME_LENGTH_ANCHOR, SAME_LENGTH_REPLACEMENT)
-            self.assertEqual(result.returncode, mutate.EXIT_CAUGHT, result.stdout)
+            result = self.run_tool(
+                "--file",
+                str(self.calc),
+                "--anchor",
+                SAME_LENGTH_ANCHOR,
+                "--with",
+                SAME_LENGTH_REPLACEMENT,
+                "--",
+                *self.discover(self.project),
+                "-p",
+                CHILD_TEST_NAME,
+            )
+            runs = [
+                tuple(map(int, line.split()))
+                for line in self.log.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(len(runs), 2, result.stderr)
+            stamp_ns, ended_ns = runs[index]
+            if whole_second(stamp_ns) == whole_second(ended_ns):
+                return result
+        self.fail(
+            f"in none of {FIT_ATTEMPTS} attempts did the run end in the second of the file's "
+            "stamp: the machine was too slow, so the cache was never tested; this is not a "
+            "fault found in the tool"
+        )
 
-        self.until_one_fits(attempt)
+    def test_same_length_mutation_in_the_originals_second_is_caught(self):
+        """The baseline caches the original in the second the mutation is written in, and
+        that bytecode must not run in the mutation's place and give a false MISSED."""
+        result = self.mutate_until_a_run_fits(0)
+        self.assertEqual(result.returncode, mutate.EXIT_CAUGHT, result.stdout + result.stderr)
+
+    def test_later_run_executes_the_original_after_a_fast_mutated_run(self):
+        """The mutated run caches the mutation in the second the file is put back in, and
+        that bytecode must not run once the tool has exited."""
+        self.mutate_until_a_run_fits(1)
+        self.assertEqual(self.clamp_in_a_child(), "0")
 
     def test_a_mutation_just_after_caching_runs_until_killed(self):
         """A mutation written soon after the original was cached must still be what runs, so
         the suite hangs until killed; the printed commands then leave a project whose suite
         passes."""
         self.add_hanging_test()
+        self.calc.write_text(CALC_SOURCE, encoding="utf-8")
         self.cache_calc()
         printed = self.kill_mid_run(self.project)
         self.run_from_elsewhere(self.printed_commands(printed))
