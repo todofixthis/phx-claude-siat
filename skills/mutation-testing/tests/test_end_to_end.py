@@ -8,11 +8,11 @@ and what unittest prints, and a cached `.pyc` that runs code other than the file
 
 CPython trusts a cached `.pyc` while the source's size and whole-second modification time
 match it, so a same-length mutation must never run as the original, nor the original as
-the mutation. The bytecode tests need a run of the suite to end in the whole second of the
-stamp the file had when it started, so that the tool's next write comes in that second
-too. They start each attempt just past a whole second and retry until one fits, which a slow
-machine can prevent. Where no attempt fits they fail, rather than pass, or skip, without the
-cache ever being tested.
+the mutation. The bytecode tests need the tool's next write to come in the whole second of
+the stamp the file had during a run of the suite. What they can check is that the run ended
+in that second: a necessary condition and not proof, since the write follows the run and may
+still cross into the next second. They start each attempt just past a whole second and retry
+until one fits. Where none does, on a slow machine, they fail rather than pass or skip.
 
 Every path is absolute and the test command names the project with `-s` and `-t`, so
 nothing here chdirs; the tool finds the repository from the file it is given (ADR 024).
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import mutate
 from tests.test_mutate import (
-    OLD_MTIME_NS,
+    SECOND_MARGIN_SECONDS,
     TOOL_SIGNALS,
     WAIT_FOR_LIVE_RUN,
     WAIT_SECONDS,
@@ -41,7 +41,6 @@ from tests.test_mutate import (
     kill_quietly,
     start_of_a_second,
     stopped,
-    whole_second,
 )
 
 # The tool as a consumer runs it, rather than the imported module.
@@ -130,8 +129,6 @@ class ProjectTestCase(GitTestCase):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.calc = self.project / "calc.py"
         self.calc.write_text(CALC_SOURCE, encoding="utf-8")
-        # Else each run waits for the next second before it tests the mutation.
-        os.utime(self.calc, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
         (self.project / "test_calc.py").write_text(TEST_CALC_SOURCE, encoding="utf-8")
         self.git("add", "-A")
         self.commit("add the project")
@@ -537,6 +534,8 @@ class BytecodeTests(ProjectTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.log = self.scratch / "runs.log"
+        # Where it exists, the suite stamps a mutated `calc.py` again before it imports it.
+        self.restamp = self.scratch / "restamp"
         (self.project / CHILD_TEST_NAME).write_text(
             "import os\n"
             "import subprocess\n"
@@ -544,10 +543,18 @@ class BytecodeTests(ProjectTestCase):
             "import unittest\n"
             "\n"
             "\n"
+            "def setUpModule():\n"
+            f"    with open({str(self.calc)!r}) as handle:\n"
+            f"        mutated = handle.read() != {CALC_SOURCE!r}\n"
+            f"    if mutated and os.path.exists({str(self.restamp)!r}):\n"
+            f"        time.sleep(1 - time.time() % 1 + {SECOND_MARGIN_SECONDS})\n"
+            f"        os.utime({str(self.calc)!r})\n"
+            "\n"
+            "\n"
             "def tearDownModule():\n"
-            f"    stamp = os.stat({str(self.calc)!r}).st_mtime_ns\n"
+            f"    stamp = int(os.stat({str(self.calc)!r}).st_mtime)\n"
             f"    with open({str(self.log)!r}, 'a') as handle:\n"
-            "        handle.write(f'{stamp} {time.time_ns()}\\n')\n"
+            "        handle.write(f'{stamp} {int(time.time())}\\n')\n"
             "\n"
             "\n"
             "class ChildTests(unittest.TestCase):\n"
@@ -582,8 +589,10 @@ class BytecodeTests(ProjectTestCase):
         """Write `calc.py` afresh and mutate it, until one run of the suite ends in the whole
         second of the stamp `calc.py` had during it; return the tool's result for that attempt.
 
-        `index` names the run: 0 for the baseline, 1 for the mutated run. Fails where no
-        attempt fits, which is the machine's speed and not a fault in the tool.
+        `index` names the run: 0 for the baseline, 1 for the mutated run. That the run ended
+        in that second is necessary for the tool's next write to come in it, and not proof
+        that it did. Fails where no attempt fits, which is the machine's speed and not a
+        fault in the tool.
         """
         for _ in range(FIT_ATTEMPTS):
             self.log.unlink(missing_ok=True)
@@ -606,8 +615,8 @@ class BytecodeTests(ProjectTestCase):
                 for line in self.log.read_text(encoding="utf-8").splitlines()
             ]
             self.assertEqual(len(runs), 2, result.stderr)
-            stamp_ns, ended_ns = runs[index]
-            if whole_second(stamp_ns) == whole_second(ended_ns):
+            stamped, ended = runs[index]
+            if stamped == ended:
                 return result
         self.fail(
             f"in none of {FIT_ATTEMPTS} attempts did the run end in the second of the file's "
@@ -616,14 +625,27 @@ class BytecodeTests(ProjectTestCase):
         )
 
     def test_same_length_mutation_in_the_originals_second_is_caught(self):
-        """The baseline caches the original in the second the mutation is written in, and
-        that bytecode must not run in the mutation's place and give a false MISSED."""
+        """Bytecode of the original must not run in the mutation's place and give a false MISSED.
+
+        The baseline ended in the second of the original's stamp. The mutating write most
+        likely came in it too, but may have crossed into the next.
+        """
         result = self.mutate_until_a_run_fits(0)
         self.assertEqual(result.returncode, mutate.EXIT_CAUGHT, result.stdout + result.stderr)
 
     def test_later_run_executes_the_original_after_a_fast_mutated_run(self):
-        """The mutated run caches the mutation in the second the file is put back in, and
-        that bytecode must not run once the tool has exited."""
+        """Bytecode of the mutation must not run once the tool has exited.
+
+        The mutated run ended in the second of the mutated file's stamp. The write that puts
+        the file back most likely came in it too, but may have crossed into the next.
+        """
+        self.mutate_until_a_run_fits(1)
+        self.assertEqual(self.clamp_in_a_child(), "0")
+
+    def test_later_run_executes_the_original_where_the_suite_stamped_the_mutation(self):
+        """The suite stamps the mutated file in a later second and caches it with that stamp, so
+        the restored file must leave that second and not the one the tool wrote it in."""
+        self.restamp.touch()
         self.mutate_until_a_run_fits(1)
         self.assertEqual(self.clamp_in_a_child(), "0")
 
@@ -632,7 +654,6 @@ class BytecodeTests(ProjectTestCase):
         the suite hangs until killed; the printed commands then leave a project whose suite
         passes."""
         self.add_hanging_test()
-        self.calc.write_text(CALC_SOURCE, encoding="utf-8")
         self.cache_calc()
         printed = self.kill_mid_run(self.project)
         self.run_from_elsewhere(self.printed_commands(printed))

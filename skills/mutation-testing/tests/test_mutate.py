@@ -125,6 +125,7 @@ from mutate import (
     summary_counts,
     take_snapshot,
     unexpected_failure_message,
+    whole_second,
 )
 
 # A source file small enough to assert whole, carrying the anchor twice so a test can
@@ -283,12 +284,16 @@ QUOTES_COLLECTION_LINE_OUTPUT = (
 # The mutation most tests make, and the file it leaves while the mutated run is going.
 TARGET = "raise ValueError"
 TARGET_REPLACEMENT = "pass"
+# As long as `TARGET`, so only the modification time tells the bytecode of one from the other.
+SAME_LENGTH_REPLACEMENT = "pass  # no error"
 MUTATED_SOURCE = SOURCE.replace(TARGET, TARGET_REPLACEMENT)
 
-# A modification time in no second a test can run in.
-OLD_MTIME_NS = 1_000_000_000_000_000_000
+# A whole second no test can run in.
+OLD_SECOND = 1_000_000_000
 
-NANOSECONDS_PER_SECOND = 1_000_000_000
+# A modification time 50 ns short of `ROUNDED_UP_SECOND`, which importlib rounds up to it.
+ROUNDED_UP_SECOND = 1_700_000_001
+ROUNDED_UP_MTIME_NS = ROUNDED_UP_SECOND * 1_000_000_000 - 50
 
 # How far past a whole second to start, so the file system's clock, which can trail the
 # one `time.time` reads by a tick, has reached it too.
@@ -456,11 +461,6 @@ def start_of_a_second() -> None:
     time.sleep(1 - time.time() % 1 + SECOND_MARGIN_SECONDS)
 
 
-def whole_second(stamp_ns: int) -> int:
-    """Return the whole second a time in nanoseconds falls in, which is what a `.pyc` keeps."""
-    return stamp_ns // NANOSECONDS_PER_SECOND
-
-
 def blocked_signals() -> set[int]:
     """Return the signals this thread has blocked, changing nothing."""
     return set(signal.pthread_sigmask(signal.SIG_BLOCK, ()))
@@ -547,8 +547,6 @@ class GitRepoTestCase(GitTestCase):
         self.repo = self.make_repo()
         self.path = self.repo / "module.py"
         self.path.write_text(SOURCE, encoding="utf-8")
-        # Else each run waits for the next second before it tests the mutation.
-        os.utime(self.path, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
         self.git("add", "module.py")
         self.commit("add module")
 
@@ -2149,17 +2147,22 @@ class StampApartTests(SourceFileTestCase):
     def test_stamp_apart_returns_at_once_where_the_seconds_differ(self):
         """The ordinary case costs nothing: the file is not stamped again."""
         with unittest.mock.patch("mutate.os.utime") as utime:
-            self.assertTrue(stamp_apart(self.path, OLD_MTIME_NS))
+            self.assertTrue(stamp_apart(self.path, OLD_SECOND))
         utime.assert_not_called()
 
     def test_stamp_apart_waits_into_a_new_second(self):
         """A `.pyc` of the earlier content matches the stamp until its whole second changes."""
-        earlier_ns = self.path.stat().st_mtime_ns
-        apart = stamp_apart(self.path, earlier_ns)
-        self.assertEqual(
-            (apart, whole_second(self.path.stat().st_mtime_ns) == whole_second(earlier_ns)),
-            (True, False),
-        )
+        earlier = whole_second(self.path)
+        apart = stamp_apart(self.path, earlier)
+        self.assertEqual((apart, whole_second(self.path) == earlier), (True, False))
+
+    def test_stamp_apart_rounds_the_stamp_as_importlib_does(self):
+        """A `.pyc` records the second the stamp rounds up to, so the file must leave that one."""
+        os.utime(self.path, ns=(ROUNDED_UP_MTIME_NS, ROUNDED_UP_MTIME_NS))
+        if self.path.stat().st_mtime_ns != ROUNDED_UP_MTIME_NS:
+            self.skipTest("this file system does not keep times to the nanosecond")
+        self.assertTrue(stamp_apart(self.path, ROUNDED_UP_SECOND))
+        self.assertNotEqual(self.path.stat().st_mtime_ns, ROUNDED_UP_MTIME_NS)
 
     def test_stamp_apart_gives_up_within_the_bound(self):
         """A reported time that never advances must not hold the tool with the file mutated.
@@ -2171,7 +2174,7 @@ class StampApartTests(SourceFileTestCase):
             unittest.mock.patch("mutate.STAMP_WAIT_SECONDS", 0.2),
             unittest.mock.patch("mutate.os.utime", side_effect=[None] * 20),
         ):
-            self.assertFalse(stamp_apart(self.path, self.path.stat().st_mtime_ns))
+            self.assertFalse(stamp_apart(self.path, whole_second(self.path)))
 
     def test_stamp_apart_lets_an_error_through(self):
         """The caller words the failure, since what it means depends on which write it follows."""
@@ -2179,7 +2182,7 @@ class StampApartTests(SourceFileTestCase):
             unittest.mock.patch("mutate.os.utime", side_effect=PermissionError("not allowed")),
             self.assertRaises(PermissionError),
         ):
-            stamp_apart(self.path, self.path.stat().st_mtime_ns)
+            stamp_apart(self.path, whole_second(self.path))
 
 
 class PutBackTests(SourceFileTestCase):
@@ -2427,19 +2430,28 @@ class MainInterruptedTests(unittest.TestCase):
 class MutateTests(GitRepoTestCase):
     """Integration tests: mutate, run, restore, report through the real entry point."""
 
-    def run_mutate(self, command: tuple[str, ...]) -> tuple[int, str]:
+    def run_mutate(
+        self, command: tuple[str, ...], replacement: str = TARGET_REPLACEMENT
+    ) -> tuple[int, str]:
         """Run mutate() against the fixture, returning its exit code and output."""
-        code, printed, _ = self.run_mutate_with_stderr(command)
+        code, printed, _ = self.run_mutate_with_stderr(command, replacement)
         return code, printed
 
-    def run_mutate_with_stderr(self, command: tuple[str, ...]) -> tuple[int, str, str]:
+    def run_mutate_with_stderr(
+        self, command: tuple[str, ...], replacement: str = TARGET_REPLACEMENT
+    ) -> tuple[int, str, str]:
         """Run mutate() against the fixture, returning its exit code, stdout and stderr."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = mutate(self.path, TARGET, TARGET_REPLACEMENT, command)
+            code = mutate(self.path, TARGET, replacement, command)
         return code, out.getvalue(), err.getvalue()
 
-    def refused(self, command: tuple[str, ...], anchor: str = TARGET) -> tuple[str, str]:
+    def refused(
+        self,
+        command: tuple[str, ...],
+        anchor: str = TARGET,
+        replacement: str = TARGET_REPLACEMENT,
+    ) -> tuple[str, str]:
         """Run mutate() expecting a refusal; return its message and what stderr took."""
         err = io.StringIO()
         with (
@@ -2447,7 +2459,7 @@ class MutateTests(GitRepoTestCase):
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(err),
         ):
-            mutate(self.path, anchor, TARGET_REPLACEMENT, command)
+            mutate(self.path, anchor, replacement, command)
         return str(raised.exception), err.getvalue()
 
     def test_restores_the_source_after_a_caught_mutation(self):
@@ -2538,22 +2550,57 @@ class MutateTests(GitRepoTestCase):
         The file is written at the start of a second, so without the wait the mutating
         write, and then the write that puts the file back, falls in the second before it.
         """
-        record = self.path.parent / "mutated-mtime"
+        record = self.path.parent / "mutated-second"
         start_of_a_second()
         self.path.write_text(SOURCE, encoding="utf-8")
-        original_ns = self.path.stat().st_mtime_ns
+        original = whole_second(self.path)
         self.run_mutate(
-            recording(self.path, record, f"Path({str(self.path)!r}).stat().st_mtime_ns")
+            recording(self.path, record, f"int(Path({str(self.path)!r}).stat().st_mtime)"),
+            SAME_LENGTH_REPLACEMENT,
         )
-        mutated_ns = int(record.read_text(encoding="utf-8"))
-        restored_ns = self.path.stat().st_mtime_ns
+        mutated = int(record.read_text(encoding="utf-8"))
         self.assertEqual(
-            (
-                whole_second(original_ns) == whole_second(mutated_ns),
-                whole_second(mutated_ns) == whole_second(restored_ns),
-            ),
-            (False, False),
+            (original == mutated, mutated == whole_second(self.path)), (False, False)
         )
+
+    def test_waits_after_both_writes_of_a_same_length_mutation(self):
+        """Only the modification time tells the two contents' bytecode apart."""
+        with unittest.mock.patch("mutate.stamp_apart", return_value=True) as stamp:
+            self.run_mutate(PASSES, SAME_LENGTH_REPLACEMENT)
+        self.assertEqual(stamp.call_count, 2)
+
+    def test_does_not_wait_where_the_mutation_changes_the_length(self):
+        """A `.pyc` records the source's size, so no wait is needed to tell them apart."""
+        with unittest.mock.patch("mutate.stamp_apart", return_value=True) as stamp:
+            self.run_mutate(PASSES)
+        stamp.assert_not_called()
+
+    def test_a_mutated_file_stamped_in_the_past_keeps_its_first_second_in_view(self):
+        """Bytecode cached before the command set an old time carries the stamp the tool's own
+        write gave, so the restored file must leave that second all the same."""
+        record = self.path.parent / "mutated-second"
+        start_of_a_second()
+        self.path.write_text(SOURCE, encoding="utf-8")
+        path = f"Path({str(self.path)!r})"
+        expression = (
+            f"(int({path}.stat().st_mtime), os.utime({path}, ({OLD_SECOND}, {OLD_SECOND})))[0]"
+        )
+        self.run_mutate(recording(self.path, record, expression), SAME_LENGTH_REPLACEMENT)
+        self.assertNotEqual(whole_second(self.path), int(record.read_text(encoding="utf-8")))
+
+    def test_reaches_a_verdict_where_the_command_deletes_the_mutated_file(self):
+        """With no stamp left to read, the one taken after the mutating write still serves."""
+        script = (
+            "import os, sys\n"
+            f"path = {str(self.path)!r}\n"
+            f"unchanged = open(path).read() == {SOURCE!r}\n"
+            "if not unchanged:\n"
+            "    os.remove(path)\n"
+            f"sys.stderr.write({PASSES_OUTPUT!r} if unchanged else {REAL_FAILURE!r})\n"
+            "sys.exit(0 if unchanged else 1)\n"
+        )
+        code, _ = self.run_mutate(("python3", "-c", script), SAME_LENGTH_REPLACEMENT)
+        self.assertEqual((code, self.source(), self.refs()), (EXIT_CAUGHT, SOURCE, []))
 
     def test_stops_the_mutated_run_writing_bytecode(self):
         """Bytecode compiled from the mutation must not outlive it; the baseline's may."""
@@ -2873,18 +2920,21 @@ class MutateTests(GitRepoTestCase):
                 self.subTest(outcome=outcome),
                 unittest.mock.patch("mutate.stamp_apart", side_effect=[outcome]) as stamp,
             ):
-                message, printed = self.refused(counting(log, PASSES))
+                message, printed = self.refused(
+                    counting(log, PASSES), replacement=SAME_LENGTH_REPLACEMENT
+                )
                 self.assertEqual(
                     (
                         reason in message,
                         "the file was put back and nothing was tested" in message,
+                        "Run the same command once more" in message,
                         self.source(),
                         self.refs(),
                         log.read_text(encoding="utf-8").splitlines(),
                         stamp.call_count,
                         STALE_TIME_WARNING in printed,
                     ),
-                    (True, True, SOURCE, [], ["ran"], 1, False),
+                    (True, True, True, SOURCE, [], ["ran"], 1, False),
                 )
 
     def test_a_stamp_that_never_advances_after_the_put_back_warns_and_reports(self):
@@ -2896,7 +2946,7 @@ class MutateTests(GitRepoTestCase):
                 unittest.mock.patch("mutate.stamp_apart", side_effect=[True, outcome]),
             ):
                 code, printed, err = self.run_mutate_with_stderr(
-                    reacting(self.path, REAL_FAILURE, 1)
+                    reacting(self.path, REAL_FAILURE, 1), SAME_LENGTH_REPLACEMENT
                 )
                 self.assertEqual(
                     (
@@ -2919,7 +2969,7 @@ class MutateTests(GitRepoTestCase):
             self.assertRaises(OSError),
             contextlib.redirect_stderr(err),
         ):
-            mutate(self.path, TARGET, TARGET_REPLACEMENT, PASSES)
+            mutate(self.path, TARGET, SAME_LENGTH_REPLACEMENT, PASSES)
         self.assertEqual(
             (STALE_TIME_WARNING in err.getvalue(), self.refs(), self.source()),
             (False, [], SOURCE),
@@ -3197,7 +3247,10 @@ class SignalTests(ToolProcessTestCase):
     )
 
     def drive(
-        self, *setup: str, command: tuple[str, ...] = PASSES
+        self,
+        *setup: str,
+        command: tuple[str, ...] = PASSES,
+        replacement: str = TARGET_REPLACEMENT,
     ) -> subprocess.CompletedProcess:
         """Run `mutate.main` on the fixture in a subprocess, after the `setup` lines.
 
@@ -3206,7 +3259,7 @@ class SignalTests(ToolProcessTestCase):
         returns. `setup` may use `mutate`, `signal`, `Path` and `unittest.mock`.
         """
         arguments = ["--file", str(self.path), "--anchor", TARGET]
-        arguments += ["--with", TARGET_REPLACEMENT, "--", *command]
+        arguments += ["--with", replacement, "--", *command]
         driver = "\n".join(
             [
                 "import os, signal, sys, unittest.mock",
@@ -3357,6 +3410,33 @@ class SignalTests(ToolProcessTestCase):
         self.assertEqual(
             (driven.returncode, driven.stdout, self.source(), self.refs()),
             (128 + signal.SIGTERM, "", SOURCE, []),
+            driven.stderr,
+        )
+
+    def test_a_signal_during_the_wait_does_not_start_the_mutated_run(self):
+        """The wait can take seconds, and the run it leads to is no longer wanted."""
+        runs = self.path.parent / "runs"
+        driven = self.drive(
+            "run_tests, stamp_apart = mutate.run_tests, mutate.stamp_apart",
+            "def record_the_run(*args, **kwargs):",
+            f"    with open({str(runs)!r}, 'a') as handle:",
+            "        handle.write('ran\\n')",
+            "    return run_tests(*args, **kwargs)",
+            "def signal_in_the_wait(path, earlier):",
+            "    signal.raise_signal(signal.SIGTERM)",
+            "    return stamp_apart(path, earlier)",
+            "mutate.run_tests = record_the_run",
+            "mutate.stamp_apart = signal_in_the_wait",
+            replacement=SAME_LENGTH_REPLACEMENT,
+        )
+        self.assertEqual(
+            (
+                driven.returncode,
+                runs.read_text(encoding="utf-8").splitlines(),
+                self.source(),
+                self.refs(),
+            ),
+            (128 + signal.SIGTERM, ["ran"], SOURCE, []),
             driven.stderr,
         )
 

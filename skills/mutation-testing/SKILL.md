@@ -253,7 +253,8 @@ the user: the refs of the repository's other work trees are listed too.
 - Recovery after a run that did not finish recreates the file with the second printed
   command, so it keeps the file's executable bit but not its other permission bits, its
   hard links or its extended attributes. A file that another user owned is then owned by the
-  user who ran the command.
+  user who ran the command. Where the file belongs to another user and its directory has the
+  sticky bit set, that command cannot replace the file: ask the user.
 
 A test command that passes when you run it by hand can fail under the tool's caps, and the
 refusal names the cap that is the likely cause. Where the test command was killed within

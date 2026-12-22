@@ -235,8 +235,6 @@ STAMP_WAIT_SECONDS = 5.0
 # How often the tool stamps the file again during that wait.
 STAMP_POLL_SECONDS = 0.05
 
-NANOSECONDS_PER_SECOND = 1_000_000_000
-
 # The caches of the mutated code the tool keeps from running stale, for the skill to name.
 HANDLED_CACHES = ("CPython bytecode (`__pycache__`)",)
 
@@ -856,20 +854,28 @@ def write_durably(path: Path, data: bytes) -> None:
         os.fsync(handle.fileno())
 
 
-def stamp_apart(path: Path, earlier_ns: int) -> bool:
-    """Stamp `path` with the current time until that falls in another second than `earlier_ns`.
+def whole_second(path: Path) -> int:
+    """Return the second of `path`'s modification time that a `.pyc` compiled from it records.
+
+    Rounded as importlib rounds it, by way of a float: a time under 100 ns short of a
+    second counts as that second.
+    """
+    return int(path.stat().st_mtime)
+
+
+def stamp_apart(path: Path, earlier: int) -> bool:
+    """Stamp `path` with the current time until its whole second is another than `earlier`.
 
     CPython trusts a cached `.pyc` while the source's size and whole-second modification
-    time match it, so each of the tool's writes needs a stamp in another second than the
+    time match it, so a write that keeps the size needs a stamp in another second than the
     content before it had. Returns at once where it has one, and False where the reported
     time has not moved after `STAMP_WAIT_SECONDS`. An `OSError` propagates.
 
     Compares the times the file system reports, whatever their resolution. Stamping with
     the current time needs write access to the file, not ownership of it.
     """
-    earlier = earlier_ns // NANOSECONDS_PER_SECOND
     deadline = time.monotonic() + STAMP_WAIT_SECONDS
-    while path.stat().st_mtime_ns // NANOSECONDS_PER_SECOND == earlier:
+    while whole_second(path) == earlier:
         if time.monotonic() >= deadline:
             return False
         time.sleep(STAMP_POLL_SECONDS)
@@ -877,10 +883,10 @@ def stamp_apart(path: Path, earlier_ns: int) -> bool:
     return True
 
 
-def stamp_failure(path: Path, earlier_ns: int) -> str | None:
+def stamp_failure(path: Path, earlier: int) -> str | None:
     """Return why `stamp_apart` could not move the time of `path`, or None where it did."""
     try:
-        if stamp_apart(path, earlier_ns):
+        if stamp_apart(path, earlier):
             return None
     except OSError as error:
         return str(error)
@@ -1583,8 +1589,12 @@ def run_claimed(
     path = tracked.path
     # Whether the mutating write began, so the file may not hold what its owner left.
     written = False
-    # Whether the test command may have run against the mutation.
-    tested = False
+    # A `.pyc` records the source's size too, so only a mutation of the same length can be
+    # mistaken for the original, or the original for it.
+    same_length = len(mutated) == len(original)
+    # The second of the mutated file's stamp, set once the test command may run against a
+    # same-length mutation; None where the restored file needs no stamp in another second.
+    mutated_second: int | None = None
     claim_ref(tracked, snapshot)
     # Nothing goes between the claim and the `try`: raising there would leave the ref.
     try:
@@ -1595,7 +1605,7 @@ def run_claimed(
         baseline = check_baseline(command, memory_cap=memory_cap, stop=stop)
         raise_if_stopped(stop)
         try:
-            original_ns = path.stat().st_mtime_ns
+            original_second = whole_second(path)
             unchanged = path.read_bytes() == original
         except FileNotFoundError:
             unchanged = False
@@ -1607,17 +1617,21 @@ def run_claimed(
         # Set before the write, which can fail with the file already truncated.
         written = True
         path.write_bytes(mutated)
-        failure = stamp_failure(path, original_ns)
-        if failure is not None:
-            raise Refusal(
-                f"the modification time of {path} could not be moved into a new second "
-                f"({failure}), which the tool needs to keep stale bytecode from running; the "
-                "file was put back and nothing was tested"
-            )
-        mutated_ns = path.stat().st_mtime_ns
+        if same_length:
+            failure = stamp_failure(path, original_second)
+            if failure is not None:
+                raise Refusal(
+                    f"the modification time of {path} could not be moved into a new second "
+                    f"({failure}), which the tool needs to keep stale bytecode from running; "
+                    "the file was put back and nothing was tested. Run the same command once "
+                    "more; if it refuses again, the check cannot be mutated on this file "
+                    "system, so report that and stop. Do not mutate the file by hand"
+                )
+            # For a signal that arrived during the wait.
+            raise_if_stopped(stop)
+            mutated_second = whole_second(path)
         # Bytecode compiled from the mutation is not written, so no later run can find it;
-        # the restored file's stamp in a new second covers a cache written all the same.
-        tested = True
+        # the restored file's size or stamp covers a cache written all the same.
         try:
             code, stdout, stderr = run_tests(
                 command,
@@ -1632,14 +1646,18 @@ def run_claimed(
                 "the file was put back and nothing was tested. Run this again"
             ) from error
     finally:
+        if mutated_second is not None:
+            # The test command may have stamped the file again, and cached it with that.
+            with contextlib.suppress(OSError):
+                mutated_second = max(mutated_second, whole_second(path))
         if written:
             try:
                 put_back(path, original)
             except OSError as error:
                 # The ref is kept, as the only way back.
                 raise NotRestored(not_put_back_message(tracked, error)) from error
-        if tested:
-            failure = stamp_failure(path, mutated_ns)
+        if mutated_second is not None:
+            failure = stamp_failure(path, mutated_second)
             if failure is not None:
                 # Not an error: the ref would be kept over a file that holds its own bytes.
                 print_stderr(

@@ -191,6 +191,21 @@ class RecoveryTests(unittest.TestCase):
             with self.subTest(stale=stale):
                 self.assertNotIn(stale, skill_text())
 
+    def test_says_a_recovery_changes_the_owner(self):
+        """SKILL.md says that the restore, which replaces the file, changes who owns it."""
+        self.assertIn(
+            "A file that another user owned is then owned by the user who ran the command.",
+            " ".join(skill_text().split()),
+        )
+
+    def test_says_a_sticky_directory_stops_a_recovery(self):
+        """SKILL.md sends the reader to the user where the restore cannot replace the file."""
+        self.assertIn(
+            "Where the file belongs to another user and its directory has the sticky bit set, "
+            "that command cannot replace the file: ask the user.",
+            " ".join(skill_text().split()),
+        )
+
     def test_gives_no_bytecode_clean_up_command(self):
         """SKILL.md has no command on a path under `__pycache__`: the mutated file's stamp is
         the time it was written, so a later recovery leaves nothing to delete."""
