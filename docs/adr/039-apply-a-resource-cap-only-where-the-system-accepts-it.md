@@ -173,7 +173,8 @@ losing that one bound there.
 The watchdog gives macOS a weaker bound, with different semantics from Linux. It would make
 a memory bound required on every platform, which reverses this decision, so building it
 needs a new ADR that supersedes this one. It stays in the backlog file's footprint watchdog
-item, together with a `pr.yml` job on macOS, deferred there.
+item, ~~together with a `pr.yml` job on macOS,~~ deferred there. (The `pr.yml` job on macOS
+is no longer deferred, as of 2026-12-23: see the Consequences below.)
 
 The rule binds what a tool does, not where the code lives. `bound_child` and the probe stay
 in `mutate.py`, and no shared module is extracted for one caller. A second tool that needs
@@ -188,15 +189,21 @@ unsupported; making the tool run or refuse cleanly there is a revision of this A
   rules, and cites this ADR where it sets and where it drops a cap, as `mutate.py` does.
 - A baseline that fails names the 2 GiB cap as a likely cause only where the cap was set.
 - `SKILL.md` and the repository README must say that macOS has no memory cap.
-- The fallback in [`child_has_exited`][] for a platform without `os.waitid` stays, and is
+- ~~The fallback in [`child_has_exited`][] for a platform without `os.waitid` stays, and is
   now reachable: Python 3.12 on macOS has no `os.waitid`. The backlog file records two
   effects. The fallback reaps the child, so [`stop_group`][] leaves the child's process
   group alone, and a process the suite left in that group runs on. And where the tool's
   parent ignores `SIGCHLD`, the fallback calls [`Popen.poll()`][], which turns `ECHILD`
   into an exit code of 0, so the tool reads a run whose tests failed as one that passed and
-  can report MISSED. The Python floor stays 3.12, and 3.12 on macOS is untested.
-- The tests stub the system calls on Linux, and no `pr.yml` job runs on macOS. The Revisit
-  watch below records the one real run there.
+  can report MISSED. The Python floor stays 3.12, and 3.12 on macOS is untested.~~ No
+  longer so, as of 2026-12-23: without `os.waitid`, `child_has_exited` watches for the
+  child's exit through a kqueue, which leaves the child unreaped, so `stop_group` stops
+  what the suite left in its group. The Python floor stays 3.12, and 3.12 on macOS is
+  tested. The second effect did not hold on macOS (see the Revisit watch below).
+- ~~The tests stub the system calls on Linux, and no `pr.yml` job runs on macOS. The Revisit
+  watch below records the one real run there.~~ No longer so, as of 2026-12-23: the tests
+  stub the system calls on Linux, and `pr.yml`'s `mutation-testing-macos` job runs the
+  mutation tool's whole suite on macOS with Python 3.12.
 
 ## Revisit watch
 
@@ -216,6 +223,24 @@ unsupported; making the tool run or refuse cleanly there is a revision of this A
   re-checked: on 27.3.1 only the probe's failure with `RLIMIT_AS` was seen, and the other
   limits were last tested on macOS 27.2. Python 3.12 was not run, so its path without
   `os.waitid` is still untested on macOS.
+- 2026-12-23: Python 3.12.16 on the same Mac (macOS 27.3.1, arm64). Before the fix, the
+  suite failed only on its test that a process the suite left in its group is stopped. A
+  real run on a scratch repository confirmed it: the suite's background `sleep` outlived
+  the run. Once `child_has_exited` used a kqueue in place of `Popen.poll()`, the whole
+  suite passed on 3.12, 3.13, 3.14 and 3.15, and a real run gave CAUGHT and
+  MISSED, put the file back, left no ref, and stopped the leftover process. Every run
+  printed the notice once, so the probe still failed with the cap on address space and
+  passed without it, and every valid run gave a verdict. The condition on a real run that
+  contradicts the stubbed behaviour has not fired. Every run started under the CPU cap, so
+  that condition has not fired either. No run left the host unusable or the file mutated.
+  The condition on a kernel memory limit was not re-checked. The `SIGCHLD` effect this
+  ADR's Consequences recorded did not hold. macOS reaps a child without a `wait` only
+  where the parent set `SIG_IGN` for `SIGCHLD` in its own process, not where it inherited
+  `SIG_IGN` across an `exec`, and the mutation tool sets none. A run whose parent ignored
+  `SIGCHLD` reported CAUGHT for a caught mutation, with the old fallback and the new one
+  alike, and with Python 3.14's `os.waitid`. That contradicts what this ADR inferred from
+  stubs, but the condition on a real run names only a probe that passes or a run with no
+  verdict, and this run gave the right verdict, so the condition has not fired.
 
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [ADR 038]: 038-let-a-shipped-tool-write-what-it-owns-or-reverses.md
