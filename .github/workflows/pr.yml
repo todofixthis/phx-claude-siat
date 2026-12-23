@@ -45,17 +45,16 @@ jobs:
           # the same characteristic; if one is ever added, both need a null-
           # delimited read (git diff -z) rather than word splitting.
           for path in $changed; do
-              # Every prefix is spelled out rather than collapsed to skills/*: only
-              # the skills shipping a pyproject.toml have a job to run, and a wider
-              # glob would run the `python` job for every skill edit. The root workspace
-              # files and scripts/pyproject.toml gate the same job (ADR 031): a
-              # change to either affects what every skill resolves and installs. So do
-              # hooks/*: writing-adrs' tests are the only ones running hooks.json's
-              # commands, and a hooks-only change would otherwise skip them.
+              # skills/* and not one prefix for each skill that ships a pyproject.toml:
+              # the `python` job finds those skills itself, so a list here would be a
+              # second place to forget one. The cost is that the job also runs for an
+              # edit to a skill with no tooling. The root workspace files and
+              # scripts/pyproject.toml gate the same job (ADR 031): a change to either
+              # affects what every skill resolves and installs. So do hooks/*:
+              # writing-adrs' tests are the only ones running hooks.json's commands, and
+              # a hooks-only change would otherwise skip them.
               case "$path" in
-                  hooks/*|pyproject.toml|uv.lock|scripts/pyproject.toml|\
-                  skills/creative-commits/*|skills/dependency-supply-chain-check/*|\
-                  skills/mutation-testing/*|skills/nz-english/*|skills/writing-adrs/*)
+                  hooks/*|pyproject.toml|uv.lock|scripts/pyproject.toml|skills/*)
                       python=true ;;
               esac
               # The scripts/ suite runs here and imports what the lock pins, so the root
@@ -135,11 +134,11 @@ jobs:
 
   # Mirrors the tooling each skill's pyproject.toml already declares. One job looping
   # over the skills, never a matrix: gate reads needs, which passed a matrix whose leg
-  # never got a runner (ADR 036). Add a skill that gains tooling to SKILLS by hand, and
-  # to the `changes` job's python arm: validate_manifests.py only looks for each skill
-  # directory anywhere in this file, and that arm already names it, so the manifest
-  # check passes with the skill missing here. A change to any one skill checks every skill,
-  # which is cheap and keeps the filter simple. One uv workspace (ADR 031) resolves every
+  # never got a runner (ADR 036). The job finds the skills by their pyproject.toml, so a
+  # skill that gains tooling needs no edit here, only its entry in the root
+  # pyproject.toml's workspace members, which validate_manifests.py checks. A change to
+  # any one skill checks every skill, which is cheap and keeps the filter simple. One uv
+  # workspace (ADR 031) resolves every
   # skill against a shared root uv.lock, so sync runs once at the repo root and each
   # check scopes itself with `--directory` rather than a per-skill `uv sync`, which would
   # prune the venv down to that skill's own dependency closure and undo the shared
@@ -148,15 +147,22 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
-    env:
-      SKILLS: >-
-        skills/creative-commits
-        skills/dependency-supply-chain-check
-        skills/mutation-testing
-        skills/nz-english
-        skills/writing-adrs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fails on an empty result: the loops below would otherwise check nothing and pass.
+      - name: Find the skills that ship tooling
+        run: |
+          skills=""
+          for file in skills/*/pyproject.toml; do
+            [ -e "$file" ] || continue
+            skills="$skills $(dirname "$file")"
+          done
+          # Worded without the glob: validate_manifests.py looks for the glob in this
+          # file to tell that this loop is still here.
+          [ -n "$skills" ] || { echo "❌ no skill ships a pyproject.toml"; exit 1; }
+          echo "✅ skills:$skills"
+          echo "SKILLS=$skills" >> "$GITHUB_ENV"
 
       # 3.12 is the requires-python floor, so CI catches syntax newer than the
       # version the package claims to support.
