@@ -75,9 +75,9 @@ only under pytest.
 
 The skill ships a tool, so it needs **`python3` (3.12 or newer) and `git`** on your
 `PATH`, on Linux or macOS. You install nothing else, because the tool uses only the
-standard library. The tool is tested on Linux, and on macOS with Python 3.13 to 3.15.
-Python 3.12 on macOS is untested. The tool runs your test command twice, and stops each
-run of the test command at 300 seconds. It caps each run of the test command at 600
+standard library. The tool is tested on Linux, and on macOS with Python 3.12 to 3.15.
+The tool runs your test command twice, and stops each run of the test command at 300
+seconds. It caps each run of the test command at 600
 seconds of CPU time on every platform, and at 2 GiB of address space where the system
 accepts that cap. macOS was measured to reject the address-space cap. Where a system
 rejects it, the tool runs the test command without it and says so on stderr. The file the
