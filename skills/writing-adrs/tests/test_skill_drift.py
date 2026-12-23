@@ -14,7 +14,7 @@ from frontmatter import parse_frontmatter
 ALLOWED_TOOLS_FIELD = "allowed-tools"
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
 RE_FORMAT_FENCE = re.compile(r"## Format\n\nFile: .*?\n\n```markdown\n(.*?)```", re.DOTALL)
-LAUNCHER = r'sh "\$\{CLAUDE_SKILL_DIR\}/adr\.sh" "\$\{CLAUDE_PLUGIN_DATA\}"'
+LAUNCHER = r'sh "\$\{CLAUDE_SKILL_DIR\}/adr\.sh"'
 RE_COMMAND_LINE = re.compile(rf"`{LAUNCHER} ([a-z]+)[^`]*`")
 RE_FLAG = re.compile(r"--[a-z-]+")
 
