@@ -32,6 +32,7 @@ import io
 import json
 import os
 import resource
+import select
 import shlex
 import shutil
 import signal
@@ -315,6 +316,11 @@ TOOL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 # fails `MemoryCapAppliesTests` instead of quietly steering every other test.
 MEMORY_CAP = sys.platform == "linux"
 MEMORY_CAP_SKIP_REASON = "this platform rejects the address-space cap"
+
+# Whether the path without `os.waitid` can run here: it watches the child through kqueue,
+# which macOS has and Linux lacks. Python 3.12 on macOS takes that path with no stub.
+KQUEUE = hasattr(select, "kqueue")
+KQUEUE_SKIP_REASON = "the path without os.waitid needs kqueue, which this platform lacks"
 
 
 # A probe script that fails whether or not the cap is set.
@@ -1314,6 +1320,20 @@ class RunTestsTests(unittest.TestCase):
         self.addCleanup(kill_quietly, leftover)
         self.assertTrue(stopped(leftover), f"the suite's leftover {leftover} outlived it")
 
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
+    def test_stops_what_a_finished_suite_left_in_its_group_without_waitid(self):
+        """Python 3.12 on macOS has no `os.waitid`, and a process the suite left behind must
+        still be stopped there."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "leftover.pid"
+            script = f"sleep {SLEEP_SECONDS} & echo $! > '{pid_file}'; exec \"$@\""
+            # As in `test_runs_where_the_exit_cannot_be_seen_without_reaping`.
+            with unittest.mock.patch.object(os, "waitid", create=True, new=None):
+                run_tests(("sh", "-c", script, "sh", *PASSES), memory_cap=MEMORY_CAP)
+            leftover = int(pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, leftover)
+        self.assertTrue(stopped(leftover), f"the suite's leftover {leftover} outlived it")
+
     def test_reports_a_finished_suite_though_another_session_holds_its_pipes(self):
         """A pipe held from outside the group must not make a finished suite look timed out."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1341,6 +1361,7 @@ class RunTestsTests(unittest.TestCase):
             self.kill_recorded(pid_file)
         self.assertEqual((code, elapsed < 1 + DRAIN_GRACE_SECONDS + 5), (None, True))
 
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
     def test_runs_where_the_exit_cannot_be_seen_without_reaping(self):
         """Python 3.12 on macOS has no `os.waitid`, and the run must still give its result."""
         # `new=None` with `create=True` leaves the name bound to None, which the subject's
@@ -1531,12 +1552,15 @@ class ReadUntilExitTests(unittest.TestCase):
 class ChildHasExitedTests(unittest.TestCase):
     """Unit tests for ``child_has_exited()``."""
 
-    def test_reads_the_exit_without_waitid(self):
-        """Python 3.12 on macOS has no `os.waitid`, and an exited child must still read as
-        exited, or every run waits out its timeout."""
-        process = subprocess.Popen(("true",), stdin=subprocess.DEVNULL)
+    def child(self, command: tuple[str, ...]) -> subprocess.Popen:
+        """Start `command`; kill and reap it in cleanup."""
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
         self.addCleanup(process.wait, WAIT_SECONDS)
         self.addCleanup(process.kill)
+        return process
+
+    def wait_for_exit_without_waitid(self, process: subprocess.Popen) -> None:
+        """Poll `child_has_exited` as `os.waitid` were missing, failing if it never says so."""
         deadline = time.monotonic() + WAIT_SECONDS
         # `new=None` with `create=True` leaves the name bound to None, which the subject's
         # `getattr` reads as missing, and works where the platform has no `waitid` at all.
@@ -1545,7 +1569,45 @@ class ChildHasExitedTests(unittest.TestCase):
                 if time.monotonic() >= deadline:
                     self.fail("the child never read as exited")
                 time.sleep(0.01)
-        self.assertEqual(process.returncode, 0)
+
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
+    def test_reads_the_exit_without_waitid(self):
+        """Python 3.12 on macOS has no `os.waitid`, and an exited child must still read as
+        exited, or every run waits out its timeout."""
+        process = self.child(("true",))
+        self.wait_for_exit_without_waitid(process)
+        self.assertEqual(process.wait(WAIT_SECONDS), 0)
+
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
+    def test_reads_a_live_child_as_running_without_waitid(self):
+        """A suite read as exited while it runs would be stopped and its result lost."""
+        process = self.child(("sleep", str(SLEEP_SECONDS)))
+        with unittest.mock.patch.object(os, "waitid", create=True, new=None):
+            self.assertFalse(child_has_exited(process))
+
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
+    def test_leaves_the_exited_child_unreaped_without_waitid(self):
+        """Reaped, the child gives up its group ID, and `stop_group` must then leave
+        whatever the suite left in that group running."""
+        process = self.child(("true",))
+        self.wait_for_exit_without_waitid(process)
+        self.assertIsNone(process.returncode)
+
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
+    def test_raises_where_the_kqueue_cannot_watch_the_child(self):
+        """Only `ESRCH` means the child has exited; reading any other error as an exit would
+        stop a suite that is still running."""
+        process = self.child(("sleep", str(SLEEP_SECONDS)))
+        refused = select.kevent(
+            process.pid, select.KQ_FILTER_PROC, select.KQ_EV_ERROR, data=errno.EPERM
+        )
+        queue = unittest.mock.Mock(**{"control.return_value": [refused]})
+        with (
+            unittest.mock.patch.object(os, "waitid", create=True, new=None),
+            unittest.mock.patch("mutate.select.kqueue", return_value=queue),
+            self.assertRaises(PermissionError),
+        ):
+            child_has_exited(process)
 
 
 class StopGroupTests(unittest.TestCase):
@@ -2481,6 +2543,7 @@ class MutateTests(GitRepoTestCase):
             _, _, err = self.run_mutate_with_stderr(reacting(self.path, REAL_FAILURE, 1))
         self.assertNotIn(MEMORY_CAP_REJECTED_NOTE, err)
 
+    @unittest.skipUnless(KQUEUE, KQUEUE_SKIP_REASON)
     def test_a_run_without_waitid_still_reaches_a_verdict(self):
         """Python 3.12 on macOS has no `os.waitid`, and both runs must still finish."""
         # `new=None` with `create=True` leaves the name bound to None, which the subject's

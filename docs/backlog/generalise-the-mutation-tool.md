@@ -16,7 +16,11 @@
 > for the bytecode items" records two mechanisms that were built or designed and then
 > dropped. Updated 2026-12-23 after the tool's first real run on a Mac: items 13 and 18
 > record what it showed, item 18's first real run on a Mac is done and dropped from its
-> acceptance, and item 27 was added. Not a GitHub issue (ADR 020).
+> acceptance, and item 27 was added. Updated again on 2026-12-23, when Python 3.12 on
+> macOS was run: item 16 was closed and deleted without renumbering the items after it,
+> so the numbers cited elsewhere still hold; item 18's `pr.yml` job on macOS was added
+> and dropped from its acceptance; and item 20 was corrected from what that run
+> measured. Not a GitHub issue (ADR 020).
 
 ## What
 
@@ -103,11 +107,6 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     agent to compare a timed-out mutated run with it. The skill's guidance for a run that
     timed out says to narrow the test command, and has no instruction for a test command
     that is already the narrowest one that covers the check.
-16. On Python 3.12 on macOS, which ADR 039 supports, `os.waitid` does not exist, so
-    `child_has_exited` in `mutate.py` reaps the test command to see that it exited.
-    `stop_group` then leaves the command's process group alone, and a process the suite
-    left in that group runs on. The fallback is tested only with `os.waitid` patched away,
-    on Linux.
 17. unittest prints several unexpected successes under one `=` rule, and
     `RE_FAILING_TEST` in `mutate.py` reads one test from each rule. A CAUGHT run then
     names the first and counts one. The verdict and the exit code are still right.
@@ -134,10 +133,10 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     gives a verdict where it is relative. That refusal's advice works, so it needs no
     item of its own.
 
-    The skill's suite passes on the macOS 27.3.1 Mac. The tests that need the cap on
-    address space are skipped there, and a test with no stubs checks the notice. Python
-    3.12 was not installed, so the path without `os.waitid` (item 16) is still tested
-    only on Linux with the system calls stubbed, as is item 20. Every `pr.yml` job runs on Linux.
+    The skill's suite passes on the macOS 27.3.1 Mac, with Python 3.12 as well since
+    2026-12-23. The tests that need the cap on address space are skipped there, and a
+    test with no stubs checks the notice. The `mutation-testing-macos` job in `pr.yml`
+    runs the whole suite on macOS with Python 3.12.
 
     macOS has no kernel cap an unprivileged process can use. These facts come from the
     public XNU source and were tested on the macOS 27.2 Mac:
@@ -176,11 +175,19 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     least the count of tests run. A skip raised in `setUpClass` or `setUpModule` counts
     as skipped but not as run, so one passing test beside two such skips is refused as
     "every test the command ran was skipped". Narrowing the test command avoids it.
-20. Where the tool's parent ignores `SIGCHLD`, `child_has_exited` in `mutate.py` raises
-    `ECHILD`, and the run ends with exit 3 as an unexpected failure. That holds where
-    `os.waitid` exists. Without it, as on Python 3.12 on macOS, `child_has_exited` calls
-    `Popen.poll()`, and CPython turns `ECHILD` into an exit code of 0. The tool then reads
-    a run whose tests failed as one that passed, and can report MISSED.
+20. On Linux, where the tool's parent ignores `SIGCHLD`, `child_has_exited` in
+    `mutate.py` raises `ECHILD`, and the run ends with exit 3 as an unexpected failure.
+    macOS does not have this gap. There a child is reaped without a `wait` only where its
+    parent set `SIGCHLD` to `SIG_IGN` in its own process, not where it inherited
+    `SIG_IGN` across an `exec`, and the tool sets none. On the macOS 27.3.1 Mac, a run
+    whose parent ignored `SIGCHLD` reported CAUGHT for a caught mutation with Python 3.12,
+    which has no `os.waitid`, and with Python 3.14, which has it, measured on 2026-12-23.
+    Calling `run_tests` with `SIG_IGN` set in the same process gives each version a
+    different result. Python 3.12 read a failing command's exit code as 0: the kqueue
+    reports `ESRCH` for the reaped child, which `child_has_exited` reads as its exit, and
+    `Popen.wait` turns `ECHILD` into 0. Python 3.14 raised `ECHILD`, as Linux does. So a
+    change that makes the tool set `SIG_IGN` itself would open this gap on macOS with
+    Python 3.12.
 21. A process the suite started in another session can keep writing to stderr during the
     two seconds `read_until_exit` in `mutate.py` waits after the test command exits. Enough
     of it pushes the `Ran N tests` line out of the kept output, and the run reports
@@ -366,8 +373,9 @@ names another ADR.
 3. Decision first, as a revision of
    `docs/adr/039-apply-a-resource-cap-only-where-the-system-accepts-it.md`, which records
    the supported platforms. Then the tool runs on Windows, or refuses there with a message
-   rather than an import error, shown by a test. Every `pr.yml` job runs on Linux today,
-   so a job on Windows that runs that test is part of done.
+   rather than an import error, shown by a test. No `pr.yml` job runs on Windows today,
+   so a job on Windows that runs that test is part of done, as `mutation-testing-macos`
+   is for macOS.
 4. The timeout can be set per run, and `SKILL.md` and the drift test name the flag.
 5. The memory cap limits resident memory, or can be set per run, shown by a test.
 6. Decision first, as item 1. Then each cache the new stack keeps is named in
@@ -394,13 +402,8 @@ names another ADR.
     verdict about their own mutation only, shown by a test.
 15. The tool prints how long the baseline took, and `SKILL.md` says what to do with a run
     that timed out where the test command is already the narrowest that covers the check.
-16. A process the suite left in its group is stopped on Python 3.12 on macOS, shown by a
-    test run there, or the supported floor on macOS is raised to a version that has
-    `os.waitid`. The `pr.yml` job on macOS that item 18 adds runs that test.
 17. A CAUGHT run names and counts every unexpected success, shown by a test with two.
-18. Two parts, each done on its own. A `pr.yml` job on macOS runs the skill's whole
-    suite. The watchdog is decision first, as a new ADR
-    that supersedes
+18. Decision first, as a new ADR that supersedes
     `docs/adr/039-apply-a-resource-cap-only-where-the-system-accepts-it.md`; then a suite
     on macOS whose footprint passes the cap is stopped and the verdict names the memory
     cap, shown by a test, and `SKILL.md` and the drift test describe the bound each
@@ -427,7 +430,7 @@ names another ADR.
     `SKILL.md` names it.
 27. A `--file` that differs from the tracked path only in letter case either gives a
     verdict on the tracked file or refuses with advice that works, shown by a test on a
-    case-insensitive file system. The `pr.yml` job on macOS that item 18 adds runs that
+    case-insensitive file system. The `mutation-testing-macos` job in `pr.yml` runs that
     test.
 
 [`SKILL.md`]: ../../skills/mutation-testing/SKILL.md

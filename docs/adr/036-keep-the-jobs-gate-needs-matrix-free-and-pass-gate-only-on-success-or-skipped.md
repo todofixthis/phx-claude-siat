@@ -92,6 +92,19 @@ tells an agent to report a red run with a green `gate`. A recurrence then shows 
 - Every check of every skill reports on a failure. Before, `fail-fast: false` gave each leg
   its own result, but a leg stopped at its first failing step.
 
+## Revisit watch
+
+- 2026-12-23: `gate` now also needs `mutation-testing-macos`, a plain job on
+  `macos-latest` that runs the mutation-testing skill's suite, which the `python` job
+  already runs on Linux. The suite now runs on two runners, but in two jobs, each with
+  one runner and one result for `needs`. The condition on a job that has to run on more
+  than one runner or configuration has not fired. This job is on the macOS pool that
+  queued out on terraform-github-repository, so a cancel before it gets a runner is the
+  case to watch for. Such a cancel fails `gate`, since `cancelled` is neither `success`
+  nor `skipped`, so it shows as a red `gate` rather than the red run with a green `gate`
+  this decision watches for. AGENTS.md's CI failures section covers it: rerun a job
+  cancelled with no steps run once, and report it if it repeats.
+
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [module ADR 010]: https://github.com/todofixthis/terraform-github-repository/blob/main/docs/adr/010-keep-ci-matrix-free-and-pass-gate-only-on-success-or-skipped.md
 [`pr.yml`]: ../../.github/workflows/pr.yml

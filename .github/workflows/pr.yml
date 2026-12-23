@@ -214,6 +214,42 @@ jobs:
           done
           exit "$status"
 
+  # The mutation-testing skill's whole suite on macOS, the one platform it supports that
+  # `python` never runs. On 3.12, which has no os.waitid on macOS, so the suite reaches the
+  # kqueue path in child_has_exited with nothing stubbed. Its own job, never a leg of a
+  # matrix: gate reads needs (ADR 036). Gated as `python` is, since it runs a suite that
+  # job also runs.
+  mutation-testing-macos:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: uv.lock
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Fails where os.waitid exists, since the suite would then pass without ever taking
+      # the path this job is here to cover: a newer Python, or a runner that gained it.
+      - name: Check the interpreter has no os.waitid
+        run: |
+          if uv run python -c 'import os, sys; sys.exit(hasattr(os, "waitid"))'; then
+            echo "✅ $(uv run python -V) has no os.waitid"
+          else
+            echo "❌ $(uv run python -V) has os.waitid, so the kqueue path goes untested"
+            exit 1
+          fi
+
+      - name: Test
+        run: uv run --directory skills/mutation-testing pytest
+
   # scripts/ declares no tooling, so the `python` job's mirror (ADR 005) never
   # reaches it. Lint and format only: nothing type-checks scripts/, and its tests run
   # in the `manifests` job.
@@ -243,7 +279,7 @@ jobs:
   # rather than "success", which would deadlock branch protection if each were
   # required directly; depending on them here collapses that into one result.
   gate:
-    needs: [adr, changes, manifests, python, scripts]
+    needs: [adr, changes, manifests, mutation-testing-macos, python, scripts]
     if: always()
     runs-on: ubuntu-latest
     steps:

@@ -19,9 +19,8 @@ After adding or changing a check, before committing it. The tool needs:
 - Git, and a file to mutate that Git tracks, in a repository with at least one commit.
   Run `git add` on a new file first.
 - A POSIX system: Linux or macOS. The tool is tested on Linux, and on macOS with Python
-  3.13 to 3.15. Python 3.12 on macOS is untested: use it if it is what you have, and say
-  in your report that the run was on that untested combination. macOS rejects the tool's
-  memory cap, so there the tool runs the test command without it.
+  3.12 to 3.15. macOS rejects the tool's memory cap, so there the tool runs the test
+  command without it.
 - `python3` 3.12 or newer to run the tool.
 - The file to mutate owned by the user running the tool, because the tool sets the file's
   modification time. The tool refuses a file it does not own, unless it runs as root.
