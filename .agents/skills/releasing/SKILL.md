@@ -326,8 +326,8 @@ Phase 1's, except that a dirty tree stops a beta too.
    (
      set -eu
      test -s "$notes"
-     test -z "$(grep 'X\.Y\.Z' "$notes")"
-     base=$(git rev-parse origin/develop)
+     test -z "$(grep 'X\.Y\.Z-beta\.N' "$notes")"
+     base=$(git rev-parse HEAD)
      t=$(mktemp -d)
      trap 'git worktree remove --force "$t"' EXIT
      git worktree add --quiet --detach "$t" "$base"
@@ -374,7 +374,7 @@ claude plugin marketplace add todofixthis/phx-claude-siat#X.Y.Z-beta.N
 claude plugin install phx@todofixthis
 ```
 
-Then restart Claude Code.
+Then restart Claude Code. `claude plugin list` should show `X.Y.Z-beta.N`.
 
 **Pi:**
 
@@ -383,7 +383,7 @@ pi install git:github.com/todofixthis/phx-claude-siat@X.Y.Z-beta.N
 ```
 
 **OpenCode** (V2). Clone the tag, then add the clone's `skills` directory, as an absolute
-path, to the `skills` list in `~/.config/opencode/opencode.json`:
+path, to the `skills` list in `~/.config/opencode/opencode.json` (or `opencode.jsonc`):
 
 ```bash
 git clone --branch X.Y.Z-beta.N https://github.com/todofixthis/phx-claude-siat.git ~/phx-X.Y.Z-beta.N
@@ -393,7 +393,8 @@ You stay on this beta until you change it: later versions don't arrive by themse
 the released version on Claude Code, run the same three commands without `#X.Y.Z-beta.N`,
 then restart. To remove the beta from Pi, run
 `pi remove git:github.com/todofixthis/phx-claude-siat`. To remove it from OpenCode, take the
-path out of the list and delete the clone.
+path out of the list and delete the clone. Neither deletes `~/.local/share/phx`, which
+holds only the plugin's Python environments.
 ````
 
 ## Defaults
