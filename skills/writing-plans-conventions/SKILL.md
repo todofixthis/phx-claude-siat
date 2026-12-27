@@ -25,7 +25,7 @@ If the planned work would change documentation that coding agents read as guidan
 
 An agent that executes the plan reads this guidance at the start of its work. Committing it first means it is already in place for every task; fold it into the plan instead and the earlier tasks run without it.
 
-Do **not** add these documentation changes as tasks in the plan — they are already done. Record them in the plan's Architecture section as completed pre-work, so the self-review's spec-coverage check accounts for them.
+Do **not** add these documentation changes as tasks in the plan — they are already done. Record them as completed pre-work in the plan's Architecture section, or in its header where your method has no such section, so that a check of the plan against the spec accounts for them.
 
 ## Additional Convention: Worktree Name in Plan Header
 
@@ -39,7 +39,7 @@ Add this to every task in the self-review checklist too: "Does the plan header i
 
 ## Additional Convention: The Plan Is Branch-Scoped
 
-The plan file is scaffolding for one branch, not a deliverable. Commit it so a fresh session can resume mid-branch, then **delete it on the same branch before the PR is created** — nothing that ships should reference it. Once the work lands, the code carries the *what* and an ADR the *why*; a retained plan only supplies a third, stale answer.
+The plan file is scaffolding for one branch, not a deliverable. Save it where your planning method or the repository's instructions say, and under `docs/plans/` where neither does. Commit it so a fresh session can resume mid-branch, then **delete it on the same branch before the PR is created** — nothing that ships should reference it. Once the work lands, the code carries the *what* and an ADR the *why*; a retained plan only supplies a third, stale answer.
 
 Make the deletion the final task's last step, so it cannot be forgotten between execution and the PR. Creating the PR hands control back to the human, so it is the last point at which an agent is still running to do this. Anything in the plan still worth keeping earns an ADR, not a reprieve.
 
@@ -73,7 +73,7 @@ Add to the self-review checklist: "Does the plan include an Intentional Decision
 
 ## Additional Convention: Review Loop
 
-After saving the plan, run a review loop (max 3 iterations) before offering execution options:
+After saving the plan, run a review loop (max 3 iterations) before executing it or offering execution options:
 
 **Each iteration:**
 
@@ -94,7 +94,7 @@ After saving the plan, run a review loop (max 3 iterations) before offering exec
 
 4. If any blockers were fixed, run another iteration (up to the 3-iteration cap).
 
-**Stop** when the reviewer finds no blockers, or after 3 iterations — whichever comes first. Only then offer the execution handoff (skipped in the case below).
+**Stop** when the reviewer finds no blockers, or after 3 iterations — whichever comes first. Only then hand the plan over: offer your planning method's execution handoff if it has one, and otherwise ask the person before executing (both skipped in the case below).
 
 ## Additional Convention: Execution Mode for Fully-Detailed Plans
 

@@ -168,7 +168,8 @@ out of the notes.
 
 ### 5. Audience-surrogate review
 
-Dispatch one subagent **on the main model** (a reasoning task, not a cheap one) per
+This step needs a tool that starts a subagent; with none, run it yourself as its last
+paragraph says. Dispatch one subagent **on the main model** (a reasoning task, not a cheap one) per
 **non-empty** audience block from step 4, each reading only that block and critiquing
 it for clarity, gaps, and jargon from that audience's perspective:
 

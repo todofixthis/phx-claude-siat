@@ -26,7 +26,7 @@ prefix, and by the part after the colon where they do not.
 |---|---|
 | Scaffold the next ADR, creating `docs/adr/` and the index on first use | `sh "${CLAUDE_SKILL_DIR}/adr.sh" new "Title in imperative mood" --summary "What was decided." --scope path/ --scope file.py` — or `--no-scope` for a decision that binds no path; add `--revisit-when "Condition."` where one would reopen it |
 | See which decisions bind a path before changing it | `sh "${CLAUDE_SKILL_DIR}/adr.sh" for path/to/file` |
-| Regenerate the index by hand (the hooks do it after an Edit or Write to an ADR; an edit through the shell leaves it for you) | `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` |
+| Regenerate the index by hand (where the hooks run, they do it after an Edit or Write to an ADR; an edit through the shell, or a session with no hooks, leaves it for you) | `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` |
 | Validate without writing; exits 1 on any finding — what a CI job would run | `sh "${CLAUDE_SKILL_DIR}/adr.sh" check` |
 | Mark an ADR superseded | `sh "${CLAUDE_SKILL_DIR}/adr.sh" supersede OLD --by NEW` |
 | Record a discharged revisit trigger | `sh "${CLAUDE_SKILL_DIR}/adr.sh" discharge OLD --by NEW --leaving "Conditions still live."` — `--leaving` is for a trigger NEW spent only part of; omit it where NEW spent the whole |
@@ -62,7 +62,7 @@ switches the hooks on.
 The phx plugin's hooks do part of this work, where they run. They are running if a note
 arrived when your session started saying this repository records architectural decisions in
 `docs/adr/`. If none did, no hook is running — the harness has none, or they failed to start —
-so do their work yourself: run `for` on a file before you change it, `index` after you edit an
+so do their work yourself: read `docs/adr/INDEX.md` before proposing an architectural or tooling change, run `for` on a file before you change it, `index` after you edit an
 ADR, and `check` before you finish. That loses what makes the hooks a defence: nothing prompts
 you, and a session that never loads this skill gets no decision at all.
 
@@ -329,8 +329,8 @@ that an agent lacking ambient project instructions also lacks any route to
 `docs/adr/INDEX.md`, since reading the index is itself an ambient-instructions rule — so
 the defence would cover a superset of what archiving removes. It does not: the plugin's
 `SessionStart`/`SubagentStart` hook (`hooks/hooks.json`, running
-`skills/writing-adrs/hook.py`) injects a note telling every session and subagent,
-unconditionally, to read `docs/adr/INDEX.md` before proposing an architectural change — an
+`skills/writing-adrs/hook.py`) injects a note telling every session and subagent, wherever
+the hooks run and unconditionally there, to read `docs/adr/INDEX.md` before proposing an architectural change — an
 agent missing `AGENTS.md` reaches the index the same way one that has it does. That one
 counterexample is all the refutation needs. `README.md` is not a second: it describes what
 the hook regenerates without sending anyone to the index.

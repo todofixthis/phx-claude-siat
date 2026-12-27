@@ -181,8 +181,9 @@ uvx --from 'git+https://github.com/todofixthis/phx-claude-siat@<tag>#subdirector
 
 #### Conventions skills
 
-These skills add conventions to the same-named skills from the
-[superpowers marketplace](https://github.com/obra/superpowers-marketplace). Superpowers is
+Each of these skills adds conventions to a skill from the
+[superpowers marketplace](https://github.com/obra/superpowers-marketplace), the one its name
+starts with: `receiving-code-review` and `writing-plans`. Superpowers is
 optional: each skill uses the superpowers one where it is installed, and works without it.
 
 - **`receiving-code-review-conventions`** handles a few edge cases when fetching feedback,

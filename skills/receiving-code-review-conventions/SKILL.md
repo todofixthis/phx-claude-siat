@@ -74,7 +74,9 @@ prevent. The footer holds two real newlines rather than `$'…'`, which is not A
 under POSIX `sh` and would post as its own backslash-n while still exiting 0.
 
 ```bash
-# Substitute the signature your own instructions require; this one is the author's
+# Substitute the signature your own instructions require, naming the tool and model you
+# are; this one is the author's, and posted as it stands it claims Claude Code wrote the reply.
+# Where your instructions say to add none, set REPLY_FOOTER="" on purpose.
 REPLY_FOOTER="
 
 🤖 _Generated with [Claude Code](https://claude.com/claude-code) — Claude <your model>_"
