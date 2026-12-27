@@ -1,5 +1,117 @@
 # Changelog
 
+## 9.4.0 - 2026-12-28
+
+### For phx plugin users
+
+#### Added
+
+- **`phx:mutation-testing`** shows whether a test would fail if a check you added were
+  removed. Your agent uses it after it adds or changes a check in Python code, before it
+  commits. A bundled tool replaces the check with text your agent chooses, runs your test
+  command on the file before and after that edit, puts the file back, and reports one
+  verdict. `CAUGHT` means a test failed without the check, and is the only verdict that
+  exits 0. `MISSED` means every test passed without it. `INVALID` and `UNKNOWN` mean the
+  run proved nothing, and say why.
+
+  It works with tests run by `python -m unittest`, and refuses a suite that runs only
+  under pytest. It needs `python3` 3.12 or newer and `git` on your `PATH`, on Linux or
+  macOS. It uses only the standard library, so you install nothing else. It is tested on
+  Linux, and on macOS with Python 3.13 to 3.15. Python 3.12 on macOS is untested. The
+  file must be tracked by Git, in a repository with at least one commit, and owned by the
+  user who runs the tool.
+
+  The tool runs your test command twice and stops each run at 300 seconds. It caps each
+  run at 600 seconds of CPU time, and at 2 GiB of address space where the system accepts
+  that cap. macOS rejects it, so there the tool runs without it and says so on stderr.
+
+  The tool edits your file in place and keeps the edit until it exits, so nothing else
+  should write to that file meanwhile. Before the edit, it commits a snapshot of the file
+  and points a ref under `refs/mutation-testing/` at it. The snapshot changes neither
+  your work tree nor your index. The tool deletes the ref when it exits. While the ref
+  exists, `git push --mirror` sends it, and with it the snapshot of that one file. The
+  tool runs one mutation at a time in each work tree, and refuses a second run there while
+  one is in progress.
+
+  If something kills the tool before it puts the file back, the ref stays, and the tool
+  refuses every run in that work tree until you recover. Have your agent run the tool
+  again with the same arguments. If the killed run is in fact still going, the refusal
+  says to wait for it. Otherwise the refusal prints three Git commands that show the
+  change, put the file back from the snapshot, and delete the ref. Read the diff first:
+  if it shows more than the mutation, restoring loses your later edits. Don't recover
+  with a plain `git restore`, which restores from the index and so loses a check you had
+  not staged. Recovery has two more steps after those commands: stop any test command
+  the killed run left going, and delete the file's cached bytecode. See [the
+  skill](https://github.com/todofixthis/phx-claude-siat/blob/7094a057104fb32429cfcc5b930d47a718907b7a/skills/mutation-testing/SKILL.md)
+  for each verdict and every recovery step, and [ADR
+  038](https://github.com/todofixthis/phx-claude-siat/blob/7094a057104fb32429cfcc5b930d47a718907b7a/docs/adr/038-let-a-shipped-tool-write-what-it-owns-or-reverses.md)
+  for why the tool may edit your file.
+
+#### Changed
+
+- **`phx:writing-adrs` now tests a decision's premises before it writes the options.** A
+  premise counts where dropping it would let a cheaper option win, or leave nothing to
+  decide. Where such a premise was already decided and its cost weighed, your agent cites
+  that decision. Where it was decided nowhere, your agent checks what the premise buys,
+  and weighs dropping it. Where the premise is yours to settle, your agent asks you and
+  waits, so drafting an ADR can now begin with a question. The skill's first review pass
+  gains a check named Framing, in which the reviewer finds those premises itself. `adr.py new` adds a comment to
+  the template's Context section that prompts for them. ADRs you have already written
+  need no change. See [ADR
+  040](https://github.com/todofixthis/phx-claude-siat/blob/7094a057104fb32429cfcc5b930d47a718907b7a/docs/adr/040-test-load-bearing-premises-before-options-and-have-pass-1-check-it.md).
+
+### For contributors
+
+#### Breaking changes
+
+- **The mutation tool moved from `scripts/dev/mutate.py` to
+  `skills/mutation-testing/mutate.py`**, where it ships as `phx:mutation-testing`.
+  `uv run python -m scripts.dev.mutate` no longer works. Run
+  `uv run python skills/mutation-testing/mutate.py` with the same `--file`, `--anchor` and
+  `--with` arguments. These things differ:
+  - The test command after `--` is required. The old tool ran the `scripts/` suite when
+    you gave none.
+  - The file must be tracked by Git, so run `git add` on a new file first.
+  - The tool first runs the test command on the unmutated file, and refuses where that
+    run fails or reports no unittest result.
+  - The tool allows one run at a time in a work tree, so run a list of mutations one
+    after another.
+  - A refusal now exits 2, not 1, and the tool exits 3 where it could not put the file
+    back.
+  - After a killed run, don't recover with `git restore <file>`. Run the tool again with
+    the same arguments and follow the three Git commands it prints.
+
+  A branch in flight that touches `scripts/dev/mutate.py` or its tests conflicts on
+  rebase. `.agents/rules/testing.md` has the new commands, and the skill's `SKILL.md` has
+  every refusal and recovery step. [ADR
+  038](https://github.com/todofixthis/phx-claude-siat/blob/7094a057104fb32429cfcc5b930d47a718907b7a/docs/adr/038-let-a-shipped-tool-write-what-it-owns-or-reverses.md)
+  supersedes ADR 023 to let the tool edit a consumer's file, and [ADR
+  039](https://github.com/todofixthis/phx-claude-siat/blob/7094a057104fb32429cfcc5b930d47a718907b7a/docs/adr/039-apply-a-resource-cap-only-where-the-system-accepts-it.md)
+  sets the rule for resource caps on a child process.
+
+#### Changed
+
+- **`pr.yml` finds the skills that ship tooling by itself.** The `python` job now checks
+  every skill with a `pyproject.toml` under `skills/`, and the hand-kept `SKILLS` list and
+  per-skill path filter are gone. A skill that gains a `pyproject.toml` needs one entry made by
+  hand: its path in the workspace `members` of the root `pyproject.toml`, with `uv.lock`
+  updated to match. The manifest check fails where that entry is missing. This replaces the two `pr.yml` entries that the 9.3.0
+  notes asked for. A pull request that touches any skill now runs the `python` job,
+  whether or not that skill ships tooling.
+- **The `releasing` skill checks whether the working tree serves the plugin before it asks
+  for a relaunch.** Where a release changes `phx:writing-release-notes` or
+  `phx:creative-commits`, the agent loads the changed skill and reads its base directory.
+  It asks for a relaunch with `--plugin-dir ./` only where the skill loads from somewhere
+  other than the checkout. Where the skill loads from the checkout but its loaded text is
+  out of date, the agent asks for `/reload-plugins`. It also fetches before it compares, and compares
+  `origin/develop`, so a skill change pushed from elsewhere is seen.
+- **An ADR written here now tests its premises before its options.** `phx:writing-adrs`
+  has the drafter test each premise the options would rest on, and its first review pass
+  checks that this was done. See [ADR
+  040](https://github.com/todofixthis/phx-claude-siat/blob/7094a057104fb32429cfcc5b930d47a718907b7a/docs/adr/040-test-load-bearing-premises-before-options-and-have-pass-1-check-it.md).
+- **Dependencies:** the release workflow now uses `actions/create-github-app-token`
+  3.5.0.
+
 ## 9.3.0 - 2026-12-16
 
 ### For phx plugin users
