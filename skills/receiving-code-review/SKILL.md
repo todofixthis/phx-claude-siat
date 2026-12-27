@@ -7,6 +7,8 @@ description: Use when responding to review feedback on a pull request, before ma
 
 **REQUIRED SUB-SKILL:** Use `superpowers:receiving-code-review` for how to evaluate and answer feedback, then apply the conventions below, which cover the pull-request mechanics it leaves out.
 
+A skill named `plugin:skill` here is loaded by that name where skills carry a plugin prefix, and by the part after the colon where they do not.
+
 ## Additional Convention: Gather Every Thread First
 
 Fetch all review comments before answering any of them:
