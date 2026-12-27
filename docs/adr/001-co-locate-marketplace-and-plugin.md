@@ -113,6 +113,9 @@ marketplace, or when stable and latest channels are needed.
 - A check enforces the revisit trigger above, so nobody has to remember it. [ADR 012][]
   fails the manifest check on a second catalogue entry, so a second plugin can't join
   until this decision is reopened.
+- 2026-12-27: [ADR 045][] met the channel condition, for occasional betas, and found
+  co-location still right. A tag carries its own copy of the catalogue, so a beta needs no
+  second repository.
 - The split trigger is on record, so the bet is reversible and a later migration is
   bounded. Create the new repository, move the marketplace manifest, update the install
   docs, and users re-add the marketplace once.
@@ -120,3 +123,4 @@ marketplace, or when stable and latest channels are needed.
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
 [ADR 041]: 041-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 045]: 045-release-x-y-z-from-main-and-betas-only-from-an-opt-in-tag.md

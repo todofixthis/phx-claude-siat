@@ -66,8 +66,8 @@ def top_entry(changelog: str) -> tuple[str, str]:
         if unsupported := RE_ANY_ENTRY.match(line):
             raise ValueError(
                 f"{unsupported.group('version')} is not a releasable version: this"
-                " project publishes X.Y.Z only, with no pre-release suffix or build"
-                " metadata (see docs/adr/008)"
+                " project releases X.Y.Z only from main, and a beta is a tag with no"
+                " CHANGELOG entry (see docs/adr/045)"
             )
     if start is None:
         raise ValueError("no '## X.Y.Z - DATE' entry found in CHANGELOG")

@@ -1,6 +1,6 @@
 ---
 name: releasing
-description: Use when cutting a release of this plugin — taking the changes on `develop` to a new version on `main`.
+description: Use when cutting a release of this plugin — taking the changes on `develop` to a new version on `main` — or a beta of one.
 ---
 
 # Releasing
@@ -74,7 +74,8 @@ broken.
 1. **Run the validation gate (below). Stop on any failure** — before anything mutates.
 2. Run `phx:writing-release-notes` with `base = origin/main` and `prerelease = false`
    (pass `model` through) → the notes and an advisory semver level. `prerelease` is
-   always false: this plugin releases only `X.Y.Z` versions (ADR 008).
+   always false here: `main` takes only `X.Y.Z` versions, and a beta goes through **Cutting
+   a beta** instead (ADR 045).
 3. **Compute the new version and confirm.** Read the version in `.claude-plugin/plugin.json`
    and apply the
    level: patch bumps Z; minor bumps Y and resets Z to 0; major bumps X and resets Y and
@@ -295,9 +296,109 @@ only way it is current:
   A skill shipping a `package.json` ships tooling too, and this loop will not see it.
   Give it its own command when the first one appears.
 
+## Cutting a beta
+
+Where the maintainer asks for a beta or pre-release, follow this section instead of Phase 1.
+A beta is a tag on a commit no branch holds, reached only by someone who names the tag
+(ADR 045). Never put a beta version on `develop` or `main`, and never open a pull request
+for one. Preconditions apply for `phx:writing-release-notes` alone. The Edge cases below are
+Phase 1's, except that a dirty tree stops a beta too.
+
+1. With a clean tree, run `git fetch origin --tags && git switch --detach origin/develop`,
+   and `git switch -` once the beta is done. Run only these checks from the validation gate:
+   **the manifests and skill frontmatter validate**, and **every skill package's tests
+   pass**. Then check that `gh api repos/todofixthis/phx-claude-siat --jq .permissions.push`
+   prints `true`. The rest of the gate protects `main` and `develop`, which a beta doesn't
+   touch. Any failure stops the beta.
+2. Run `phx:writing-release-notes` with `base = origin/main` and `prerelease = true`. Below
+   the pre-release alert, add an **Install this beta** section from the template below.
+3. Number it `X.Y.Z-beta.N`: `X.Y.Z` is `origin/main`'s version with the notes' level
+   applied, and `N` is one more than the highest `beta.N` already tagged for that `X.Y.Z`,
+   or 1. Put that number in place of every `X.Y.Z-beta.N` in the notes. Confirm the version
+   and the notes with the maintainer, as in Phase 1's step 3. The tag can't be moved or
+   deleted once pushed.
+4. Build the commit in a throwaway worktree, then push the tag alone. Run it as one Bash
+   call from the repo root, with nothing chained to it, since `&&` or `||` after the closing
+   bracket switches `set -e` off inside, and with `version` set and the notes at the absolute path `notes`:
+
+   ```bash
+   version=X.Y.Z-beta.N notes=/absolute/path/notes.md
+   (
+     set -eu
+     test -s "$notes"
+     test -z "$(grep 'X\.Y\.Z' "$notes")"
+     base=$(git rev-parse origin/develop)
+     t=$(mktemp -d)
+     trap 'git worktree remove --force "$t"' EXIT
+     git worktree add --quiet --detach "$t" "$base"
+     sed -i.bak -E "s/(\"version\": \")[^\"]+/\1$version/" "$t/.claude-plugin/plugin.json"
+     sed -i.bak "s/\"ref\": \"main\"/\"ref\": \"$version\"/" "$t/.claude-plugin/marketplace.json"
+     rm "$t"/.claude-plugin/*.bak
+     test "$(git -C "$t" diff --numstat | cut -f1,2 | sort -u)" = "$(printf '1\t1')"
+     test "$(git -C "$t" diff --name-only | wc -l)" -eq 2
+     git -C "$t" commit --quiet --all -m "Prepare the $version beta"
+     git -C "$t" tag -a "$version" -m "Beta $version"
+     git push origin "refs/tags/$version"
+     gh api repos/todofixthis/phx-claude-siat/releases --jq .html_url -f tag_name="$version" -f name="$version" -F prerelease=true -f make_latest=false -F body=@"$notes"
+   )
+   ```
+
+   The first two `test` lines stop it on notes that are missing or still hold a placeholder,
+   and the last two unless exactly one line changed in each manifest. If it
+   fails anywhere, run `git ls-remote --exit-code --tags origin "refs/tags/<version>"`. Exit
+   2 means the tag never arrived: delete the local tag, if there is one, with `git tag -d`,
+   fix the cause and rerun the block under the same number. Exit 0 means the tag is
+   published and only the GitHub Release is owed: rerun the `gh api` line, with the
+   `version=… notes=…` line in front of it.
+5. Install it from the tag as a tester would, with the Claude Code `add` and `install`
+   commands from the notes and `CLAUDE_CONFIG_DIR` set to a new temporary directory. `claude plugin list` must show
+   the beta's version. If it doesn't, tell the maintainer and fix it in the next `beta.N`.
+
+A fix found in a beta goes to `develop` by pull request like any other, and then to the
+next `beta.N` or the release. The release itself is Phase 1, with its base still
+`origin/main`, so its notes cover everything the betas held. It ships `develop`'s tip, which
+may have moved since the beta: list `git log --oneline <last beta tag>..origin/develop` when
+you confirm the version with the maintainer, and say which changes no beta held.
+
+Template, with `X.Y.Z-beta.N` replaced throughout:
+
+````markdown
+### Install this beta
+
+**Claude Code.** Skip the first command if you don't have the plugin yet. It uninstalls the
+released one:
+
+```bash
+claude plugin marketplace remove todofixthis
+claude plugin marketplace add todofixthis/phx-claude-siat#X.Y.Z-beta.N
+claude plugin install phx@todofixthis
+```
+
+Then restart Claude Code.
+
+**Pi:**
+
+```bash
+pi install git:github.com/todofixthis/phx-claude-siat@X.Y.Z-beta.N
+```
+
+**OpenCode** (V2). Clone the tag, then add the clone's `skills` directory, as an absolute
+path, to the `skills` list in `~/.config/opencode/opencode.json`:
+
+```bash
+git clone --branch X.Y.Z-beta.N https://github.com/todofixthis/phx-claude-siat.git ~/phx-X.Y.Z-beta.N
+```
+
+You stay on this beta until you change it: later versions don't arrive by themselves. For
+the released version on Claude Code, run the same three commands without `#X.Y.Z-beta.N`,
+then restart. To remove the beta from Pi, run
+`pi remove git:github.com/todofixthis/phx-claude-siat`. To remove it from OpenCode, take the
+path out of the list and delete the clone.
+````
+
 ## Defaults
 
-- **Tag format:** `X.Y.Z`, no `v` prefix — matches the `plugin.json` version string. CI
+- **Tag format:** `X.Y.Z`, or `X.Y.Z-beta.N` for a beta, no `v` prefix — matches the `plugin.json` version string. CI
   creates an **unsigned** annotated tag (`git tag -a X.Y.Z -m "Release X.Y.Z"`); the
   `tags-release` ruleset from `infra/github/` makes release tags immutable (no deletion,
   force-push or move) rather than signed. A hand-cut recovery tag is signed by local
