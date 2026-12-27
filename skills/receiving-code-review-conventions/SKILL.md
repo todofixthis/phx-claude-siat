@@ -1,11 +1,11 @@
 ---
-name: receiving-code-review
-description: Use when responding to review feedback on a pull request, before making any of the changes
+name: receiving-code-review-conventions
+description: Use when responding to review comments on a GitHub pull request, before replying or changing anything - gathers every thread, answers each in place, and checks that none was missed
 ---
 
-# Receiving Code Review
+# Receiving Code Review: Conventions
 
-**REQUIRED SUB-SKILL:** Use `superpowers:receiving-code-review` for how to evaluate and answer feedback, then apply the conventions below, which cover the pull-request mechanics it leaves out.
+These conventions cover the mechanics of answering a review on a GitHub pull request. How to weigh the feedback is a separate matter: if `superpowers:receiving-code-review` is among your skills, load it for that. If it is not, check each comment against the code before acting on it, and answer one that is wrong with your reasons, not an edit. Then apply the conventions below either way.
 
 A skill named `plugin:skill` here is loaded by that name where skills carry a plugin prefix, and by the part after the colon where they do not.
 

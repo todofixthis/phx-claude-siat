@@ -42,7 +42,9 @@ range before continuing.
 
 ### 2. Gather (parallel subagents on the cheap `model`)
 
-Dispatch three subagents, each returning a structured summary. The three gathers are
+Dispatch three subagents, each returning a structured summary, if you have a tool that
+starts one. With none, run the three gathers yourself, one after another: `model` then does
+nothing, and all that is lost is the context the gathers would have kept out of this session. The three gathers are
 independent, which is what earns the fan-out; the cheap `model` only chooses what runs
 it, and keeps the context each gather reads out of this session:
 
@@ -203,6 +205,11 @@ Where a reviewer's budget runs out, verification outranks the rest: an unclear e
 a reader a minute, a false one sends them the wrong way.
 
 Address the feedback from both reviewers before continuing.
+
+**With no tool that starts a subagent**, run each review yourself: re-read one block at a
+time from that audience's side, and make every check above against the repository. The
+verification survives; the fresh reading does not, since you drafted the block and know
+what each entry was meant to say. Tell the caller the notes were self-reviewed.
 
 ### 6. Quality pass
 

@@ -1,29 +1,29 @@
 ---
-name: writing-plans
-description: Use when you have a spec or requirements for a multi-step task, before touching code
+name: writing-plans-conventions
+description: Use when about to write an implementation plan for a multi-step task, before writing the plan file - sets up the branch first, then adds plan conventions and a review loop to whichever planning method you use
 ---
 
-# Writing Plans
+# Writing Plans: Conventions
 
-**REQUIRED SUB-SKILL:** Use `superpowers:writing-plans` to build the plan, then apply the additional conventions below before finalising.
+These conventions apply to an implementation plan however you build it. If `superpowers:writing-plans` is among your skills, load it and build the plan with it, applying the conventions below before finalising. If it is not, build the plan by your own method — a header, a map of the files each task touches, tasks in steps small enough to verify one at a time, and a self-review checklist at the end — and apply the same conventions.
 
 A skill named `plugin:skill` here is loaded by that name where skills carry a plugin prefix, and by the part after the colon where they do not.
 
 ## Before Writing the Plan File
 
-The main agent performs these two steps **first**, before writing any of the plan, and in this order. They put the branch and any agent-facing guidance in place so that subagents executing the plan inherit a correct workspace from their very first task.
+The main agent performs these two steps **first**, before writing any of the plan, and in this order. They put the branch and any agent-facing guidance in place so that whoever executes the plan, a subagent included, inherits a correct workspace from their very first task.
 
 ### Step 1: Create the worktree and branch now
 
-Create the isolated workspace **before** writing the plan — do not defer it. **REQUIRED SUB-SKILL:** Use `superpowers:using-git-worktrees` to create (or detect) an isolated worktree on a new feature branch.
+Create the isolated workspace **before** writing the plan — do not defer it. Create (or detect) an isolated worktree on a new feature branch: with `superpowers:using-git-worktrees` if it is among your skills, otherwise by whatever means the repository's own instructions give, and failing those `git worktree add <path> -b <branch>`.
 
-This overrides the base skill's note that the worktree is created at execution time: the main agent creates it now, so by the time the plan is written the worktree already exists. The branch is needed immediately for the documentation commit in Step 2. (If the user has declined a worktree, still create a feature branch so that commit — and later implementation — never lands on `main`.)
+This overrides any note in your planning method that the worktree is created at execution time, as `superpowers:writing-plans` has: the main agent creates it now, so by the time the plan is written the worktree already exists. The branch is needed immediately for the documentation commit in Step 2. (If the user has declined a worktree, still create a feature branch so that commit — and later implementation — never lands on `main`.)
 
 ### Step 2: Commit coding-agent documentation first
 
 If the planned work would change documentation that coding agents read as guidance — `AGENTS.md`, `CLAUDE.md`, ADRs, skills, or similar — make those changes and commit them on the branch **now**, before writing the plan. Use the `creative-commits` skill for the commit.
 
-Subagents that execute the plan read this guidance at the start of their work. Committing it first means it is already in place for every task; fold it into the plan instead and the earlier tasks run without it.
+An agent that executes the plan reads this guidance at the start of its work. Committing it first means it is already in place for every task; fold it into the plan instead and the earlier tasks run without it.
 
 Do **not** add these documentation changes as tasks in the plan — they are already done. Record them in the plan's Architecture section as completed pre-work, so the self-review's spec-coverage check accounts for them.
 
@@ -77,7 +77,7 @@ After saving the plan, run a review loop (max 3 iterations) before offering exec
 
 **Each iteration:**
 
-1. Dispatch a review subagent. The brief must include:
+1. Dispatch a review subagent, if you have a tool that starts one. The brief must include:
    - The plan file path (the reviewer reads the plan directly — this covers the Intentional Decisions section and any prior fixes)
    - A concise spec summary (valid/invalid configurations — this is external to the plan and needed for coverage checks)
    - Instruction to read the files named in the plan's File Map for codebase context
@@ -85,6 +85,8 @@ After saving the plan, run a review loop (max 3 iterations) before offering exec
    - Output format: categorise as **blocker** / **minor** / **suggestion** with quoted plan text and specific fix
 
    A command that fails only because the task's own code doesn't exist yet isn't a blocker — that's expected before implementation. One that fails to run at all (a bad path, an unknown flag, missing config) is: reading a plan can't catch a broken verification step, only running it does.
+
+   With no such tool, run the review yourself: re-read the plan from disk against the same brief, and run each command it names. That review is not independent — you wrote the plan, so you share its blind spots — so tell the person the plan was self-reviewed when you hand it over.
 
 2. Fix all **blocker**-severity findings in the plan.
 
@@ -96,4 +98,4 @@ After saving the plan, run a review loop (max 3 iterations) before offering exec
 
 ## Additional Convention: Execution Mode for Fully-Detailed Plans
 
-Skip the base skill's Execution Handoff question when every task is fully mechanical: file contents are written out in full, and every remaining step is a literal instruction (apply this diff, run this command) with no discovery, interpretation, or decision left to the executor. Default to Inline Execution instead of asking. A fresh subagent per task adds overhead without adding judgement when there's nothing left for it to work out; reserve subagent-driven-development for a plan where some task still leaves the executor a real decision, even one whose file contents are otherwise complete.
+Where your planning method ends by asking how to execute the plan, as `superpowers:writing-plans`' Execution Handoff does, skip that question when every task is fully mechanical: file contents are written out in full, and every remaining step is a literal instruction (apply this diff, run this command) with no discovery, interpretation, or decision left to the executor. Default to executing inline, in this session, instead of asking. A fresh subagent per task adds overhead without adding judgement when there's nothing left for it to work out; reserve a subagent per task (`superpowers:subagent-driven-development`, where you have it) for a plan where some task still leaves the executor a real decision, even one whose file contents are otherwise complete.
