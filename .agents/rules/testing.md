@@ -126,44 +126,42 @@ skipped item goes unnoticed.
 
 ## Mutation-test each check you add
 
-After adding a check to the code under test, disable it in place, confirm a test
-fails, and restore it before committing:
+After adding a check to the code under test, and before committing it, run the
+mutation tool to confirm a test fails without the check. The tool disables the check in
+place, runs the test command, and puts the file back itself. For a skill, and for a module
+under `scripts/`:
 
 ```
-uv run python -m scripts.dev.mutate --file skills/writing-adrs/adr.py \
+uv run python skills/mutation-testing/mutate.py --file skills/writing-adrs/adr.py \
     --anchor 'if not target.exists():' --with 'if False:' \
     -- uv run --directory skills/writing-adrs python -m unittest discover -s tests -t .
+
+uv run python skills/mutation-testing/mutate.py --file scripts/ci/release_notes.py \
+    --anchor 'if not RE_VERSION.match(version):' --with 'if False:' \
+    -- uv run python -m unittest discover -s scripts -t . -p 'test_*.py'
 ```
 
-Only **CAUGHT** exits 0. Act on the other three rather than reading past them:
+Only **CAUGHT** exits 0. What each verdict and exit code asks of you, and how to recover
+after a run that did not finish, is in
+[`skills/mutation-testing/SKILL.md`](../../skills/mutation-testing/SKILL.md).
 
-- **MISSED** — suspect the test before the check. This is the failure the step finds most
-  often: a test that passes whether the check is there or not. Three shipped here before a
-  mutation found them, each asserting something trivially true of the correct and the
-  broken code alike. Read the assertion again and ask what value it would take under both,
-  rather than adding a second test beside the first.
-- **INVALID** — the mutated source will not import, so it tested nothing. Pick a mutation
-  that still parses: `if False:` in place of a condition, not a deleted line.
-- **UNKNOWN** — the suite exited without naming a case, so it was killed, crashed, or ran
-  past the 300-second bound. Usually the mutation removed a loop guard or an exit
-  condition. Read its output before deciding anything.
-
-Say in the pull request which checks you mutated and what caught each; the run itself
-leaves nothing behind. The source is restored from a `finally` and from the signals a
-shell sends, but a hard kill cannot be caught from inside the process — after one, check
-`git status` and use `git restore <file>`, since the mutation is one anchor replaced once.
+Say in the pull request which checks you mutated and what caught each. A run that exits
+leaves nothing behind; after a kill the tool could not catch, recover as `SKILL.md` says.
 
 **When MISSED is masking rather than a gap.** Masking needs the runner to set the *same*
 state the check does, so the child inherits it either way and the effect is unobservable.
-In practice that is the two things `run_tests` sets — the address-space cap and the
-recursion flag — which confines the exception to checks inside `mutate.py` itself. It is
-not a general property of environment variables or resource limits: a module elsewhere
-setting one of its own is caught normally. So MISSED means what it says everywhere except
-there, and the question to ask is "does the runner set this too?", not "is it
-inheritable?". Where it does apply, verify by hand — mutate the check, run its module
-directly (`uv run python -m unittest scripts.dev.test_mutate`), confirm the named case fails,
-then `git restore` — and say so in the pull request, or the next reader takes MISSED for
-untested.
+In practice that is anything `run_tests` or `mutate` puts in the child's environment,
+limits or standard input — the address-space and CPU caps, the recursion flag, the colour
+switches, `stdin` at end-of-file, and `PYTHONDONTWRITEBYTECODE` on the mutated run —
+which confines the exception to checks inside `mutate.py` itself. It is not a general
+property of environment variables or resource limits: a module elsewhere setting one of
+its own is caught normally. So MISSED
+means what it says everywhere except there, and the question to ask is "does the runner
+set this too?", not "is it inheritable?". Where it does apply, verify by hand — mutate the
+check, run its module directly
+(`uv run --directory skills/mutation-testing python -m unittest tests.test_mutate`),
+confirm the named case fails, then undo that one edit — and say so in the pull request, or
+the next reader takes MISSED for untested.
 
 ## Have someone else read the tests you wrote alongside the code
 

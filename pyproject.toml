@@ -8,6 +8,7 @@ members = [
     "scripts",
     "skills/creative-commits",
     "skills/dependency-supply-chain-check",
+    "skills/mutation-testing",
     "skills/nz-english",
     "skills/writing-adrs",
 ]

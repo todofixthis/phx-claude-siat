@@ -31,7 +31,7 @@ from scripts.ci import validate_manifests as vm
 HOOK_COMMAND = vm.HOOK_INVOCATION
 PLUGIN_NAME = "example"
 SKILL_FRONTMATTER = "---\nname: {name}\ndescription: Does a thing.\n---\n\n# Skill\n"
-WORKFLOW = "jobs:\n  python:\n    # runs skills/example-tooling under black\n    steps: []\n"
+WORKFLOW = f"jobs:\n  python:\n    # finds {vm.DISCOVERY_GLOB} and runs black\n    steps: []\n"
 
 
 class ManifestTestCase(unittest.TestCase):
@@ -86,6 +86,11 @@ class ManifestTestCase(unittest.TestCase):
             else SKILL_FRONTMATTER.format(name=name if name is not None else directory.name)
         )
         self.write(directory / vm.SKILL_FILENAME, content)
+
+    def write_workspace(self, *members: str) -> None:
+        """Write the root pyproject.toml as a uv workspace with these members."""
+        listed = ", ".join(json.dumps(member) for member in members)
+        self.write(vm.WORKSPACE_FILE, f"[tool.uv.workspace]\nmembers = [{listed}]\n")
 
     def errors_from(self, check: Callable, *args) -> list:
         """Run one check in isolation and return the errors it recorded."""
@@ -443,37 +448,105 @@ class CheckSkillToolingTests(ManifestTestCase):
         """The fixture's plain skills must not trip a check about tooling they lack."""
         self.assertEqual(self.check(), [])
 
-    def test_reports_a_tooling_skill_the_workflow_never_names(self):
+    def write_tooled_skill(self, path: str, pyproject: str = "[project]\nname = 'x'\n") -> None:
+        """Write a skill that ships a pyproject.toml."""
+        self.write_skill(path)
+        self.write(f"{path}/{vm.PYPROJECT_FILENAME}", pyproject)
+
+    def test_accepts_a_workspace_member_the_workflow_finds(self):
+        """The workflow names no skill, so a member it finds by the glob is gated."""
+        self.write_tooled_skill("skills/found")
+        self.write_workspace("scripts", "skills/found")
+        self.assertEqual(self.check(), [])
+
+    def test_reports_a_tooled_skill_missing_from_the_workspace(self):
+        """The job finds it but cannot resolve it: the one list still kept by hand."""
+        self.write_tooled_skill("skills/unlisted")
+        self.write_workspace("scripts")
+        errors = self.check()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("skills/unlisted", errors[0])
+        self.assertIn(f"not a member of the uv workspace in {vm.WORKSPACE_FILE}", errors[0])
+
+    def test_reports_a_tooled_skill_where_the_workflow_dropped_the_glob(self):
         """A skill CI does not gate is the drift ADR 006 exists to catch."""
-        self.write_skill("skills/ungated")
-        self.write(f"skills/ungated/{vm.PYPROJECT_FILENAME}", "[project]\nname = 'x'\n")
-        error = next(e for e in self.check() if "skills/ungated" in e)
+        self.write_tooled_skill("skills/ungated")
+        self.write_workspace("skills/ungated")
+        self.write(vm.WORKFLOW_FILE, "jobs:\n  python:\n    steps: []\n")
+        errors = self.check()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(f"no longer finds skills by {vm.DISCOVERY_GLOB}", errors[0])
+
+    def test_reports_an_unreadable_workspace_once(self):
+        """Two skills and no workspace file is one fault, not one for each skill."""
+        self.write_tooled_skill("skills/one")
+        self.write_tooled_skill("skills/two")
+        self.assertEqual(self.check(), [f"{vm.WORKSPACE_FILE} is missing"])
+
+    def test_reports_workspace_members_of_the_wrong_shape(self):
+        """A members value nobody can read must error, not pass every skill."""
+        self.write_tooled_skill("skills/one")
+        shapes = {
+            "a string": '[tool.uv.workspace]\nmembers = "skills/one"\n',
+            "absent": "[tool.uv]\n",
+            "a list holding a number": '[tool.uv.workspace]\nmembers = ["skills/one", 1]\n',
+        }
+        for label, toml in shapes.items():
+            with self.subTest(shape=label):
+                self.write(vm.WORKSPACE_FILE, toml)
+                errors = self.check()
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("members must be a list of paths", errors[0])
+
+    def test_reports_a_workspace_file_that_is_not_toml(self):
+        """A file nobody can parse is reported as that, not as a missing member."""
+        self.write_tooled_skill("skills/one")
+        self.write(vm.WORKSPACE_FILE, "[tool.uv\n")
+        errors = self.check()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(f"{vm.WORKSPACE_FILE} is not valid TOML", errors[0])
+
+    def test_a_project_local_skill_must_still_be_named(self):
+        """The glob covers skills/ only, so nothing finds a tooled skill elsewhere."""
+        local = vm.SKILL_ROOTS[1] / "local"
+        self.write_tooled_skill(local.as_posix())
+        error = next(e for e in self.check() if local.as_posix() in e)
         self.assertIn(f"nothing in {vm.WORKFLOW_FILE} references it", error)
+
+    def test_a_found_skill_that_also_ships_a_package_json_must_be_named(self):
+        """The glob runs the Python tooling only, so the Node half needs a job of its own."""
+        self.write_tooled_skill("skills/both")
+        self.write(f"skills/both/{vm.TOOLING_MARKERS[0]}", "{}")
+        self.write_workspace("skills/both")
+        errors = self.check()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(f"nothing in {vm.WORKFLOW_FILE} references it", errors[0])
 
     def test_counts_a_package_json_as_tooling(self):
         """Both markers mean the skill ships something a job has to run."""
         self.write_skill("skills/noded")
         self.write(f"skills/noded/{vm.TOOLING_MARKERS[0]}", "{}")
-        self.assertTrue(any("skills/noded" in error for error in self.check()))
+        error = next(e for e in self.check() if "skills/noded" in e)
+        self.assertIn(f"nothing in {vm.WORKFLOW_FILE} references it", error)
 
     def test_reports_a_declared_tool_the_workflow_never_runs(self):
         """The second half of the mirror: a gated skill whose declaration outgrew its job."""
-        self.write_skill("skills/example-tooling")
-        self.write(
-            f"skills/example-tooling/{vm.PYPROJECT_FILENAME}",
+        self.write_tooled_skill(
+            "skills/example-tooling",
             '[tool.autohooks]\npre-commit = ["autohooks.plugins.mypy"]\n',
         )
+        self.write_workspace("skills/example-tooling")
         errors = self.check()
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(f"declares mypy but {vm.WORKFLOW_FILE} never runs it", errors[0])
 
     def test_a_tool_named_only_in_a_comment_satisfies_the_check(self):
         """ADR 006 accepted this blindness knowingly; pinning it makes any change deliberate."""
-        self.write_skill("skills/example-tooling")
-        self.write(
-            f"skills/example-tooling/{vm.PYPROJECT_FILENAME}",
+        self.write_tooled_skill(
+            "skills/example-tooling",
             '[tool.autohooks]\npre-commit = ["autohooks.plugins.black"]\n',
         )
+        self.write_workspace("skills/example-tooling")
         self.assertEqual(self.check(), [])
 
     def test_reports_a_missing_workflow(self):

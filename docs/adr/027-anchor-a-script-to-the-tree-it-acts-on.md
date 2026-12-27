@@ -115,6 +115,6 @@ contradicts a claim in the older ADR is then recognised as a partial supersessio
 [ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 016]: 016-anchor-every-default-path-to-the-module.md
 [ADR 024]: 024-resolve-the-repository-root-from-the-path-in-hand.md
-[`mutate.py`]: ../../scripts/dev/mutate.py
+[`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [`scan.py`]: ../../skills/nz-english/scan.py
 [`writing-adrs`]: ../../skills/writing-adrs/SKILL.md

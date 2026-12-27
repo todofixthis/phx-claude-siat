@@ -109,6 +109,9 @@ summary: One sentence describing what was decided (not why).
 
 Why is this a problem? Why now? What forces are at play?
 
+<!-- Then each load-bearing premise: where it was decided, or what you checked (see
+     Conventions). Omit where there is none. -->
+
 ## Options
 
 <!-- Optional: one paragraph naming any cost two or more options share, and setting it

@@ -105,8 +105,10 @@ question, with its own options and costs. [ADR 006][] settles it.
   [`validate_manifests.py`][], which that skill calls instead of restating them. Each rule
   lives in one place. It runs before the release changes anything, and again on the release
   PR.
-- Adding a skill with tooling needs a new `case` arm in the workflow as well as a new job.
-  ADR 006 decides what happens when someone forgets.
+- ~~Adding a skill with tooling needs a new `case` arm in the workflow as well as a new job.~~
+  No longer so, as of 2026-12-22: the workflow finds a skill by its `pyproject.toml`, and
+  the skill needs only its entry in the uv workspace's members. ADR 006 decides what
+  happens when someone forgets.
 - `validate_manifests.py` duplicates the frontmatter parser from [`adr.py`][]. That is the
   kind of duplication this ADR criticises elsewhere. We accept it because coupling two
   sibling scripts costs more than the copy.

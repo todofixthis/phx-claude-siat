@@ -52,6 +52,12 @@ PYPROJECT_FILENAME = "pyproject.toml"
 SKILL_FILENAME = "SKILL.md"
 SKILL_ROOTS = (Path("skills"), Path(".agents/skills"))
 WORKFLOW_FILE = Path(".github/workflows/pr.yml")
+WORKSPACE_FILE = Path(PYPROJECT_FILENAME)
+
+# How the workflow's `python` job finds the skills it checks. A skill this glob matches
+# needs no mention of its own in the workflow.
+DISCOVERY_ROOT = SKILL_ROOTS[0]
+DISCOVERY_GLOB = f"{DISCOVERY_ROOT.as_posix()}/*/{PYPROJECT_FILENAME}"
 
 # Files whose presence means a skill ships tooling something has to run.
 TOOLING_MARKERS = ("package.json", PYPROJECT_FILENAME)
@@ -328,19 +334,57 @@ def declared_tools(skill_dir: Path, repo_root: Path, errors: list) -> list:
     return names
 
 
+def workspace_members(repo_root: Path, errors: list) -> set[str] | None:
+    """Return the uv workspace members the root pyproject.toml lists, or None if unreadable.
+
+    None rather than an empty set, so a caller cannot take a file it could not read for a
+    workspace with no members and report every skill as missing from it.
+    """
+    if not (repo_root / WORKSPACE_FILE).exists():
+        errors.append(f"{WORKSPACE_FILE} is missing")
+        return None
+
+    try:
+        with (repo_root / WORKSPACE_FILE).open("rb") as handle:
+            config = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        errors.append(f"{WORKSPACE_FILE} is not valid TOML: {exc}")
+        return None
+
+    try:
+        members = config["tool"]["uv"]["workspace"]["members"]
+    except (KeyError, TypeError):
+        members = None
+    if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+        errors.append(
+            f"{WORKSPACE_FILE} [tool.uv.workspace] members must be a list of paths "
+            "(see docs/adr/031)"
+        )
+        return None
+    return set(members)
+
+
 def check_skill_tooling(repo_root: Path, errors: list) -> None:
     """A skill's declared tooling must be gated by the PR workflow — see docs/adr/006.
 
-    The workflow mirrors each skill's declaration by hand, so it would otherwise fail
-    open. Two halves: a skill nothing gates at all, and a gated skill whose declaration
-    grew a tool its job never runs. The second is a substring match over the whole
-    workflow, so a tool named only in a comment satisfies it.
+    Two halves: a skill nothing gates at all, and a gated skill whose declaration grew a
+    tool its job never runs. The second is a substring match over the whole workflow, so
+    a tool named only in a comment satisfies it.
+
+    The workflow finds a skill under `skills/` by its pyproject.toml, so for those the
+    first half checks that the workflow still holds that glob and that the skill is a
+    uv workspace member, without which the job cannot resolve it. Any other tooled
+    skill must be named in the workflow, since nothing finds it.
     """
     if not (repo_root / WORKFLOW_FILE).exists():
         errors.append(f"{WORKFLOW_FILE} is missing")
         return
 
     workflow = (repo_root / WORKFLOW_FILE).read_text(encoding="utf-8")
+    # Read once, and only when a skill needs it, so a repo with no such skill needs no
+    # workspace file.
+    members: set[str] | None = None
+    members_read = False
     for root in SKILL_ROOTS:
         if not (repo_root / root).is_dir():
             continue
@@ -350,7 +394,29 @@ def check_skill_tooling(repo_root: Path, errors: list) -> None:
             if not markers:
                 continue
 
-            if skill_dir.as_posix() not in workflow:
+            # The glob finds a skill by its pyproject.toml only, so one that also ships
+            # another marker is still named, or nothing runs that marker's tooling.
+            found = root == DISCOVERY_ROOT and PYPROJECT_FILENAME in markers
+            named = skill_dir.as_posix() in workflow
+            if found:
+                if DISCOVERY_GLOB not in workflow:
+                    errors.append(
+                        f"{skill_dir} ships tooling ({', '.join(markers)}) but "
+                        f"{WORKFLOW_FILE} no longer finds skills by {DISCOVERY_GLOB}; "
+                        "restore that loop (see docs/adr/006)"
+                    )
+                    continue
+                if not members_read:
+                    members = workspace_members(repo_root, errors)
+                    members_read = True
+                if members is not None and skill_dir.as_posix() not in members:
+                    errors.append(
+                        f"{skill_dir} ships a {PYPROJECT_FILENAME} but is not a member of "
+                        f"the uv workspace in {WORKSPACE_FILE}; add it to "
+                        "[tool.uv.workspace] members (see docs/adr/031)"
+                    )
+                    continue
+            if not named and (not found or markers != [PYPROJECT_FILENAME]):
                 errors.append(
                     f"{skill_dir} ships tooling ({', '.join(markers)}) but nothing in "
                     f"{WORKFLOW_FILE} references it; add a check for it (see docs/adr/006)"

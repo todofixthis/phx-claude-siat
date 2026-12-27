@@ -141,6 +141,17 @@ meet the reason 020 failed without having to look elsewhere.
   which injects `docs/adr/INDEX.md` regardless of `AGENTS.md`. That hook is repository
   tooling this ADR does not own.
 
+## Revisit watch
+
+- **2026-12-22: the second clause, "a new agent type ships unmeasured", fired.** The
+  harness offers a `web-fetch` type that Context's table lacks. In a Claude Code 2.1.356
+  cloud session, one `web-fetch` probe, asked to use no tools, reported no project
+  instructions, and its transcript records no instructions attachment. It also reported
+  only `WebFetch` and its hand-back tool, so unlike `Explore` and `Plan` it has no way to
+  author a breach. No ADR here is archived on ambient instructions, so none is degraded.
+  The same run, dispatching each with the `Agent` tool in the foreground, found the six
+  types in the table unchanged. `fork` was not asked.
+
 [ADR 014]: 014-cite-adrs-from-code-comments.md
 [ADR 018]: 018-admit-a-path-scoped-rule-as-an-archival-defence.md
 [`writing-adrs`]: ../../skills/writing-adrs/SKILL.md
