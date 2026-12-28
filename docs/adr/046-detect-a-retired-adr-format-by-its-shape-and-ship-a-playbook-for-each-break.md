@@ -6,9 +6,11 @@ summary: A release that makes check reject an ADR an earlier release accepted ke
 revisit-when: A consumer reports that an older plugin or pinned tool, meeting a corpus a newer one wrote, sent them to change the corpus when the tool was the stale side; a format break needs a step whose right result depends on which earlier breaks a corpus has been through; or a consumer's corpus is found still holding a retired shape after a session there invoked the skill.
 ---
 
-# 045: Detect a retired ADR format by its shape, and ship a playbook for each break
+# 046: Detect a retired ADR format by its shape, and ship a playbook for each break
 
 ## Context
+
+This ADR was renumbered from 045, which another decision merged under first.
 
 Releases of this plugin have retired ADR shapes that earlier releases told a consumer to
 write. 3.0.0 removed `status: Deprecated`. 4.0.0 replaced `tags` with `scope`. 6.0.0 made

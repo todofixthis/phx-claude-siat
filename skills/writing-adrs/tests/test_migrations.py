@@ -412,12 +412,12 @@ class RefusalTests(unittest.TestCase):
 class CurrentCorpusTests(unittest.TestCase):
     """Integration tests: the corpus of accepted forms draws no finding.
 
-    ADR 045: a release that retires a form is caught here only where this corpus holds
+    ADR 046: a release that retires a form is caught here only where this corpus holds
     the form, so add each form the tool newly accepts.
     """
 
     def test_the_current_corpus_passes(self):
-        """A release that rejects a form this corpus holds fails here (ADR 045)."""
+        """A release that rejects a form this corpus holds fails here (ADR 046)."""
         findings = adr.reconcile(CORPORA / CURRENT_CORPUS, write=False)
         self.assertEqual([finding.message for finding in findings], [])
 

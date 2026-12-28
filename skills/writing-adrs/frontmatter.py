@@ -27,7 +27,7 @@ RE_LINE_ENDING = re.compile(r"[\n\r]")
 RE_WHITESPACE = re.compile(r"\s")
 
 # The wording of the problems a caller may need to recognise. The ADR tool matches these
-# to name a migration playbook (ADR 045), so each is written once and imported.
+# to name a migration playbook (ADR 046), so each is written once and imported.
 BLOCK_SCALAR = "uses a block scalar"
 CONTINUED = "continued onto another line"
 NOT_TEXT = "not text or a list of text"

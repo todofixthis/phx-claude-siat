@@ -95,7 +95,7 @@ caller's-tree half of that rule.
   ships-with-the-module form that `nz-english` already uses, and closes the backlog item
   that asked for it.
 - The `docs/adr/` location is fixed, because the walk looks for exactly that path.
-- [ADR 045][] weighed the condition "silence for a path under no managed root stops being
+- [ADR 046][] weighed the condition "silence for a path under no managed root stops being
   acceptable" once consumers were known to hold corpora written before 6.0.0, which have
   no managed root. It kept the silence: such a corpus had no hooks before, and its agent
   meets the migration playbooks when it invokes the skill. The condition stands for any
@@ -107,7 +107,7 @@ caller's-tree half of that rule.
 [ADR 025]: 025-deliver-binding-decisions-by-hook-at-first-touch.md
 [ADR 026]: 026-report-findings-by-delta-from-a-session-baseline.md
 [ADR 027]: 027-anchor-a-script-to-the-tree-it-acts-on.md
-[ADR 045]: 045-detect-a-retired-adr-format-by-its-shape-and-ship-a-playbook-for-each-break.md
+[ADR 046]: 046-detect-a-retired-adr-format-by-its-shape-and-ship-a-playbook-for-each-break.md
 [hooks]: https://code.claude.com/docs/en/hooks
 [`testing.md`]: ../../.agents/rules/testing.md
 [`using-git-worktrees`]: https://github.com/obra/superpowers/blob/main/skills/using-git-worktrees/SKILL.md

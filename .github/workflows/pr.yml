@@ -108,7 +108,7 @@ jobs:
       - name: Check the consumer recipe still resolves
         run: uvx --from ./skills/writing-adrs phx-adr check
 
-      # ADR 045: a finding on a retired shape prints its playbook's path, so the wheel
+      # ADR 046: a finding on a retired shape prints its playbook's path, so the wheel
       # that consumers' CI runs must ship the playbook at that path.
       - name: Check the wheel ships the playbook a finding names
         run: |
