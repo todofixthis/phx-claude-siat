@@ -2,7 +2,8 @@ name: PR
 
 on:
   pull_request:
-    branches: [develop, main]
+    # feature/** holds work staged for a later release while a pre-release is tested.
+    branches: [develop, "feature/**", main]
 
 # Least privilege: nothing here writes to the repo.
 permissions:
