@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-27
 scope: [.agents/skills/releasing/, .claude-plugin/, CHANGELOG.md, scripts/ci/release_notes.py, scripts/ci/validate_manifests.py, scripts/ci/versions.py]
-summary: Publish X.Y.Z versions alone from main, with every check refusing any other shape there, and publish a pre-release only as an X.Y.Z-LABEL.N tag, LABEL being alpha, beta or rc, on a commit that no branch holds, whose marketplace entry pins that same tag and whose GitHub Release is marked a pre-release, so it reaches only someone who names the tag; never a pre-release version on develop or main, a second catalogue entry, or a standing pre-release branch.
+summary: Publish X.Y.Z versions alone from main, with every check refusing any other shape there, and publish a pre-release only as an X.Y.Z-LABELN tag, LABEL being alpha, beta or rc, on a commit that no branch holds, whose marketplace entry pins that same tag and whose GitHub Release is marked a pre-release, so it reaches only someone who names the tag; never a pre-release version on develop or main, a second catalogue entry, or a standing pre-release branch.
 revisit-when: A tester needs updates without naming each new pre-release, or a pre-release has to carry work that has not merged to develop, or a supported harness can no longer install from a tag, or Claude Code gains a pre-release channel of its own.
 ---
 
@@ -99,8 +99,11 @@ everyone, so `main` takes `X.Y.Z` alone, and a changelog heading or `plugin.json
 of any other shape fails on the pull request. Build metadata stays out of every version, a
 pre-release's included, because it never identifies a distinct release.
 
-A pre-release is numbered `X.Y.Z-LABEL.N`, where `LABEL` is `alpha`, `beta` or `rc`,
-`X.Y.Z` is the version its changes would be released as and `N` counts from 1. It is cut
+A pre-release is numbered `X.Y.Z-LABELN`, where `LABEL` is `alpha`, `beta` or `rc`,
+`X.Y.Z` is the version its changes would be released as and `N` counts from 1 and follows
+the label with no separator, as in `9.5.0-beta1`. Semver then compares the label and number
+as one piece of text, so `beta10` sorts before `beta2`. Nothing here sorts pre-releases:
+each is reached by name, and the releaser reads `N` as a number. A pre-release is cut
 only from the tip of `origin/develop`, where work arrives through `gate`, bar the direct
 pushes [ADR 009][] allows.
 
