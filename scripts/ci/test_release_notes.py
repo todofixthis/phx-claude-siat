@@ -75,7 +75,7 @@ class TopEntryTests(unittest.TestCase):
             top_entry("# Changelog\n\nNo entries yet.\n")
 
     def test_unreleasable_version_raises(self):
-        """A pre-release heading fails loudly rather than falling through (ADR 008)."""
+        """A pre-release heading fails loudly rather than falling through (ADR 045)."""
         changelog = "# Changelog\n\n## 1.4.0-rc.1 - 2026-07-22\n\n- x\n\n" + CHANGELOG
         with self.assertRaisesRegex(ValueError, "1.4.0-rc.1"):
             top_entry(changelog)

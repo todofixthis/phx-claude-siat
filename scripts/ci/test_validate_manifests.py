@@ -161,7 +161,7 @@ class CheckPluginTests(ManifestTestCase):
         self.write_plugin_manifest(version="1.2.3-rc.1")
         error = self.check()[0]
         self.assertIn("'1.2.3-rc.1'", error)
-        self.assertIn("docs/adr/008", error)
+        self.assertIn("docs/adr/045", error)
 
 
 class CheckMarketplaceTests(ManifestTestCase):
