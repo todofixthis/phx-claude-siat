@@ -537,8 +537,11 @@ which this never edits either. The search covers the `ADR NNN` and `NNN-<slug>` 
 path form such as `docs/adr/NNN` matches neither, and the renumbered ADR's own `summary`,
 `revisit-when` or body naming its number is yours too. Searching by hand, anchor the number at both ends and allow any padding (`rg '\bADR 0*100\b'`): a bare `ADR 100` also matches `ADR 1000`. Miss one and it still resolves — to
 whichever decision kept the number — which is the silent failure the numbering rule exists to
-prevent. Say in its Context that it was renumbered and from what, so a citation you could not
-reach — a review comment, a link from outside the repository — still leads somewhere.
+prevent. Where the ADR had already merged to a shared branch under its old number, say in its
+Context that it was renumbered and from what, so a citation you could not reach — a review
+comment, a link from outside the repository — still leads somewhere. A shared branch is the
+trunk or any branch others build on. An ADR renumbered before it first merges takes no such
+note: nothing that outlives its own pull request cites the old number.
 
 Give `NEW` yourself only to land on a specific, already-gap-free number for a reason unrelated
 to the collision — grouping related decisions adjacently, say. The tool refuses either way, an
