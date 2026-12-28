@@ -313,27 +313,29 @@ Phase 1's, except that a dirty tree stops a pre-release too.
 2. Run `phx:writing-release-notes` with `base = origin/main` and `prerelease = true`.
    Below the pre-release alert, add an **Install this pre-release** section from the
    template below.
-3. Number it `X.Y.Z-LABEL.N`:
+3. Number it `X.Y.Z-LABELN`:
    - `X.Y.Z` is `origin/main`'s version with the notes' level applied, unless the maintainer
      names it. Where the version they name and the level disagree, say so when you confirm.
    - `LABEL` is `alpha`, `beta` or `rc`, as the maintainer asks. Otherwise it is the label of
      the newest pre-release tagged for that `X.Y.Z`, or `beta` where there is none.
-   - `N` is one more than the highest already tagged for that `X.Y.Z-LABEL`, or 1.
+   - `N` follows `LABEL` with no separator, as in `9.5.0-beta1`. It is one more than the
+     highest already tagged for that `X.Y.Z-LABEL`, compared as a number, or 1.
 
-   Put that number in place of every `X.Y.Z-LABEL.N` in the notes. Confirm the version and
+   Read the tags from `git ls-remote --tags origin`: a local clone can still hold a tag
+   that was withdrawn.
+
+   Put that number in place of every `X.Y.Z-LABELN` in the notes. Confirm the version and
    the notes with the maintainer, as in Phase 1's step 3. The tag can't be moved or deleted
    once pushed.
 4. Build the commit in a throwaway worktree, then push the tag alone. Run it as one Bash
-   call from the repo root, with nothing chained to it, since `&&` or `||` after the
-   closing bracket switches `set -e` off inside, and with `version` set and the notes at
-   the absolute path `notes`:
+   call from the repo root, with `version` set and the notes at the absolute path `notes`.
+   Keep the `bash -eu` wrapper: a harness can run a command where `set -e` is ignored, and
+   a `bash` of its own stops at the first failure wherever it is called from:
 
    ```bash
-   version=X.Y.Z-LABEL.N notes=/absolute/path/notes.md
-   (
-     set -eu
+   version=X.Y.Z-LABELN notes=/absolute/path/notes.md bash -eu <<'END_OF_BLOCK'
      test -s "$notes"
-     test -z "$(grep 'X\.Y\.Z-LABEL\.N' "$notes")"
+     test -z "$(grep -E 'X\.Y\.Z-|LABELN' "$notes")"
      base=$(git rev-parse HEAD)
      t=$(mktemp -d)
      trap 'git worktree remove --force "$t"' EXIT
@@ -347,11 +349,13 @@ Phase 1's, except that a dirty tree stops a pre-release too.
      git -C "$t" tag -a "$version" -m "Pre-release $version"
      git push origin "refs/tags/$version"
      gh api repos/todofixthis/phx-claude-siat/releases --jq .html_url -f tag_name="$version" -f name="$version" -F prerelease=true -f make_latest=false -F body=@"$notes"
-   )
+     # Stops here even where the next line was pasted indented, and so closed nothing
+     exit 0
+   END_OF_BLOCK
    ```
 
-   The first two `test` lines stop it on notes that are missing or still hold a
-   placeholder, and the last two unless exactly one line changed in each manifest. If it
+   The first two `test` lines stop it on notes that are missing or still hold any part of
+   a placeholder, and the last two unless exactly one line changed in each manifest. If it
    fails anywhere, run `git ls-remote --exit-code --tags origin "refs/tags/<version>"`:
    - **Exit 2:** the tag never arrived. Delete the local tag, if there is one, with
      `git tag -d`. If the push got an HTTP 403, this session isn't allowed to push tags, as in
@@ -359,20 +363,25 @@ Phase 1's, except that a dirty tree stops a pre-release too.
      what the block does, from a fresh clone at the commit you checked, with the notes inside
      it, and do step 5 once they have run it. For any other failure, fix the cause and rerun
      the block under the same number.
-   - **Exit 0:** the tag is published and only the GitHub Release is owed. Rerun the `gh api`
-     line, with the `version=… notes=…` line in front of it.
+   - **Exit 0:** the tag is published. Run
+     `gh api repos/todofixthis/phx-claude-siat/releases/tags/<version> --jq .html_url`. Where
+     it prints a URL, the pre-release is complete: create nothing more. Only where it fails
+     with a 404 is the GitHub Release owed: rerun the block's last `gh api` line, the one
+     that creates the Release, by itself, with `version=… notes=…` on a line of their own in
+     front of it. Any other failure says nothing about the Release, so fix it and check
+     again.
 5. Install it from the tag as a tester would, with the Claude Code `add` and `install`
    commands from the notes and `CLAUDE_CONFIG_DIR` set to a new temporary directory.
    `claude plugin list` must show the pre-release's version. If it doesn't, tell the
-   maintainer and fix it in the next `LABEL.N`.
+   maintainer and fix it in the next `LABELN`.
 
 A fix found in a pre-release goes to `develop` by pull request like any other, and then
-to the next `LABEL.N` or the release. The release itself is Phase 1, with its base still
+to the next `LABELN` or the release. The release itself is Phase 1, with its base still
 `origin/main`, so its notes cover everything the pre-releases held. It ships `develop`'s
 tip, which may have moved since the pre-release: list `git log --oneline <last pre-release tag>..origin/develop` when you confirm the version with the maintainer, and
 say which changes no pre-release held.
 
-Template, with `X.Y.Z-LABEL.N` replaced throughout:
+Template, with `X.Y.Z-LABELN` replaced throughout:
 
 ````markdown
 ### Install this pre-release
@@ -382,35 +391,35 @@ released one:
 
 ```bash
 claude plugin marketplace remove todofixthis
-claude plugin marketplace add todofixthis/phx-claude-siat#X.Y.Z-LABEL.N
+claude plugin marketplace add todofixthis/phx-claude-siat#X.Y.Z-LABELN
 claude plugin install phx@todofixthis
 ```
 
-Then restart Claude Code. `claude plugin list` should show `X.Y.Z-LABEL.N`.
+Then restart Claude Code. `claude plugin list` should show `X.Y.Z-LABELN`.
 
 **Pi:**
 
 ```bash
-pi install git:github.com/todofixthis/phx-claude-siat@X.Y.Z-LABEL.N
+pi install git:github.com/todofixthis/phx-claude-siat@X.Y.Z-LABELN
 ```
 
 **OpenCode** (V2). Clone the tag, then add the clone's `skills` directory, as an absolute
 path, to the `skills` list in `~/.config/opencode/opencode.json` (or `opencode.jsonc`):
 
 ```bash
-git clone --branch X.Y.Z-LABEL.N https://github.com/todofixthis/phx-claude-siat.git ~/phx-X.Y.Z-LABEL.N
+git clone --branch X.Y.Z-LABELN https://github.com/todofixthis/phx-claude-siat.git ~/phx-X.Y.Z-LABELN
 ```
 
 You stay on this pre-release until you change it: later versions don't arrive by
 themselves. For the released version on Claude Code, run the same three commands without
-`#X.Y.Z-LABEL.N`, then restart. To remove the pre-release from Pi, run `pi remove git:github.com/todofixthis/phx-claude-siat`. To remove it from OpenCode, take the path
+`#X.Y.Z-LABELN`, then restart. To remove the pre-release from Pi, run `pi remove git:github.com/todofixthis/phx-claude-siat`. To remove it from OpenCode, take the path
 out of the list and delete the clone. Neither deletes `~/.local/share/phx`, which holds
 only the plugin's Python environments.
 ````
 
 ## Defaults
 
-- **Tag format:** `X.Y.Z`, or `X.Y.Z-LABEL.N` for a pre-release, no `v` prefix — matches
+- **Tag format:** `X.Y.Z`, or `X.Y.Z-LABELN` for a pre-release, no `v` prefix — matches
   the `plugin.json` version string. CI creates an **unsigned** annotated tag (`git tag -a X.Y.Z -m "Release X.Y.Z"`); the `tags-release` ruleset from `infra/github/` makes
   release tags immutable (no deletion, force-push or move) rather than signed. A
   hand-cut recovery tag is signed by local `tag.gpgsign`, which is harmless since
