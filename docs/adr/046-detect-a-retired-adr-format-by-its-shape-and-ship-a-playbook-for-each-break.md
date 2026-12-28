@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-27
 scope: [.agents/skills/releasing/, scripts/frontmatter.py, skills/writing-adrs/]
-summary: A release that makes check reject an ADR an earlier release accepted keeps a validator rule that recognises the retired shape and names a migration playbook shipped in the skill, with a test that holds a corpus valid at the earlier release, and its release notes link the playbook; the agent migrates by that playbook, the corpus records no format version, no ordered migration command is built, no retired shape is accepted for a grace period, and no release asks a consumer to rewrite an ADR's body for a newer drafting convention.
+summary: A release that makes `adr.py check` reject an ADR an earlier release accepted keeps a validator rule that recognises the retired shape and names a migration playbook shipped in the skill, with a test that holds a corpus valid at the earlier release, and its release notes link the playbook; the agent migrates by that playbook, the corpus records no format version, no ordered migration command is built, no retired shape is accepted for a grace period, and no release asks a consumer to rewrite an ADR's body for a newer drafting convention.
 revisit-when: A consumer reports that an older plugin or pinned tool, meeting a corpus a newer one wrote, sent them to change the corpus when the tool was the stale side; a format break needs a step whose right result depends on which earlier breaks a corpus has been through; or a consumer's corpus is found still holding a retired shape after a session there invoked the skill.
 ---
 
