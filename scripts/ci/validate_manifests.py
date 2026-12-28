@@ -130,7 +130,7 @@ def check_plugin(plugin_manifest: dict | None, errors: list) -> None:
     elif not isinstance(version, str) or not RE_VERSION.match(version):
         errors.append(
             f"{PLUGIN_FILE} version {version!r} is not releasable: this project "
-            "releases X.Y.Z only from main, and a beta's version is never committed to "
+            "releases X.Y.Z only from main, and a pre-release's version is never committed to "
             "a branch (see docs/adr/045)"
         )
 
