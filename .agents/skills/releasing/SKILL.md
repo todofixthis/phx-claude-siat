@@ -335,7 +335,7 @@ Phase 1's, except that a dirty tree stops a pre-release too.
    ```bash
    version=X.Y.Z-LABELN notes=/absolute/path/notes.md bash -eu <<'END_OF_BLOCK'
      test -s "$notes"
-     test -z "$(grep -E 'X\.Y\.Z-|LABELN' "$notes")"
+     test -z "$(grep -E 'X\.Y\.Z-|LABEL' "$notes")"
      base=$(git rev-parse HEAD)
      t=$(mktemp -d)
      trap 'git worktree remove --force "$t"' EXIT
@@ -354,8 +354,8 @@ Phase 1's, except that a dirty tree stops a pre-release too.
    END_OF_BLOCK
    ```
 
-   The first two `test` lines stop it on notes that are missing or still hold any part of
-   a placeholder, and the last two unless exactly one line changed in each manifest. If it
+   The first two `test` lines stop it on notes that are missing or still hold `X.Y.Z-` or
+   `LABEL`, and the last two unless exactly one line changed in each manifest. If it
    fails anywhere, run `git ls-remote --exit-code --tags origin "refs/tags/<version>"`:
    - **Exit 2:** the tag never arrived. Delete the local tag, if there is one, with
      `git tag -d`. If the push got an HTTP 403, this session isn't allowed to push tags, as in
