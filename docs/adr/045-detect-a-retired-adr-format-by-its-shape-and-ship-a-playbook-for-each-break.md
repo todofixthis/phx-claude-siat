@@ -192,10 +192,11 @@ Six questions sit under that choice.
   a path under no managed root stops being acceptable" as a revisit condition. Unmanaged
   corpora that this skill wrote are now known to exist, the silence was weighed against
   them, and it stays.
-- **Breaks already shipped.** Consumers hold those shapes, so the 3.0.0, 4.0.0, 6.0.0 and
-  9.0.0 breaks get playbooks, and `Deprecated` gets a message of its own. For a shared
-  number or a gap, the Renumbering section of `SKILL.md` is the playbook, and the test
-  accepts a message that names it.
+- **Breaks already shipped.** Consumers hold those shapes, so the 3.0.0, 4.0.0, 6.0.0,
+  8.0.0 and 9.0.0 breaks get playbooks, and `Deprecated` gets a message of its own. An
+  index written by hand draws the 6.0.0 playbook. A gap draws 8.0.0's, which closes it by
+  hand, since `renumber` refuses while a gap stands. For a shared number, the Renumbering
+  section of `SKILL.md` is the playbook, and the test accepts a message that names it.
 
 ## Consequences
 
@@ -212,15 +213,13 @@ Six questions sit under that choice.
 - A consumer still learns of an improvement that breaks nothing from the changelog alone.
 - ADR 024 gains a Consequences bullet that records what arrived and that the silence
   stays.
-- The playbooks for the shipped breaks, the `Deprecated` message and the test are not
-  built here. [The backlog item][backlog] holds that work. The backlog's
-  [init command][] item gains a line that sends an existing corpus to the playbooks.
+- The backlog's [init command][] item gains a line that sends an existing corpus to the
+  playbooks.
 
 [ADR 024]: 024-resolve-the-repository-root-from-the-path-in-hand.md
 [ADR 026]: 026-report-findings-by-delta-from-a-session-baseline.md
 [ADR 038]: 038-let-a-shipped-tool-write-what-it-owns-or-reverses.md
 [`adr.py`]: ../../skills/writing-adrs/adr.py
-[backlog]: ../backlog/ship-a-playbook-for-each-shipped-format-break.md
 [`CHANGELOG.md`]: ../../CHANGELOG.md
 [`hooks.json`]: ../../hooks/hooks.json
 [init command]: ../backlog/give-the-plugin-an-init-command.md
