@@ -53,7 +53,7 @@ Don't mix modes: no reference tables inside a tutorial, no tutorial hand-holding
 ## Write sentences to the reader (Google developer style)
 
 - Talk to the reader as "you", in the present tense. "Will" only for things that genuinely happen later. A record of a past decision, such as an ADR, keeps its third person and its past tense for events.
-- Say who does what: "the compiler checks", not "is checked". Catch "is", "are", "was", or "were" followed by a past participle, and name the actor. Passive is fine only when the actor is unknown or beside the point.
+- Say who does what: "the compiler checks", not "is checked". Catch "is", "are", "was", or "were" followed by a past participle, and name the actor. Keep a passive when the actor is unknown or beside the point, or when the active form would end the sentence on a stranded verb, as "Sentence shape" under "Cut the AI tells" describes. An occasional passive for variety is fine too.
 - Write instructions as commands: "Click Submit." State facts plainly. Never "should be done".
 - Put the condition before the instruction: "To delete the document, click Delete."
 - Put the common case first. Exceptions after.
@@ -76,7 +76,7 @@ Don't mix modes: no reference tables inside a tutorial, no tutorial hand-holding
 - Write procedures as direct commands, never as narration and never in the passive: "Install the component", not "the component must be installed".
 - Avoid "-ing" words where you can.
 
-## Leave no sentence open to two readings (Global English)
+## Give every sentence one reading (Global English)
 
 - Keep words like "only" and "not" next to the word they change: "only fails on growth" and "fails only on growth" say different things.
 - Break up long noun strings: "the proto import budget check script" becomes "the script that checks the proto-import budget".
@@ -104,7 +104,7 @@ These patterns mark text as machine-written. Scan for each one, then rewrite. Ke
 
 ### Language
 
-- **AI vocabulary.** Additionally, crucial, delve, enduring, enhance, fostering, garner, interplay, intricate, landscape (abstract), leverage, pivotal, showcase, tapestry (abstract), testament, underscore, vibrant. Replace with plain words.
+- **AI vocabulary.** Additionally, crucial, delve, enduring, enhance, fostering, garner, interplay, intricate, landscape (abstract), leverage, pivotal, showcase, tapestry (abstract), testament, underscore, vibrant, wholly. Replace with plain words.
 - **Fancy ways to say "is".** "serves as", "stands as", "boasts", "features". Say "is" or "has".
 - **"Not just X, but Y."** State the point directly.
 - **Rule of three.** Don't force ideas into groups of three. Use the natural number.
@@ -113,7 +113,15 @@ These patterns mark text as machine-written. Scan for each one, then rewrite. Ke
 - **Adverbs propping up a weak verb.** "runs quickly" becomes "is fast" or the number. "significantly improves" becomes the measured delta. Pick the stronger verb.
 - **Abstract metaphor nouns.** Substrate (base), wedge, wedge in (add), vector (way, method), locus, vantage, nexus, primitive as a noun, harness as a metaphor, surface as in "API surface", bedrock, scaffolding as a metaphor, modality, paradigm, gold-plating (more than the job needs), ratchet as a metaphor (the mechanism's real name, or a limit that only tightens), evacuate for moving code (move out), endgame (the last phase), north star, flywheel. These read as technical, but a plainer concrete word usually exists. Pick the concrete word.
 - **Mannered prose.** Metaphor or flourish where a literal phrase exists: aphorisms ("wire it or delete it"), rhetorical fragments for effect, personified code ("the plan holds it"), figurative verbs ("rides along", "stands on"), and stock framing phrases. "A dial worth turning" becomes "a parameter worth varying". Say what you mean.
-- **Over-compression.** Dropped articles, verbless fragments, symbol-speak, and abbreviations that make the reader decode instead of read. "Parser rejects bad date → exit 2, no write" becomes "The parser rejects a bad date, exits with code 2, and writes nothing." Write whole sentences with their articles and verbs, and spell out arrows and abbreviations.
+- **Over-compression.** Dropped articles, verbless fragments, symbol-speak, and abbreviations that make the reader decode instead of read. "Parser rejects bad date → exit 2, no write" becomes "The parser rejects a bad date, then exits with code 2 without writing anything." Write whole sentences with their articles and verbs, and spell out arrows and abbreviations.
+
+### Sentence shape
+
+Each of these makes the reader rebuild a relation that the writer left out.
+
+- **Stranded verbs.** The tell is a sentence, or a clause before a pause, that ends on a verb whose object came earlier: "a shipped tool never rewrites a sentence the agent wrote", "admit an edit the tool reverses", "a tool may write what it owns", "a client needs a fact only the server holds". The reader reaches the verb and has to look back for its object. Rewrite by the job the clause does. Where the clause states a condition, write the condition first and give the verb its object: "if the agent wrote the sentence, a shipped tool never rewrites it", "if the tool reverses the edit, admit it". A "what" clause states a condition on a thing it does not name. Where the document names the thing, name it and put the condition first: "if a tool owns a file, the tool may write that file". Where the document gives no noun for the thing, do not pick one. Use "anything" with a participle: "a tool may write anything owned by that tool". Where the clause only identifies the thing, use the noun for the thing if one exists ("an implementation detail of the server"). Otherwise use a passive participle, with the actor where the document names one: "a sentence written by the agent", "a file generated by the build". Where the subject is "it" or "they", repeat its noun: "the files it created" becomes "the files created by the installer". Adding "that" does not fix it: "a sentence that the agent wrote" still ends on the verb. Two shapes stay as they are. A verb that takes no object is not stranded: "If the count exceeds the budget, CI fails." A clause whose subject is "you" or "we" stays, because "the branch created by you" is worse than "the branch you created".
+- **Negation on a noun.** "changes nothing", "an assumption nobody had examined", "nothing else holds the lock", "leave no sentence open to two readings". A negative noun or determiner ("nothing", "nobody", "no one", "none", "no" before a noun) does the verb's job, and the sentence reads as a slogan. First try to say what is true instead: "give every sentence one reading", "only the daemon holds the lock". Otherwise negate the verb: "does not change anything". Where the negative word was the subject, the active form needs an actor. If the document names none, use the passive: "an assumption that had not been examined". Keep the noun form where it is the fixed idiom ("has no effect", "no longer", "takes no arguments"). Keep it for emphasis only in a warning, a sentence that tells the reader about a loss they cannot undo: "This command keeps no backup."
+- **Flattened logic.** "And", or a full stop, between two facts where one causes, prevents, allows, or follows the other leaves the reader to work out how they relate. "The checkout aborts and changes nothing" does it, and so does "the checkout aborts and does not change anything". Write the relation with the word that names it, such as "because", "so", "so that", "before", "until", "unless", or "but": "the checkout aborts before it changes anything". A fact with its cause or its consequence is one thought, so the one-thought-per-sentence rule keeps them in one sentence. Keep "and" for facts that are parallel. Connect only what the document, or the code it describes, establishes, as "Keep the meaning when you rewrite" says. Where you cannot tell how two facts relate, leave the "and", and still apply the other rules to each fact.
 
 ### Style
 
