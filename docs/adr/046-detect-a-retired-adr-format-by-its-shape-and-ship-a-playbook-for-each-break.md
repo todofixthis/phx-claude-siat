@@ -10,8 +10,6 @@ revisit-when: A consumer reports that an older plugin or pinned tool, meeting a 
 
 ## Context
 
-This ADR was renumbered from 045, which another decision merged under first.
-
 Releases of this plugin have retired ADR shapes that earlier releases told a consumer to
 write. 3.0.0 removed `status: Deprecated`. 4.0.0 replaced `tags` with `scope`. 6.0.0 made
 `revisit-discharged-by` a list, rejected values that YAML misreads, and replaced a
