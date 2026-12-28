@@ -112,6 +112,9 @@ form, not a self-reference, and the `ref` needs reconsidering at the same time.
 
 ## Consequences
 
+> **Amended by [ADR 045][]:** a pre-release's entry pins its own tag, on a commit no branch holds.
+> On every branch the entry still pins `main`, and the check still refuses anything else.
+
 [`validate_manifests.py`][] asserts that the entry's `source` matches the pin exactly. If
 someone drops or repoints the pin, the pull request fails, and what users install does not
 quietly change.
@@ -147,6 +150,7 @@ to one entry, so ADR 008 reopens on some other mechanism.
 [ADR 008]: 008-release-only-x-y-z-versions.md
 [ADR 009]: 009-keep-a-standing-develop-bypass.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
+[ADR 045]: 045-release-x-y-z-from-main-and-pre-releases-only-from-an-opt-in-tag.md
 [`AGENTS.md`]: ../../AGENTS.md
 [`marketplace.json`]: ../../.claude-plugin/marketplace.json
 [`plugin.json`]: ../../.claude-plugin/plugin.json
