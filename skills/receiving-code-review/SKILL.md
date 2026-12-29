@@ -1,6 +1,6 @@
 ---
 name: receiving-code-review
-description: Use when responding to review feedback on a pull request, before making any of the changes
+description: Use when responding to review feedback on a pull request, before making any of the changes.
 ---
 
 # Receiving Code Review

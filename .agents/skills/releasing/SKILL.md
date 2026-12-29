@@ -1,6 +1,6 @@
 ---
 name: releasing
-description: Use when cutting a release of this plugin — taking the changes on `develop` to a new version on `main` — or a pre-release of one.
+description: Use when cutting a release of this plugin, which takes the changes on `develop` to a new version on `main`, or when cutting a pre-release of one.
 ---
 
 # Releasing

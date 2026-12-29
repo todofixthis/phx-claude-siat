@@ -1,6 +1,6 @@
 ---
 name: writing-adrs
-description: Use when making significant architectural, tooling, or design decisions that would benefit from documented rationale — before implementing the decision
+description: Use when making significant architectural, tooling, or design decisions that would benefit from documented rationale, before implementing the decision.
 ---
 
 # Writing Architecture Decision Records

@@ -1,6 +1,6 @@
 ---
 name: reflection
-description: Use when the user asks to reflect, or at natural workflow endpoints (after user confirms work is done, before committing/PR creation) — reviews session for patterns of correction, instruction conflicts, and opportunities to improve the coding agent ecosystem
+description: Use when the user asks to reflect, or at natural workflow endpoints (after the user confirms work is done, before committing or creating a PR). Reviews the session for patterns of correction, instruction conflicts, and opportunities to improve the coding agent ecosystem.
 ---
 
 # Reflection

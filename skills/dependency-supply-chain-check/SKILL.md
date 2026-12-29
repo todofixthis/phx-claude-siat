@@ -1,6 +1,6 @@
 ---
 name: dependency-supply-chain-check
-description: Use when reviewing a dependency update for tampering before it merges — a GitHub Action pinned to a new digest, or an npm or PyPI package moving to a new version — and when a weekly dependency review reaches the supply-chain step
+description: Use when reviewing a dependency update for tampering before it merges (a GitHub Action pinned to a new digest, or an npm or PyPI package moving to a new version), and when a weekly dependency review reaches the supply-chain step.
 ---
 
 # Dependency supply-chain check

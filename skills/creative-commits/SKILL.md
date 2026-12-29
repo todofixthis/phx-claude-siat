@@ -1,6 +1,6 @@
 ---
 name: creative-commits
-description: Use when creating Git commits — produces distinctive emoji-adorned commit messages with creative visual metaphors
+description: Use when creating Git commits. Produces distinctive emoji-adorned commit messages with creative visual metaphors.
 ---
 # Creative Commits
 Craft Git commits that read like an illustrated story — grounded words, expressive emoji.

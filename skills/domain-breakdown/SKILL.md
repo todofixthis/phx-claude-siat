@@ -1,6 +1,6 @@
 ---
 name: domain-breakdown
-description: Use when a project has no existing domain breakdown document, or when the existing document needs updating — a domain has been added, split, merged, or significantly repurposed, or the `last-reviewed` date is more than three months behind the latest commit that touched domain boundaries
+description: "Use when a project has no existing domain breakdown document, or when the existing document needs updating: a domain has been added, split, merged, or significantly repurposed, or the `last-reviewed` date is more than three months behind the latest commit that touched domain boundaries."
 ---
 
 # Domain Breakdown

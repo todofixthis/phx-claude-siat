@@ -1,6 +1,6 @@
 ---
 name: nz-english
-description: Use when scanning for or correcting US English spellings in a codebase — comments, docstrings, docs, string literals, and the identifiers the repo itself defines, but not names fixed outside it.
+description: "Use when scanning for or correcting US English spellings in a codebase: comments, docstrings, docs, string literals, and the identifiers defined by the repo itself, but not names fixed outside the repo."
 ---
 
 # NZ English Conversion

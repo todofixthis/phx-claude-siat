@@ -1,6 +1,6 @@
 ---
 name: accessibility-review
-description: Use when auditing a React codebase for WCAG AA accessibility issues — interactive labelling, sortable table aria-sort, keyboard access on click handlers, nav landmarks, heading hierarchy, SVG semantics, colour contrast, and form labels.
+description: "Use when auditing a React codebase for WCAG AA accessibility issues: interactive labelling, sortable table aria-sort, keyboard access on click handlers, nav landmarks, heading hierarchy, SVG semantics, colour contrast, and form labels."
 ---
 
 # Accessibility Review

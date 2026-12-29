@@ -1,6 +1,6 @@
 ---
 name: mutation-testing
-description: Use when you have added or changed a check in Python code and need to know whether a unittest test would fail without it — before committing the check.
+description: Use when you have added or changed a check in Python code and need to know, before committing the check, whether a unittest test would fail without it.
 ---
 
 # Mutation testing
