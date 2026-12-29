@@ -5,7 +5,10 @@ import sys
 import emoji
 import regex
 
-_EMOJI_RE = regex.compile(r"\p{Emoji_Presentation}|\p{Emoji}\uFE0F")
+# Asks for the emoji form of a character that can also be plain text. Some tools omit it
+_VARIATION_SELECTOR = "\ufe0f"
+
+_EMOJI_RE = regex.compile(rf"\p{{Emoji_Presentation}}|\p{{Emoji}}{_VARIATION_SELECTOR}")
 
 
 def main() -> None:
@@ -26,18 +29,26 @@ def main() -> None:
         print(f"git log failed: {result.stderr.strip()}", file=sys.stderr)
         sys.exit(1)
 
-    # Match whole grapheme clusters: an emoji can span several code points (joined emoji,
-    # flags, keycaps, skin tones), and in pieces it would never equal a pick
-    clusters = regex.findall(r"\X", result.stdout)
-    # Preserve first-appearance order so output is deterministic, and strip the space that
-    # a skin tone on its own forms a cluster with
-    off_limits = list(dict.fromkeys(c.strip() for c in clusters if _EMOJI_RE.search(c)))
-    # Other statuses are bare or partial spellings, which the off-limits list can miss
     pool = [
         char
         for char, data in emoji.EMOJI_DATA.items()
         if data["status"] == emoji.STATUS["fully_qualified"]
     ]
+    full_spellings = {char.replace(_VARIATION_SELECTOR, ""): char for char in pool}
+
+    used = []
+    # Match whole grapheme clusters: an emoji can span several code points (joined emoji,
+    # flags, keycaps, skin tones), and in pieces it would never equal a pick
+    for cluster in regex.findall(r"\X", result.stdout):
+        full = full_spellings.get(cluster.replace(_VARIATION_SELECTOR, ""))
+        if full:
+            used.append(full)
+        elif _EMOJI_RE.search(cluster):
+            # Not in the pool, but still used. A skin tone on its own forms a cluster with
+            # the space before it, hence the strip
+            used.append(cluster.strip())
+    # Preserve first-appearance order so output is deterministic
+    off_limits = list(dict.fromkeys(used))
 
     pick = None
     for _ in range(3):
