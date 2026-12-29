@@ -127,6 +127,21 @@ class EmojiSelectionTests(unittest.TestCase):
 
         self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🧱\n")
 
+    def test_draws_only_fully_qualified_emoji(self):
+        """Only the full spelling of an emoji can be the seed, never a bare or partial one."""
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result("")),
+            patch("random.choice", return_value="🌊") as choice,
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        pool = choice.call_args.args[0]
+        # In turn: fully qualified, joined, then bare, minimally qualified, lone skin tone
+        candidates = ["🗺️", "🤽🏿‍♂️", "🗺", "🤽🏿‍♂", "🏿"]
+        self.assertEqual([c for c in candidates if c in pool], ["🗺️", "🤽🏿‍♂️"])
+
 
 class GitFailureTests(unittest.TestCase):
     """The two ways running or reading git can fail, and what each prints to stderr."""
