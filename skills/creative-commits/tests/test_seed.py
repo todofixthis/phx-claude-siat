@@ -103,6 +103,18 @@ class EmojiSelectionTests(unittest.TestCase):
 
         self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🤽🏿‍♂️\n")
 
+    def test_lone_skin_tone_is_listed_without_the_space_before_it(self):
+        """A skin tone alone joins the space before it, which must not reach the list."""
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result("abc Fix bug 🏿\n")),
+            patch("random.choice", side_effect=["🏿", "🌊"]),
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🏿\n")
+
     def test_text_symbols_are_not_off_limits(self):
         """Digits, `#` and a text-style © are not emoji, so none is reported as used."""
         out = io.StringIO()

@@ -29,8 +29,9 @@ def main() -> None:
     # Match whole grapheme clusters: an emoji can span several code points (joined emoji,
     # flags, keycaps, skin tones), and in pieces it would never equal a pick
     clusters = regex.findall(r"\X", result.stdout)
-    # Preserve first-appearance order so output is deterministic
-    off_limits = list(dict.fromkeys(c for c in clusters if _EMOJI_RE.search(c)))
+    # Preserve first-appearance order so output is deterministic, and strip the space that
+    # a skin tone on its own forms a cluster with
+    off_limits = list(dict.fromkeys(c.strip() for c in clusters if _EMOJI_RE.search(c)))
     all_emoji = list(emoji.EMOJI_DATA)
 
     pick = None
