@@ -41,9 +41,9 @@ Review the conversation for five signal types:
 
 For each improvement passing the filter, assign the correct scope:
 
-- **User-level** (`~/.claude/CLAUDE.md`, `~/.claude/skills/`): Personal preferences, cross-project patterns (e.g. NZ English, alphabetise collections)
-- **Project-level** (`.claude/CLAUDE.md`, `.claude/skills/`): Project-specific conventions (e.g. Vitest over Jest, linter config)
-- **Ambiguous**: Ask the user via AskUserQuestion
+- **User-level** (`~/.claude/CLAUDE.md`, `~/.claude/skills/`, or wherever your harness reads a user's instructions and skills): Personal preferences, cross-project patterns (e.g. NZ English, alphabetise collections)
+- **Project-level** (`.claude/CLAUDE.md`, `.claude/skills/`, or the project's `AGENTS.md` and its skills directory on another harness): Project-specific conventions (e.g. Vitest over Jest, linter config)
+- **Ambiguous**: Ask the user — with `AskUserQuestion` if you have that tool, otherwise as a plain question in your reply, which loses only the option picker
 
 ### AGENTS.md Signal-to-Noise Rule
 
@@ -53,7 +53,7 @@ AGENTS.md must only contain information that a coding agent **cannot** get from 
 
 1. Read all instruction/ecosystem files that would be modified
 2. Output the reflection report (format below)
-3. Use AskUserQuestion for Stage 2 items and ambiguous scope
+3. Ask the user about Stage 2 items and ambiguous scope — with `AskUserQuestion` if you have that tool, otherwise as a plain question — and wait for the answer
 4. After user confirmation, make the changes
 5. Summarise what was changed
 

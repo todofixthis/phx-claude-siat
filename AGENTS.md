@@ -136,7 +136,7 @@ When RED/GREEN-testing a skill with subagents (see `superpowers:writing-skills`)
 `docs/superpowers/specs/` and `docs/superpowers/plans/` hold dated design docs and their
 implementation plans. Both are scaffolding for one implementation: commit while the work
 is in flight so a fresh session can resume mid-branch, then **delete on the same branch
-before the PR is created** — the rule `phx:writing-plans` already applies to plans,
+before the PR is created** — the rule `phx:writing-plans-conventions` already applies to plans,
 extended here to specs. Anything in one still worth keeping earns an ADR, not a reprieve.
 
 ## Deferred work

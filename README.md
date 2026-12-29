@@ -14,20 +14,20 @@ accessibility, and documentation.
 _An asterisk (\*) marks a skill that needs setup or has prerequisites.
 See [notes on specific skills](#notes-on-specific-skills) below._
 
-| Skill                            | Trigger                                                         |
-|----------------------------------|-----------------------------------------------------------------|
-| `accessibility-review`           | Auditing a React codebase for WCAG AA issues                    |
-| `creative-commits`*              | Creating Git commits with distinctive emoji-adorned messages    |
-| `dependency-supply-chain-check`* | Checking a dependency update for a hijacked release             |
-| `domain-breakdown`               | Writing or updating a project's architecture or domain map      |
-| `mutation-testing`*              | Checking that a Python test fails without the check you added   |
-| `nz-english`*                    | Scanning for and correcting US English spellings                |
-| `receiving-code-review`*         | Responding to review feedback on a pull request                 |
-| `reflection`                     | Reviewing a session for friction and improving ecosystem files  |
-| `technical-writing`              | Writing or reviewing prose a person reads                       |
-| `writing-adrs`*                  | Documenting significant architectural or tooling decisions      |
-| `writing-plans`*                 | Writing implementation plans for multi-step tasks               |
-| `writing-release-notes`          | Generating release notes or a changelog entry for a new version |
+| Skill                                | Trigger                                                         |
+|--------------------------------------|-----------------------------------------------------------------|
+| `accessibility-review`               | Auditing a React codebase for WCAG AA issues                    |
+| `creative-commits`*                  | Creating Git commits with distinctive emoji-adorned messages    |
+| `dependency-supply-chain-check`*     | Checking a dependency update for a hijacked release             |
+| `domain-breakdown`                   | Writing or updating a project's architecture or domain map      |
+| `mutation-testing`*                  | Checking that a Python test fails without the check you added   |
+| `nz-english`*                        | Scanning for and correcting US English spellings                |
+| `receiving-code-review-conventions`* | Answering review comments on a GitHub pull request              |
+| `reflection`                         | Reviewing a session for friction and improving ecosystem files  |
+| `technical-writing`                  | Writing or reviewing prose a person reads                       |
+| `writing-adrs`*                      | Documenting significant architectural or tooling decisions      |
+| `writing-plans-conventions`*         | Writing implementation plans for multi-step tasks               |
+| `writing-release-notes`              | Generating release notes or a changelog entry for a new version |
 
 ### Notes on specific skills
 
@@ -179,26 +179,32 @@ To gate a consumer's CI on its ADR corpus, run the tool pinned to a release tag 
 uvx --from 'git+https://github.com/todofixthis/phx-claude-siat@<tag>#subdirectory=skills/writing-adrs' phx-adr check
 ```
 
-#### Superpowers wrapper skills
+#### Conventions skills
 
-These skills wrap the same-named skills from the
-[superpowers marketplace](https://github.com/obra/superpowers-marketplace) and add
-conventions the base skills leave out:
+Each of these skills adds conventions to a skill from the
+[superpowers marketplace](https://github.com/obra/superpowers-marketplace), the one its name
+starts with: `receiving-code-review` and `writing-plans`. Superpowers is
+optional: each skill uses the superpowers one where it is installed, and works without it.
 
-- **`receiving-code-review`** handles a few edge cases when fetching feedback, replies to
-  reviewer comments, adds a cleanup step, and requires an ADR for any major decision that
-  comes up during the review itself.
-- **`writing-plans`** creates the worktree and branch, and commits coding-agent
+- **`receiving-code-review-conventions`** handles a few edge cases when fetching feedback,
+  replies to reviewer comments, adds a cleanup step, and requires an ADR for any major
+  decision that comes up during the review itself.
+- **`writing-plans-conventions`** creates the worktree and branch, and commits coding-agent
   documentation up front. It also makes plans more durable when execution spans several
   sessions, and strengthens the plan quality review loop.
 
+Nothing forces a pair to run together. To have your coding agent load both, add the following
+to `~/.claude/CLAUDE.md`, or to a project's `AGENTS.md` to scope it to that project:
+
+````markdown
+When you load `superpowers:writing-plans`, also load `phx:writing-plans-conventions`. When you
+load `superpowers:receiving-code-review`, also load `phx:receiving-code-review-conventions`.
+````
+
 > [!IMPORTANT]
-> To make sure your coding agent loads the right skills, add the following to
-> `~/.claude/CLAUDE.md`, or to a project's `AGENTS.md` to scope it to that project:
->
-> ````markdown
-> Where `phx` wraps a `superpowers` skill of the same name, always invoke the `phx:` one.
-> ````
+> These skills were once named `writing-plans` and `receiving-code-review`, and required
+> superpowers. If you added the line "Where `phx` wraps a `superpowers` skill of
+> the same name, always invoke the `phx:` one", remove it: no skill shares a name any more.
 
 ## Installation
 
