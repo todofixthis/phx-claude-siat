@@ -9,7 +9,7 @@
       "name": "phx",
       "description": "PHX+Claude sittin' in a tree",
       "source": {
-        "ref": "main",
+        "ref": "10.0.0-beta1",
         "repo": "todofixthis/phx-claude-siat",
         "source": "github"
       },
