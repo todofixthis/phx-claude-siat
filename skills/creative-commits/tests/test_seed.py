@@ -76,6 +76,45 @@ class EmojiSelectionTests(unittest.TestCase):
 
         self.assertEqual(out.getvalue(), "seed: 🌊\n")
 
+    def test_multi_code_point_emoji_stay_whole(self):
+        """Each emoji built from several code points is off-limits whole, never in parts."""
+        # In turn: joined with a skin tone, joined pair, flag, keycap, skin tone alone
+        used = ["🤽🏿‍♂️", "👩🏻‍🤝‍👩🏾", "🇳🇿", "1️⃣", "👋🏽"]
+        log = "".join(f"abc Fix bug {emoji}\n" for emoji in used)
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result(log)),
+            patch("random.choice", return_value="🌊"),
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        self.assertEqual(out.getvalue(), f"seed: 🌊  off-limits: {' '.join(used)}\n")
+
+    def test_retries_a_joined_emoji_already_used(self):
+        """A joined emoji in recent commits is off-limits as a pick, so main() retries."""
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result("abc Fix bug 🤽🏿‍♂️\n")),
+            patch("random.choice", side_effect=["🤽🏿‍♂️", "🌊"]),
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🤽🏿‍♂️\n")
+
+    def test_text_symbols_are_not_off_limits(self):
+        """Digits, `#` and a text-style © are not emoji, so none is reported as used."""
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result("abc Fix © in #150 🧱\n")),
+            patch("random.choice", return_value="🌊"),
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🧱\n")
+
 
 class GitFailureTests(unittest.TestCase):
     """The two ways running or reading git can fail, and what each prints to stderr."""
