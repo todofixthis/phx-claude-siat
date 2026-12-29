@@ -19,15 +19,16 @@ that [`AGENTS.md`][] already documents. `scope` entries are exact paths and pref
 reader who treats them as literal paths misses most of what binds a file, with nothing to
 say so.
 
-Because 018 had recorded one of the mechanism's behaviours wrong, the mechanism was measured
-before the proposal was judged. A rule nested one directory deep loads. Several matching
-rules load together, in one block. A rule loads **once per session, at the first read
-matching its globs**, and not again. It does not reload on a later read of the same file, or
-of another file that matches the same globs. A rule matched only by a later read arrives at
-that later read. Each subagent is its own session and does not inherit a load from whoever
-dispatched it. So 018's Option 4 risk, that "every matching read pulls in prose nobody
-wrote", overstates the cost: the cost is once per rule, per session. What does not load is
-unchanged from 018: the `Write` that creates a matching file, and any read from a shell.
+Because ADR 018 had recorded one of the mechanism's behaviours wrong, the mechanism was
+measured before the proposal was judged. A rule nested one directory deep loads. Several
+matching rules load together, in one block. A rule loads **once per session, at the first
+read matching its globs**, and not again. It does not reload on a later read of the same
+file, or of another file that matches the same globs. A rule matched only by a later read
+arrives at that later read. Each subagent is its own session and does not inherit a load
+from whoever dispatched it. So ADR 018's Option 4 risk, that "every matching read pulls in
+prose nobody wrote", overstates the cost: the cost is once per rule, per session. What does
+not load is unchanged from ADR 018: the `Write` that creates a matching file, and any read
+from a shell.
 
 Everything the proposal needs therefore works.
 
@@ -78,7 +79,7 @@ author is reading, rather than once they stage.
 holding that answer has reason to treat the index read as done, although `AGENTS.md` asks
 for the index read to answer a different question.
 **Risks:** `.agents/rules/` becomes half authored and half generated, and the generator
-silently overwrites a hand edit to a generated file.
+overwrites a hand edit to a generated file without reporting it.
 
 ## Decision
 
@@ -88,8 +89,7 @@ The measurements clear Option 2 of the objections easiest to make, and the exact
 Matching rules compose, so the exact form hands an author every decision that lists the path
 in front of them, with no matching left to do. It mechanically retires a failure that
 `AGENTS.md` documents and that `--for` can report only once paths are staged. On delivering
-what binds a file, it is better than the accepted option, and the text below does not
-pretend otherwise.
+what binds a file, it is better than the accepted option.
 
 What it does not deliver is what the mandated read is for. `AGENTS.md` requires agents to
 read `INDEX.md` before proposing architectural or tooling changes, so that a settled
@@ -100,18 +100,17 @@ tell the two apart. That is the displacement. The generated route does not say l
 the file; keyed exactly, it says more. The problem is that it looks like the answer to a
 question it was never asked.
 
-The mandated read is not reliable, and this ADR says so three times over. It is, though, the
-only route that reaches every reader by every tool, and rules do not do that. The decision
-to keep it turns on the two failure modes not overlapping. A reader who skips the index
-knows they skipped it. A reader served a rule cannot tell that they were served anything
-less than everything.
+The mandated read is not reliable. It is, though, the only route that reaches every reader
+by every tool, and rules do not do that. The decision to keep it turns on the two failure
+modes not overlapping. A reader who skips the index knows they skipped it. A reader served a
+rule cannot tell that they were served anything less than everything.
 
 The row-free variant escapes all of that, because a rule saying only "run the lookup, read
 the index" cannot be mistaken for an answer. It is declined on a smaller ground. What it
-carries already sits in `AGENTS.md`, which is in context from the start, so it gains
-salience at the cost of another generated file to keep matched to `scope`. If salience turns
-out to be what was missing, the row-free variant is the one to use, and the first part of
-this decision to give up.
+carries is already in `AGENTS.md`, which is in context from the start, so it gains salience
+at the cost of another generated file to keep matched to `scope`. If salience turns out to
+be what was missing, the row-free variant is the one to use, and the first part of this
+decision to give up.
 
 ## Consequences
 
@@ -120,15 +119,15 @@ this decision to give up.
 - Because `skills/writing-adrs/` and `.agents/rules/` are in scope, an edit to the skill's
   rule section or to a rules file reports this decision alongside those already binding
   them. `scripts/adr/` is scoped for the generator that would write the rules.
-- 018 keeps its status and gains a Consequences bullet pointing here. Its Option 4 con, that
-  a `summary` says what was decided rather than what to do, stands untouched, because the
+- ADR 018 keeps its status and gains a Consequences bullet pointing here. Its Option 4 con,
+  that a `summary` says what was decided rather than what to do, is unchanged, because the
   bar there was a defence rather than delivery.
 - That is a kind of edit to a settled ADR that [`writing-adrs`][] does not describe:
   correcting a premise that a later measurement falsified, and leaving the reasoning and the
   status alone. Like the workflows described in the skill, the edit strikes the premise in
-  018's body, because that is where a reader of 018 meets it.
-- A repository without the `.claude/rules` symlink, which 018 found to be required, has no
-  version of this proposal to weigh at all, because rules do not load there.
+  ADR 018's body, because that is where a reader of ADR 018 meets it.
+- A repository without the `.claude/rules` symlink, which ADR 018 found to be required, has
+  no version of this proposal to weigh at all, because rules do not load there.
 
 [ADR 016]: 016-anchor-every-default-path-to-the-module.md
 [ADR 018]: 018-admit-a-path-scoped-rule-as-an-archival-defence.md

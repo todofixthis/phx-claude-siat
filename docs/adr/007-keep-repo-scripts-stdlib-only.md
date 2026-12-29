@@ -12,8 +12,8 @@ superseded-by: 35
 
 ## Context
 
-> **Amended by [ADR 011][].** The stdlib-only decision below stands unchanged. Four things
-> no longer hold. Scripts now run as `python3 -m scripts.<area>.<name>`. `scripts/` is a
+> **Amended by [ADR 011][].** The stdlib-only decision below is unchanged. Four things no
+> longer hold. Scripts now run as `python3 -m scripts.<area>.<name>`. `scripts/` is a
 > package. One shared frontmatter parser replaces the copy adapted per directory. And
 > `scripts/adr` now has tests. Read any statement below that describes these as they were
 > as history, not guidance.
@@ -32,8 +32,8 @@ root. None declares a dependency, and the repo root has no `pyproject.toml`.
 [ADR 006][] already reasons from that constraint. It chose `tomllib` because `tomllib` is
 standard library, and rejected alternatives that needed "a dependency the repo lacks".
 [ADR 005][] already accepts one of the constraint's costs, the flat-frontmatter parser
-adapted between [`adr.py`][] and [`validate_manifests.py`][]. Neither ADR states the
-constraint itself. So each new script decides it again, and the first script to answer
+adapted between [`adr.py`][] and [`validate_manifests.py`][]. The two ADRs do not state
+the constraint itself. So each new script decides it again, and the first script to answer
 "add a dependency" answers for everyone.
 
 The cost is real and growing. [`semver`][] would replace hand-written version regexes.
@@ -67,7 +67,7 @@ Give each script a [PEP 723][] header and run it as `uv run scripts/ci/foo.py`.
 
 **Pros:** Scripts get real libraries with no root project and no shared lockfile. This
 repo already brings `uv` in through `creative-commits`.
-**Cons:** Every caller changes from `python3` to `uv run`. Dependencies live in a per-file
+**Cons:** Every caller changes from `python3` to `uv run`. Dependencies are in a per-file
 comment block, not in the project manifest a developer checks first. Renovate reads inline
 metadata through its separate `pep723` manager, so [`renovate.json`][] would have to add
 that manager to its `enabledManagers` allowlist.
@@ -79,7 +79,7 @@ failure one level down. This option brings it back at the dependency level.
 
 Give the root a `pyproject.toml` and lockfile.
 
-**Pros:** One manifest sits where developers expect it, the existing Renovate configuration
+**Pros:** One manifest is where developers expect it, the existing Renovate configuration
 already covers it, and one lock gives scripts that share a library the same version.
 **Cons:** Every caller changes from `python3` to `uv run`, and a root venv sits alongside
 the skill packages' own venvs.
@@ -163,11 +163,11 @@ precedent for recording one.
 
 - 2026-08-10: assessed while designing [ADR 013][]'s `scope` field, and **not fired**.
   `scope_matches()` compares string prefixes. `scope_problems()` recognises `*`, `?` and
-  `[` to reject glob-shaped entries, not to interpret them. Neither function parses. An
-  early ADR 013 draft did justify rejecting globs by this decision, saying that matching
-  one would mean hand-parsing a grammar the repo does not define. That was false, because
-  `fnmatch` is standard library. The draft dropped the justification, and ADR 013 now
-  rests on its own reasons.
+  `[` to reject glob-shaped entries, not to interpret them. The two functions do not
+  parse. An early ADR 013 draft did justify rejecting globs by this decision, saying that
+  matching one would mean hand-parsing a grammar the repo does not define. That was false,
+  because `fnmatch` is standard library. The draft dropped the justification, and ADR 013
+  now rests on its own reasons.
 - 2026-09-03: question 1 **fired**. Question 2 still answers no. The trigger reads "a
   second script hand-parses a grammar this repo does not define", and the first such
   script is `validate_manifests.py`'s substring match. The second is
@@ -179,7 +179,7 @@ precedent for recording one.
   `scope`'s grammar is this repo's own invention, so rejecting there is definitional.
   `RE_YAML_INDICATOR`'s character class, by contrast, is a hand-written approximation of
   someone else's plain-scalar rules, wrong on exactly the inputs nobody tried. The
-  packaged skill could take PyYAML on its own. But `scripts/` reaches the parser by
+  packaged skill could take PyYAML on its own, but `scripts/` reaches the parser by
   symlink and would import PyYAML too, which this decision forbids. The answer prescribed
   by this decision is a root project, and the monorepo backlog item this repository
   carried at the time went on to become ADR 031. No amendment banner yet. ADR 011's

@@ -21,8 +21,8 @@ three claims:
 ## Why it is still worth doing
 
 The session that wrote ADR 040 picked a held-out set, then let four of its seven cases shape
-the skill's wording, and wrote the maintainer's replies itself with hindsight. Neither
-fault was flagged. Pass 1 on ADR 040 found both, so a second replay was needed. That
+the skill's wording, and wrote the maintainer's replies itself with hindsight. The two
+faults were not flagged. Pass 1 on ADR 040 found both, so a second replay was needed. That
 replay changed the result from "6 of 7 against 2 of 7" to one thin gain in six. The same
 session then misreported draft lengths by summing by blind label.
 

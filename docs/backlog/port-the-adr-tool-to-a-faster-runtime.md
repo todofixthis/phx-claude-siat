@@ -10,7 +10,7 @@ Port the ADR tool to a runtime that starts faster than CPython, and decide in an
 runtime to use and how it reaches consumers. The tool is `adr.py`, `hook.py`, and the
 parser `frontmatter.py`, all under [`skills/writing-adrs/`][].
 
-ADR 034 and [ADR 035][] are implemented. ADR 034's Revisit watch holds the per-event and
+ADR 034 and [ADR 035][] are implemented. ADR 034's Revisit watch records the per-event and
 per-turn figures measured then, on 2026-10-13, and those figures are this item's baseline.
 
 The new ADR replaces only ADR 034's delivery: the venv, `uv`, and the launcher. It keeps
@@ -19,9 +19,10 @@ keeps three things:
 
 - YAML decides every value with no type resolution, so `yes`, `34`, and an ISO date stay
   strings.
-- The line-level rules stand: one field per line, no block scalar, and no duplicate key.
-- The turn budget and the 1 s p95 ceiling stand. [ADR 025][] cites them, and they must
-  stay recorded somewhere.
+- The line-level rules are unchanged: one field per line, no block scalar, and no
+  duplicate key.
+- The turn budget and the 1 s p95 ceiling are unchanged. [ADR 025][] cites them, and they
+  must stay recorded somewhere.
 
 ADR 034's two `uv`-only revisit conditions lapse with `uv` and are not carried over. They
 are a consumer without `uv`, and Claude Code installing Python dependencies itself.

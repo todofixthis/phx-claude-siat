@@ -114,8 +114,8 @@ decision is not relitigated. The decisions binding a file arrive in context the 
 time you touch it. Record a new decision with the phx:writing-adrs skill.
 ```
 
-The corpus has no faults, so the hook does not say anything else and the human does not
-see anything.
+The corpus has no faults, so the hook does not return anything else and the human does
+not see anything.
 
 ### 2. The agent reads `skills/writing-adrs/hook.py`
 
@@ -135,7 +135,7 @@ Also binding, by number and path: 026 [docs/adr/026-report-findings-by-delta-fro
 ```
 
 Each row gives the decision's number, status, title, one-line summary, the condition that
-would reopen it (`Revisit when: …`, where it has one), and its file. The hook records
+would reopen it (`Revisit when: …`, if it has one), and its file. The hook records
 only the ten rows shown in full as delivered.
 
 ### 3. The agent reads the same file again
@@ -155,15 +155,15 @@ docs/adr/INDEX.md before proposing an architectural or tooling change:
 From here on, the main thread does not receive any of these fourteen again, whatever path
 it touches:
 
-- `Read pyproject.toml` (bound only by 031, already delivered): no context.
+- `Read pyproject.toml` (bound only by ADR 031, already delivered): no context.
 - `Bash: uv run --directory skills/writing-adrs pytest -q`: no context. A path in a
   shell command counts as touched, but everything that binds `skills/writing-adrs/` has
   already arrived.
 
 ### 4. A subagent starts and reads `pyproject.toml`
 
-The subagent receives the standing note from step 1, then its own copy of 031, even though
-the main thread already holds 031:
+The subagent receives the standing note from step 1, then its own copy of ADR 031, even
+though the main thread already holds ADR 031:
 
 ```text
 Decisions binding pyproject.toml — these paths, not the whole corpus; read
@@ -249,9 +249,9 @@ second does not bind any path.
   hooks change what the agent does next.
 - **A crashing hook** reports the error once per session as context, then stays silent.
 - **No `uv`.** If an earlier session already synced this plugin version's environment,
-  every hook runs from it as usual, `SessionStart` included. Only a plugin update needs uv
-  again. With no synced environment, `SessionStart` says once that the ADR checks are off
-  until uv is installed, and every other event stays silent.
+  every hook runs from it as usual, including `SessionStart`. Only a plugin update needs
+  uv again. With no synced environment, `SessionStart` says once that the ADR checks are
+  off until uv is installed, and every other event stays silent.
 - **Offline first session.** The first session after a plugin update syncs the tool's
   environment, which needs network access. If the sync fails, `SessionStart` says once
   that it could not build the environment, and every other event stays silent. The next
@@ -269,8 +269,8 @@ second does not bind any path.
   re-syncs with the marker left in place, because a version's lock never changes, and a
   failed sync removes the marker. A checkout's lock can change, so a checkout's own venv
   is unmarked for the whole re-sync instead. The next `SessionStart` completes an
-  unfinished build. So does any of the skill's own `adr.sh` commands, which rebuild the
-  environment where the marker is missing.
+  unfinished build. So does any of the skill's `adr.sh` commands, which rebuild the
+  environment if the marker is missing.
 - **Parallel calls** share the state file under a lock. A call that can't get the lock
   within about a second stays silent rather than delay the tool.
 - **Old state files** are pruned after 30 days, at session start.

@@ -20,20 +20,20 @@ from `nz-english`, whose only edit is a rename, "the thing the skill says kills 
 takes over the deterministic halves of the skill's workflows: setting `status: Superseded`
 and `superseded-by`, setting `revisit-discharged-by`, and renumbering a file with its
 heading and every peer field that holds the old number. These are the edits the skill
-warns against by hand, twice over (`13`, "never `013`"). Read literally, 017 forbids all
-of them.
+warns against by hand, twice over (`13`, "never `013`"). Read literally, ADR 017 forbids
+all of them.
 
 The tool also needs the frontmatter parser. [ADR 011][] put the parser in
 [`frontmatter.py`][] so that `scripts/adr` and `scripts/ci` would stop keeping adapted
 copies. A skill resolves its bundled files relative to its own directory ([ADR 003][]), so
-the parser must sit inside the skill. `validate_manifests.py` still needs it from
+the parser must be inside the skill. `validate_manifests.py` still needs it from
 `scripts/`.
 
 ## Options
 
 ### Option 1: Do nothing
 
-Keep 017's clause as written. The tool reports, and the agent edits.
+Keep ADR 017's clause as written. The tool reports, and the agent edits.
 
 **Pros:** One rule covers every shipped tool, and a tool cannot overwrite a consumer's
 file.
@@ -70,14 +70,14 @@ Let the tool make every edit specified by a workflow step, prose included.
 
 **Pros:** Each workflow becomes one command.
 **Cons:** Body text has no single right form. A tool that edits it either rewrites the
-agent's words or leaves a machine's words behind. The failure that 017 identified for
+agent's words or leaves a machine's words behind. The failure that ADR 017 identified for
 renames returns.
 **Risks:** A tool reads a consumer's paragraph as a pattern and rewrites it.
 
 ## Decision
 
-Option 2. 017's clause protected a consumer's prose from a tool with a pattern and a
-rename, and that protection stands. The clause did not need to protect a file the tool
+Option 2. ADR 017's clause protected a consumer's prose from a tool with a pattern and a
+rename, and that protection still holds. The clause did not need to protect a file the tool
 generates, a field with one right value given the command, or text the agent handed to the
 tool. In each of these there is one right value and the tool knows it, so the agent typing
 it adds only error. The line falls at the sentence the agent wrote, because that is where
@@ -87,8 +87,9 @@ a single right answer stops.
 
 There were three ways to give the skill and `scripts/` the same parser.
 
-A copy in each place, held identical by a test, would extend 017's prose-to-code coupling
-to a copy-to-copy coupling. It would also bring back the duplication retired by ADR 011.
+A copy in each place, held identical by a test, would extend ADR 017's prose-to-code
+coupling to a copy-to-copy coupling. It would also bring back the duplication retired by
+ADR 011.
 
 Importing across the boundary by path is the shape of ADR 011's rejected Option 4. ADR 011
 rejected it because a script's imports would depend on how the script was invoked. Here
@@ -98,9 +99,8 @@ A symlink, `scripts/frontmatter.py` pointing into the skill, keeps one file and 
 test. It follows a convention the repository already uses for `CLAUDE.md`, `.claude/rules`
 and `.claude/skills`.
 
-The symlink is chosen. The file lives under `skills/`, so its docstring lists the
-constraints it serves rather than ADR numbers, as `AGENTS.md` requires of anything that
-ships.
+The symlink is chosen. The file is under `skills/`, so its docstring lists the constraints
+it serves rather than ADR numbers, as `AGENTS.md` requires of anything that ships.
 
 ## Consequences
 
@@ -111,9 +111,9 @@ ships.
 - The tool regenerates the index behind the agent only after the agent's own edit under
   `docs/adr/`, or from a command the agent ran. The hook that checks after a shell command
   reports and does not write.
-- `scripts/frontmatter.py` is a symlink, so a parser fix lands in the skill and ships.
-  `python3 -m scripts.ci.validate_manifests` imports it unchanged. The move rewrites the
-  module docstring, which today cites an ADR number.
+- `scripts/frontmatter.py` is a symlink, so a parser fix is made in the skill and
+  ships. `python3 -m scripts.ci.validate_manifests` imports it unchanged. The move
+  rewrites the module docstring, which today cites an ADR number.
 - The scope lists `skills/` and `.agents/skills/`, the paths bound by ADR 017, because
   every skill's tool is under the rule. It also lists the symlink, because replacing the
   symlink with a file is the breach.

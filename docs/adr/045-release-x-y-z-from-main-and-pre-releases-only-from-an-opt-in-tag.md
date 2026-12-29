@@ -36,9 +36,9 @@ So a tag reaches only the people who name it, and `main` and `develop` need no c
 
 ## Options
 
-A tester who names a tag or a commit stays on it under Options 2 and 4: neither the next
-pre-release nor the final release arrives by itself. Pi and OpenCode behave the same way
-under every option, so this ranks only Option 3, below.
+A tester who names a tag or a commit stays on it under Options 2 and 4: the tester does
+not receive the next pre-release or the final release automatically. Pi and OpenCode
+behave the same way under every option, so this ranks only Option 3, below.
 
 ### Option 1: Do nothing
 
@@ -58,7 +58,7 @@ marked as a pre-release.
 marketplace before adding the pre-release, and again to go back. Removing it uninstalls
 the plugin and deletes its data directory, which today holds the environment and
 per-session state, both rebuilt.
-**Risks:** No workflow runs on a tag, so only the releaser's own checks are run before a
+**Risks:** No workflow runs on a tag, so only the releaser's own checks run before a
 pre-release. A published tag cannot be moved or deleted.
 
 ### Option 3: Keep a pre-release branch whose entry pins itself
@@ -94,10 +94,10 @@ release would then edit two places that can disagree. A pre-release's two edits 
 by one script, on a commit that is not on any branch. On every branch the entry still pins
 `main`.
 
-The rest of ADR 008 stands, restated here. Anything on `main` is the current release for
-everyone, so `main` takes `X.Y.Z` alone, and a changelog heading or `plugin.json` version
-of any other shape fails on the pull request. Build metadata stays out of every version, a
-pre-release's included, because it never identifies a distinct release.
+The rest of ADR 008 carries forward, restated here. Anything on `main` is the current release
+for everyone, so `main` takes `X.Y.Z` alone, and a changelog heading or `plugin.json`
+version of any other shape fails on the pull request. Build metadata stays out of every
+version, including a pre-release's, because it never identifies a distinct release.
 
 A pre-release is numbered `X.Y.Z-LABELN`, where `LABEL` is `alpha`, `beta` or `rc`,
 `X.Y.Z` is the version its changes would be released as and `N` counts from 1 and follows
@@ -112,7 +112,7 @@ pre-release is cut only from the tip of `origin/develop`, where work arrives thr
 - The [`releasing`][] skill gains the pre-release procedure, including the checks that
   `gate` would otherwise run, and the maintainer confirms the version and the notes
   before the tag is pushed.
-- A pre-release's notes live in its GitHub Release alone. `CHANGELOG.md` records released
+- A pre-release's notes are in its GitHub Release alone. `CHANGELOG.md` records released
   versions ([ADR 002][]), and the final release's notes still cover the whole range since
   `main`.
 - The pre-release commit fails [`validate_manifests.py`][] on both its version and its
@@ -123,7 +123,7 @@ pre-release is cut only from the tip of `origin/develop`, where work arrives thr
 - If later work on `develop` turns out to be breaking, the release that follows takes a
   higher number than its pre-release did, and that pre-release's `X.Y.Z` is never released.
 - Two checks and their tests spell the version rule out. They cite this ADR, and
-  [`versions.py`][] still holds the one pattern shared by both checks.
+  [`versions.py`][] still contains the pattern shared by both checks.
 
 [ADR 002]: 002-generate-changelog-at-release.md
 [ADR 008]: 008-release-only-x-y-z-versions.md

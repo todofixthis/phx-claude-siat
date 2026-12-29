@@ -12,7 +12,7 @@ only to the debug log. `hook.py` always exits 0, so the agent never sees that li
 the hook. In a fixture corpus with two files numbered 003, three `hook.py` runs on one path
 printed the warning to stderr three times and put none of it in stdout.
 
-The fault itself is not silent. `inspect()` reports it as a finding. `SessionStart` reports
+The fault itself is not lost. `inspect()` reports it as a finding. `SessionStart` reports
 that finding at baseline, with a `systemMessage` to the human. `PostToolBatch` reports it
 when it appears mid-session, and `Stop` raises it once more (ADR 026). A fixture run
 confirmed the baseline and mid-session cases. What is lost is which paths are affected. An

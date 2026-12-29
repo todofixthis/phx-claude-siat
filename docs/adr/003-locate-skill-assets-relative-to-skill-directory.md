@@ -63,7 +63,7 @@ only approximates it.
 ### Option 4: Publish the seed tool and invoke it by name
 
 Publish the package and run `uvx --from creative-commits==<version> emoji-seed`, which
-removes the path. The version pin lives in `SKILL.md`.
+removes the path. The version pin is in `SKILL.md`.
 
 **Pros:** There is no path to resolve. A version pin ties text to code more tightly than a
 base directory does, and any change to the pin shows in a diff.
@@ -83,13 +83,14 @@ pointer more often only shrinks the window.
 Publishing the tool closes the gap at least as firmly, and arguably more so, because a
 diff shows a version pin but not a base directory. We rejected it because of its cost.
 Its correctness was not the reason. It needs a second release lifecycle and a public
-identity for a forty-line internal script. That is the maintenance burden [001][] declined
-while there is one plugin, and it is a high price for a fault that hasn't yet caused harm.
+identity for a forty-line internal script. That is the maintenance burden ADR [001][]
+declined while there is one plugin, and it is a high price for a fault that hasn't yet
+caused harm.
 
-Option 2's cost is real, and we accept it for two reasons. First, [superpowers][] uses
-the same mechanism wherever its skills bundle runnable assets. Second, a wrong or
-unsubstituted path usually fails at once and visibly, whereas the pointer failed silently
-and ran the wrong code to a successful exit. "Usually" leaves a residual risk open.
+We accept Option 2's cost for two reasons. First, [superpowers][] uses the same mechanism
+wherever its skills bundle runnable assets. Second, a wrong or unsubstituted path usually
+fails at once and visibly, whereas the pointer failed with no error and ran the wrong
+code to a successful exit. "Usually" leaves a residual risk open.
 
 ## Consequences
 
@@ -106,7 +107,7 @@ and ran the wrong code to a successful exit. "Usually" leaves a residual risk op
   from this decision. A move to `uv run --script` with inline metadata would remove them,
   and that is a separate decision. (The cache already had to be writable. The pointer
   addressed that too.)
-- One silent failure remains: a substitution that is plausible but wrong. The working
+- One unreported failure remains: a substitution that is plausible but wrong. The working
   tree and each cached version hold a copy of the skill at a guessable path, so an agent
   that substitutes the wrong one still finds a real directory and exits 0. A maintainer's
   machine holds all the copies at once, so it is the most exposed.

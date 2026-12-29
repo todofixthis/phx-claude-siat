@@ -52,9 +52,9 @@ the search that would have found it reported clean.
 ### Option 2: Ship a stdlib tool with the skill (Accepted)
 
 A [`scan.py`][] beside `SKILL.md`, standard library only, invoked as
-`python3 <skilldir>/scan.py`. It **reports but never edits**. The substitution table becomes data
-in [`table.py`][], and the patterns, the noise classification, and the guard characters
-all derive from that data.
+`python3 <skilldir>/scan.py`. It **reports but never edits**. The substitution table
+becomes data in [`table.py`][], and the patterns, the noise classification, and the guard
+characters all derive from that data.
 
 **Pros:** The hazards disappear by construction. There is no shell quoting, no missing
 path, and no exit code to swallow. Discovery through `git ls-files -co --exclude-standard`
@@ -89,12 +89,13 @@ would catch US spellings that a seventeen-row table structurally cannot. This sk
 that weakness in its own words.
 
 Vale *can* see the identifiers defined by a repository, through Views with
-`engine: tree-sitter` and an `expr` query, so the rejection is not a claim about capability. Vale
-ships grammars for 27 languages and extracts only comments by default, so identifiers need
-a query written per language. A language outside that set, such as shell, YAML, TOML,
-Dockerfile, SQL, or [Kotlin][#1125], does not get a query at all, because there is no
-grammar to write one against. Upstream development continues. [#884][] asked to lint more
-than comments and was closed in favour of [#769][], which was completed in June 2025.
+`engine: tree-sitter` and an `expr` query, so the rejection is not a claim about
+capability. Vale ships grammars for 27 languages and extracts only comments by default, so
+identifiers need a query written per language. A language outside that set, such as shell,
+YAML, TOML, Dockerfile, SQL, or [Kotlin][#1125], does not get a query at all, because
+there is no grammar to write one against. Upstream development continues. [#884][] asked
+to lint more than comments and was closed in favour of [#769][], which was completed in
+June 2025.
 
 **Pros:** All of the above, plus a maintained upstream, a dictionary that reaches words
 that an enumerated table cannot, and no word list of ours to keep.
@@ -120,12 +121,12 @@ than edits. Wherever the skill's prose and the code encode the same thing, a tes
 when they drift.** The no-install clause is not decoration. It is what makes a skill
 usable on first invocation in a fresh checkout.
 
-That clause is comparative, not absolute, and this ADR should not pretend otherwise. A
-machine with no `python3` cannot run this skill either. The difference is one of degree
-and shape. `python3` is on most developer machines and needs no setup per repository.
-Vale needs a Go binary *and* a `StylesPath` *and* a `vale sync` before the first run, and
-someone must redo the last two in every checkout. A Vale advocate can fairly claim the
-first half of that comparison, but not the second.
+That clause is comparative, not absolute. A machine with no `python3` cannot run this
+skill either. The difference is one of degree and shape. `python3` is on most developer
+machines and needs no setup per repository. Vale needs a Go binary *and* a `StylesPath`
+*and* a `vale sync` before the first run, and someone must redo the last two in every
+checkout. A Vale advocate can fairly claim the first half of that comparison, but not the
+second.
 
 Vale is rejected for the *shape* of its silence. That Vale is silent at all is not the
 reason. Both options are silent about what they do not cover. The bundled tool does not
@@ -161,10 +162,10 @@ the matrix satisfies it.
 ## Consequences
 
 - The skill is a breaking change for its callers, because it now requires `python3` and a
-  file that ships beside it. Where the tool cannot run, the skill says to stop and
+  file that ships beside it. If the tool cannot run, the skill says to stop and
   escalate, not to improvise the searches back. The deleted commands encoded a guard and a
   noise list that a typed command will not.
-- `[tool.autohooks]` in a second `pyproject.toml` is now load-bearing in the same way the
+- `[tool.autohooks]` in a second `pyproject.toml` is now required in the same way the
   first one is. The matrix values in `pr.yml` must stay full paths, because the manifest
   check looks for each skill directory as a plain substring of the workflow.
 - A change to either skill that ships tooling now runs both matrix legs. That is cheap,
@@ -173,7 +174,7 @@ the matrix satisfies it.
   on it. `colorist` and `behaviorist` sit inside the skill's noise section and are *real*
   hits. An implementer who copied that section wholesale would ship the miss that the
   skill treats as the serious direction.
-- **The `-og` blind spot closes, and it is the one place the tool is not a faithful port.**
+- **The `-og` blind spot closes, and it is the only place the tool is not a faithful port.**
   The hand-run searches were case-insensitive throughout, so their guard excluded a
   following `U` as well as a `u`. A camel-cased `dialogUrl` reached no search at all. The
   skill had to document that permanent miss and ask for a check by hand. Scoping the flag
@@ -185,13 +186,13 @@ the matrix satisfies it.
   `--self-check` runs the patterns over the bundled controls. Its reach is narrower than
   it looks, and the skill says so. `--self-check` bypasses discovery, so it proves the
   patterns fire but does not say whether the sweep reached any files.
-- **The word list is ours to maintain, permanently.** It holds seventeen rows, thirty
+- **We maintain the word list, permanently.** It holds seventeen rows, thirty
   enumerated `-our` words, thirteen `-og`, eleven `-re`, and a noise list of about sixty.
   There is no upstream to inherit from, and every addition is an edit in two places,
   enforced by the coupling test. Option 3's dictionary would have avoided this cost.
-- **`SKILL.md`'s table format is load-bearing.** The coupling test parses the table, so
+- **`SKILL.md`'s table format is required.** The coupling test parses the table, so
   reformatting or moving it breaks the suite. `[tool.autohooks]` and the workflow's matrix
-  paths were already load-bearing in the same way.
+  paths were already required in the same way.
 - **Discovery inherits `.gitignore`'s blind spot.** Honouring `.gitignore` keeps
   `node_modules` out, and it also means a tree whose content is ignored sweeps almost
   nothing. Reading zero files is now an error instead of a clean result. A tree that yields
@@ -203,7 +204,7 @@ the matrix satisfies it.
 - [ADR 023][] narrows the "reports rather than edits" clause. A shipped tool may write what
   it wholly owns: a generated index, a field with one right value given the command, its
   own template, and text the agent passed it. It never writes a sentence the agent wrote.
-  The other two clauses stand as written.
+  The other two clauses are unchanged.
 - [ADR 038][] supersedes ADR 023 and admits one more kind of write: an edit to a
   consumer's file that the agent specified verbatim and the tool puts back before it
   exits.
@@ -215,13 +216,13 @@ the matrix satisfies it.
 ## Revisit watch
 
 - 2026-09-02: [ADR 022][] shipped tooling with `writing-adrs`. The condition was met, and
-  the decision stands. ADR 022's drift test couples a template and field names, a shape
-  that `nz-english`'s table test does not share, so there is still nothing common to lift.
-  The condition stays live for the next skill.
+  the decision is unchanged. ADR 022's drift test couples a template and field names, a
+  shape that `nz-english`'s table test does not share, so there is still nothing common to
+  lift. The condition stays live for the next skill.
 - 2026-12-01: `mutation-testing` shipped tooling, [`mutate.py`][]. The condition was met,
-  and the decision stands. Its drift test couples the verdict words the tool prints, its
-  limits (the timeout, the memory cap, the Python floor and the caches it handles), its
-  recovery flags, and one bullet per exit code. Each is a constant that `SKILL.md` must
+  and the decision is unchanged. Its drift test couples the verdict words the tool prints,
+  its limits (the timeout, the memory cap, the Python floor and the caches it handles),
+  its recovery flags, and one bullet per exit code. Each is a constant that `SKILL.md` must
   state, so the test is a substring check per constant. The three per-skill tests still do
   not share a shape worth lifting. `nz-english` parses a table, `writing-adrs` parses a
   fenced template and command lines, and this one looks for words. What they have in

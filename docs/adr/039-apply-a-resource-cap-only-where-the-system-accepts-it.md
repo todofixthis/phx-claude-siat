@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-14
 scope: [.agents/skills/, scripts/, skills/]
-summary: A tool that sets a kernel resource limit on a child process sets each cap in the child, no higher than the hard limit inherited by the child, and first probes any cap a supported platform is known to reject, through that same call and with a program known to run under the cap's value; where the system rejects a cap the tool's result does not depend on, the tool runs without it, says so once and documents it, where its result does depend on the cap it refuses, identifying the cap and the platform, and it does not put another mechanism in a dropped cap's place without a new ADR. The mutation tool caps CPU time everywhere and address space where accepted, and supports Linux and macOS.
+summary: A tool that sets a kernel resource limit on a child process sets each cap in the child, no higher than the hard limit inherited by the child, and first probes any cap a supported platform is known to reject, through that same call and with a program known to run under the cap's value; if the system rejects a cap the tool's result does not depend on, the tool runs without it, says so once and documents it, and if its result does depend on the cap, it refuses, identifying the cap and the platform, and it does not put another mechanism in a dropped cap's place without a new ADR. The mutation tool caps CPU time everywhere and address space where accepted, and supports Linux and macOS.
 revisit-when: A run without a rejected cap leaves a host unusable or the mutation tool's file mutated; a platform rejects a cap that no tool probes, the CPU cap included; a real run on macOS contradicts the stubbed behaviour, with the probe passing there or a run giving no verdict; macOS gains a kernel memory limit an unprivileged process can set.
 ---
 
@@ -25,8 +25,8 @@ guard can make the suite allocate without end. So [`bound_child`][] caps the com
 the child, after the fork and before the exec: its address space at 2 GiB
 ([`RLIMIT_AS`][]) and its CPU time at 600 seconds ([`RLIMIT_CPU`][]). On Linux, a suite
 that reaches the address-space cap gets `MemoryError`, its tests fail, and the run reports
-CAUGHT. The tool sees any kill of the test command, a `SIGKILL` included, and puts the file
-back. The file stays mutated only where the tool itself is killed, and then the caller
+CAUGHT. The tool sees any kill of the test command, including a `SIGKILL`, and puts the
+file back. The file stays mutated only if the tool itself is killed, and then the caller
 restores it from the ref, as [ADR 038][] describes.
 
 macOS rejects the address-space cap. [The backlog file on generalising the tool][] records,
@@ -58,9 +58,9 @@ platforms:
 - With the soft and hard CPU limits equal, the cap ends the command with `SIGKILL` on
   Linux and `SIGXCPU` on macOS, so a tool that reads the signal must know both.
 
-The maintainer works on a Mac. While every run there refuses, this repository's own rule
-in [`.agents/rules/testing.md`][], to mutation-test each check before committing it,
-cannot be followed on the maintainer's machine. Separately, a plugin consumer on a Mac
+The maintainer works on a Mac. While every run there refuses, this repository's rule in
+[`.agents/rules/testing.md`][], to mutation-test each check before committing it, cannot
+be followed on the maintainer's machine. Separately, a plugin consumer on a Mac
 cannot use the skill at all, whatever [`SKILL.md`][] tells them.
 
 The mutation tool is POSIX-only. Windows has no `resource` module, so the import fails
@@ -72,7 +72,7 @@ tool's supported platforms are its own decision.
 ## Options
 
 The options differ on one question: whether a bound is required on every platform a tool
-runs on, where the tool's result is correct without that bound. Each is described through
+runs on, if the tool's result is correct without that bound. Each is described through
 the mutation tool's memory cap, the one case measured.
 
 ### Option 1: Do nothing
@@ -88,12 +88,12 @@ because the refusal blames the command.
 ### Option 2: No bound required: apply a cap only where the system accepts it (Accepted)
 
 Before the baseline, [`memory_cap_applies`][] starts a throwaway child through the same
-`bound_child` call that the test command gets, address-space cap included. If that
+`bound_child` call that the test command gets, including the address-space cap. If that
 child exits 0, both runs get both caps. If it fails, the tool starts a second child through
-the same call without the cap. The cap is dropped only where that second child exits 0,
+the same call without the cap. The cap is dropped only if that second child exits 0,
 because then the cap alone is what failed. Any other failure keeps the cap, and the
 baseline's own refusal reports the real fault. Each probe child is killed after 30 seconds
-and then counts as failed. Where the cap is dropped, both runs get only the CPU cap, and
+and then counts as failed. If the cap is dropped, both runs get only the CPU cap, and
 the tool prints one line on stderr to say that the test command runs without a cap on
 address space.
 
@@ -111,8 +111,8 @@ short-lived children.
 **Risks:** On macOS, a mutation that allocates without end can make the host thrash until
 the tool's 300-second time limit stops the test command's process group. Less likely, the
 tool itself is killed, by the system or by a user stopping a host that no longer responds.
-The file then stays mutated, and the caller restores it from the ref. Neither risk has been
-measured on macOS.
+The file then stays mutated, and the caller restores it from the ref. The two risks have
+not been measured on macOS.
 
 ### Option 3: Bound required, by a second mechanism: a footprint watchdog
 
@@ -140,26 +140,26 @@ The tool detects macOS and refuses with a message that says the platform is not 
 **Cons:** The tool still cannot run on macOS, although the measured runs gave verdicts there
 once the cap was removed.
 
-**Risks:** Mac users, the maintainer included, skip the mutation step.
+**Risks:** Mac users, including the maintainer, skip the mutation step.
 
 ## Decision
 
 Option 2, as a rule for every tool in this repository that caps a child process:
 
 1. Set each cap in the child, after the fork and before the exec, never in the tool.
-   Lower it first to the hard limit inherited by the child, where that is lower.
+   Lower it first to the hard limit inherited by the child, if that is lower.
 2. Before the real run, probe any cap that a supported platform is known to reject. The
    probe is a throwaway child that goes through the same call the real command gets. Its
    program must be one known to run under the cap's value, so that a probe which fails
    means the system rejected the cap and not that the cap was set too low.
-3. Drop a cap only where the probe fails with it and passes without it. Any other failure
+3. Drop a cap only if the probe fails with it and passes without it. Any other failure
    keeps the cap, so the real fault is the one reported.
 4. Say once, where the tool's user will see it, which cap the run goes without, and say it
    in the tool's documentation. The mutation tool prints it on stderr.
 5. Do not put another mechanism in a dropped cap's place without a new ADR.
 
-Rule 3 has one condition. It applies where the cap guards against a failure and the tool's
-result is correct without it. A tool whose result depends on a cap refuses where the probe
+Rule 3 has one condition. It applies if the cap guards against a failure and the tool's
+result is correct without it. A tool whose result depends on a cap refuses if the probe
 shows the system rejects that cap, and the refusal identifies the cap and the platform, not
 the command. No tool here is in that position as of this writing.
 
@@ -179,7 +179,7 @@ building the watchdog needs a new ADR that supersedes this one. The watchdog sta
 backlog file's footprint watchdog item, together with a `pr.yml` job on macOS, deferred
 there.
 
-The rule binds what a tool does, not where the code lives. `bound_child` and the probe stay
+The rule binds what a tool does, not where the code is. `bound_child` and the probe stay
 in `mutate.py`, and no shared module is extracted for one caller. A second tool that needs
 caps decides then whether to share that code.
 
@@ -190,13 +190,13 @@ unsupported. Making the tool run or refuse cleanly there is a revision of this A
 
 - A tool under any path in `scope` that caps a child process follows the five
   rules, and cites this ADR where it sets and where it drops a cap, as `mutate.py` does.
-- A baseline that fails identifies the 2 GiB cap as a likely cause only where the cap was
+- A baseline that fails identifies the 2 GiB cap as a likely cause only if the cap was
   set.
 - `SKILL.md` and the repository README must say that macOS has no memory cap.
 - The fallback in [`child_has_exited`][] for a platform without `os.waitid` stays, and is
   now reachable: Python 3.12 on macOS has no `os.waitid`. The backlog file records two
   effects. The fallback reaps the child, so [`stop_group`][] leaves the child's process
-  group alone, and a process the suite left in that group keeps running. And where the
+  group alone, and a process the suite left in that group keeps running. And if the
   tool's parent ignores `SIGCHLD`, the fallback calls [`Popen.poll()`][], which turns
   `ECHILD` into an exit code of 0, so the tool reads a run whose tests failed as one that
   passed and can report MISSED. The Python floor stays 3.12, and 3.12 on macOS is untested.

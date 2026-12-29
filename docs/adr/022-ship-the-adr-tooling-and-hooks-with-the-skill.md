@@ -16,7 +16,7 @@ reverse lookup from a path to the decisions binding it. It tells a consumer to p
 reference implementation, [`adr.py`][] with its parser and tests, and to strip the
 [`pre-commit`][] wiring that runs it here. Every consumer that wants the checks builds them
 again. A consumer that does not gets a skill whose rules are not enforced. The reverse
-lookup, the half of [ADR 013][] that reaches a reader who did not go looking, does not run
+lookup, the part of [ADR 013][] that reaches a reader who did not go looking, does not run
 on any consumer at all.
 
 ADR 013 accepted two tensions on that basis, and identified the remedy for both as a system
@@ -56,7 +56,7 @@ checks.
 `skills/writing-adrs/` gains the tool. The `phx` plugin's `hooks/hooks.json` wires the tool
 to `SessionStart`, `SubagentStart`, `PreToolUse`, `PostToolBatch`, and `Stop`. Each hook
 line exits before starting Python unless the project's `docs/adr/INDEX.md` opens with the
-tool's own header, so a repository without a managed corpus pays one shell test per event.
+tool's header, so a repository without a managed corpus pays one shell test per event.
 
 **Pros:** It reaches an agent that never invoked the skill, which is the reader ADR 013
 wants. It needs no install step, as [ADR 017][] requires of shipped tooling.
@@ -93,11 +93,11 @@ run different versions of the tool until the consumer bumps the tag.
 This is ADR 021's Option 3: split `writing-adrs` into its own plugin with its own hooks.
 
 **Pros:** A consumer who wants the skills without the hooks can choose, and that choice is
-the one thing Option 2 cannot give them.
+the only thing Option 2 cannot give them.
 **Cons:** [ADR 012][] caps the catalogue at one entry, and makes a second entry an
 architectural change that reopens versioning and the release flow.
 **Risks:** One skill's prose and its code would ship on two release trains. ADR 017 holds
-those two together with a test, and two trains invite exactly that drift.
+those two together with a test, and two trains invite that drift.
 
 ### Option 4: Hooks declared in the skill's frontmatter only
 
@@ -107,7 +107,7 @@ for the session.
 **Pros:** It needs no plugin-level configuration. A repository sees the hooks only after the
 skill has been used in the session.
 **Cons:** An agent editing a bound file in a session that never invoked the skill receives
-nothing. That agent is the whole point.
+nothing, and reaching that agent is the point.
 **Risks:** Delivery that depends on the skill having fired looks like delivery, but is not.
 
 ## Decision
@@ -122,11 +122,11 @@ This repository deletes `scripts/adr/` and calls the shipped tool from its pre-c
 and its `adr` job. It is therefore the first consumer rather than a second implementation.
 
 ADR 017's trigger fires here. It reads: another skill ships tooling, so the per-skill
-coupling assertions want generalising. The trigger leaves 017 standing. This skill's drift
-test couples the Format template and the field names between `SKILL.md` and the tool.
+coupling assertions want generalising. The trigger leaves ADR 017's decision unchanged. This skill's
+drift test couples the Format template and the field names between `SKILL.md` and the tool.
 `nz-english`'s table test does not share that shape, so there is still nothing common to
-lift. The condition stays live on 017 for the next skill, and 017's Revisit watch records
-this reading.
+lift. The condition stays live on ADR 017 for the next skill, and ADR 017's Revisit watch
+records this reading.
 
 ## Consequences
 
@@ -134,10 +134,10 @@ this reading.
   requires of a skill that gains tooling. The `changes` job's `case` arm that selects the
   matrix lists it too, because a matrix leg alone never runs, and the manifest check's
   substring test would not notice. One step runs the `uvx` recipe against the checkout so
-  the recipe cannot rot unnoticed.
+  the recipe cannot go stale unnoticed.
 - `hooks/` at the plugin root is a new kind of shipped artefact.
-- Hook commands run under a POSIX shell and need `python3` on `PATH`. Where it is missing,
-  the `SessionStart` line says so in context, and every other entry exits silently. Windows
+- Hook commands run under a POSIX shell and need `python3` on `PATH`. If it is missing, the
+  `SessionStart` line reports that in context, and every other entry exits silently. Windows
   without Git Bash is out of scope.
 - Deleting `scripts/adr/` leaves dangling the `scope` entries that ADR 013 and [ADR 019][]
   carry for it, and every reference link to `generate_index.py`. The same change corrects
@@ -150,7 +150,7 @@ this reading.
 - The skill has no `allowed-tools` grant. Headless sessions measured on 2026-09-03 showed
   two failures. A skill that carries a grant is denied at invocation. With the invocation
   allowed, the grant still did not pre-approve the `adr.py` command under either rule form.
-  Each command prompts, as `nz-english`'s commands do, and a backlog item holds the retry.
+  Each command prompts, as `nz-english`'s commands do, and a backlog item records the retry.
 
 [ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 005]: 005-mirror-declared-tooling-as-pr-checks.md

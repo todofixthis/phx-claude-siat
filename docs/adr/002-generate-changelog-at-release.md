@@ -11,7 +11,7 @@ summary: Generate each `CHANGELOG.md` entry from history at release time, and do
 
 The release process, run by the `releasing` skill, is gaining a `CHANGELOG.md`. The
 Keep-a-Changelog convention keeps an `[Unreleased]` section that contributors add to as
-work lands. We also have the `phx:writing-release-notes` skill. At release time it
+work is merged. We also have the `phx:writing-release-notes` skill. At release time it
 generates notes from a range's commits, merged PRs, linked issues, and diff, and runs an
 audience-surrogate review over them.
 
@@ -24,16 +24,16 @@ their session, such as "aligns with task 1's invariant".
 
 ### Option 1: Do nothing — maintain an `[Unreleased]` section
 
-Follow Keep-a-Changelog as usual. Contributors add to `[Unreleased]` as work lands, and a
-release renames that section to the new version.
+Follow Keep-a-Changelog as usual. Contributors add to `[Unreleased]` as work is merged,
+and a release renames that section to the new version.
 
-**Pros:** A human-curated place to record intent that can't be reconstructed from
-history, such as a planned deprecation, an embargoed or security note, or a *why* that is
-not captured in any commit or PR.
-**Cons:** Entries written by hand as work lands collect references that only made sense
-in one session, and the draft drifts from what actually shipped.
+**Pros:** A human-curated place to record intent that isn't in the history, such as a
+planned deprecation, an embargoed or security note, or a *why* that is not captured in
+any commit or PR.
+**Cons:** Entries written by hand as work is merged collect references that only made
+sense in one session, and the draft drifts from what actually shipped.
 **Risks:** Note quality depends on every contributor writing a good entry at the time,
-which is exactly where the session-local references get in.
+which is where the session-local references get in.
 
 ### Option 2: Generate each entry at release time (Accepted)
 
@@ -41,7 +41,7 @@ which is exactly where the session-local references get in.
 generates the entry from the range's history, and the `releasing` skill prepends it under
 the new version and date. There is no `[Unreleased]` section.
 
-**Pros:** The history of commits, PRs, and issues is the one source of truth. The entry
+**Pros:** The history of commits, PRs, and issues is the only source of truth. The entry
 is written for its audience.
 **Cons:** There is no running draft of unreleased changes between releases. The *why*
 must already be in commits, PRs, or issues.
@@ -65,11 +65,11 @@ Generate at release time (Option 2). History is already the durable record, and
 `[Unreleased]` draft is redundant. Reconciling two sources, which Option 3 forces, is the
 worst outcome. Generating fresh also sends every entry through the skill's
 audience-surrogate review, which strips the session-local references collected by entries
-written as work lands (Option 1). Option 1 does have a real upside: a place for intent
-that isn't in the history, like a planned deprecation or an embargoed note. A tracking
-issue, or the human at release, serves that better than a standing draft, because the
-skill already follows linked issues. We accept that the notes depend on good commit, PR,
-and issue descriptions, which we want anyway.
+written as work is merged (Option 1). Option 1 does have a real upside: a place for
+intent that isn't in the history, like a planned deprecation or an embargoed note. A
+tracking issue, or the human at release, serves that better than a standing draft,
+because the skill already follows linked issues. We accept that the notes depend on good
+commit, PR, and issue descriptions, which we want anyway.
 
 ## Consequences
 
@@ -77,7 +77,7 @@ and issue descriptions, which we want anyway.
   version's generated entry. There is no `[Unreleased]` section.
 - To see what is unreleased, run `phx:writing-release-notes` over the unreleased range
   (the changes since the last release). There is no maintained draft to answer that.
-- The *why* must live in commit, PR, and issue descriptions. Weak descriptions weaken the
+- The *why* must be in commit, PR, and issue descriptions. Weak descriptions weaken the
   generated notes. Generation also needs that history reachable at release, for example
   with `gh` available. Offline, it falls back to commit messages.
 - This assumes every release runs through `releasing` and `phx:writing-release-notes`. A

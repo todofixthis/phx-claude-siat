@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-09-02
 scope: [hooks/, skills/writing-adrs/]
-summary: A session hook reports a corpus finding — a dangling scope entry, a malformed ADR, a shared number, a stale index — once to the human and the agent where it was already present at session start, and where it arose during the session once when it appears and once more at `Stop`; never on every turn until fixed, and never by blocking.
+summary: A session hook reports a corpus finding — a dangling scope entry, a malformed ADR, a shared number, a stale index — once to the human and the agent if it was already present at session start, and if it arose during the session, once when it appears and once more at `Stop`; never on every turn until fixed, and never by blocking.
 revisit-when: A finding reported at baseline survives three consecutive sessions unfixed, or a consumer's CI cannot gate on the tool and blocking becomes the only enforcement.
 ---
 
@@ -17,7 +17,7 @@ how often.
 
 The answer must avoid two failure modes.
 
-First, ADR 013 prescribes dropping an entry where the rot is real, and asking whether a
+First, ADR 013 prescribes dropping an entry if the rot is real, and asking whether a
 decision that binds nothing should stay `Accepted`. A hook that raises a finding on every
 turn until it closes gets the first half without the second. Deleting the entry is the
 fastest way to stop the noise, and the tool cannot tell such a deletion from a considered
@@ -27,7 +27,7 @@ Second, a repository that already carries a stale entry when the session opens w
 every turn about a fault the agent was never asked to touch. ADR 013's Known Tension #2
 says this is how an advisory dies: people tune it out.
 
-`additionalContext` reaches the agent as a system reminder never shown to the human.
+`additionalContext` reaches the agent as a system reminder that the human never sees.
 `systemMessage` is shown to the user. A `Stop` hook's `additionalContext` continues the
 turn as non-error feedback, under the same eight-continuation cap as a block. Every hook
 that matches an event runs in parallel, and session files are kept for thirty days by
@@ -54,7 +54,7 @@ and so reaches the human.
 **Pros:** Each finding reaches an agent twice and a human at least once. A finding is
 never raised often enough to be worth silencing.
 **Cons:** A finding the agent ignores twice is gone until the next session.
-**Risks:** State lives outside the repository. A lost state file triggers a new baseline,
+**Risks:** State is outside the repository. A lost state file triggers a new baseline,
 which attributes the agent's own open findings to the repository, though the human then
 sees them.
 
@@ -78,11 +78,11 @@ fault is gated, and the hooks do not change that.
 
 ## Consequences
 
-- Session state lives under the plugin's data directory, one file per session. The file
-  holds the baseline and the reported set, keyed by managed root, and the injected rows of
-  [ADR 025][], keyed by agent. A subagent therefore shares the session's baseline and keeps
-  its own context. Hooks run in parallel, so updates take a lock on a sidecar file. Files
-  are pruned after thirty days to match session retention.
+- Session state is under the plugin's data directory, one file per session. The file
+  records the baseline and the reported set, keyed by managed root, and the injected rows
+  of [ADR 025][], keyed by agent. A subagent therefore shares the session's baseline and
+  keeps its own context. Hooks run in parallel, so updates take a lock on a sidecar file.
+  Files are pruned after thirty days to match session retention.
 - A finding is identified by its kind and by the value that would have to change: the
   entry for a dangling scope, the number for a collision, the file for a malformed ADR,
   and the root for a stale index. A renumber therefore does not create a new finding, but

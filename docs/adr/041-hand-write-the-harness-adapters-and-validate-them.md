@@ -30,8 +30,8 @@ and [toolsmith][] is a plugin built with it. The findings below come from everyh
 ## Options
 
 Options 2 to 4 all bring a JavaScript toolchain into CI, and all need hook delivery
-written for OpenCode and Pi ([ADR 042][]), which everyharness does not have. Neither cost
-ranks them. Where the hook code can live does.
+written for OpenCode and Pi ([ADR 042][]), which everyharness does not have. Those two
+costs do not rank the options. Where the hook code can be kept does.
 
 ### Option 1: Do nothing
 
@@ -65,9 +65,9 @@ module beside each generated one, which is most of an adapter.
 `everyharness.yaml` requires a version and writes it into `package.json`, a second place
 for the version that [ADR 001][] keeps in `plugin.json` alone.
 **Risks:** Its modules are built from arrays of JavaScript strings, which are not checked
-against the harness's own types. OpenCode 2.4.3 changed its agent schema, the generated
-plugin stopped working there, and the one-line fix, [everyharness#20][], was opened on
-2026-11-30 and is not on `main`. Its first configuration syntax was dropped with no
+against the harness's types. OpenCode 2.4.3 changed its agent schema, the generated plugin
+stopped working there, and the one-line fix, [everyharness#20][], was opened on 2026-11-30
+and is not on `main`. Its first configuration syntax was dropped with no
 backwards compatibility, on the stated ground that only its author's plugins used it.
 
 ### Option 4: Fork everyharness and trim it to three harnesses
@@ -76,7 +76,7 @@ backwards compatibility, on the stated ground that only its author's plugins use
 **Cons:** A fork cut to three adapters and given hook machinery no longer merges with
 upstream, so it is a copy: about 3,300 lines of TypeScript to own, emitting three files.
 It keeps the string-array generation.
-**Risks:** It gets neither upstream's fixes nor the simplicity of having no generator.
+**Risks:** It does not get upstream's fixes or the simplicity of having no generator.
 
 ## Decision
 
@@ -99,14 +99,14 @@ committed OpenCode module is V1 only.
 
 - `package.json`, `.opencode/plugins/phx.js`, and `.pi/extensions/phx.ts` join the
   repository. An ADR's `scope` cannot list a path that does not exist, so a
-  [backlog item][] holds
-  the additions to this ADR's `scope`, to ADR 001's, and to `pr.yml`'s path filter, which
-  today would skip the manifest check on a change to those files alone.
+  [backlog item][] records the additions to this ADR's `scope`, to ADR 001's, and to
+  `pr.yml`'s path filter, which today would skip the manifest check on a change to those
+  files alone.
 - `validate_manifests.py` gains checks that both modules exist, and that `package.json`
-  names the plugin as `plugin.json` does and carries no version.
-- `package.json` does not carry a version, so ADR 001 stands. The cost falls on Pi users: Pi
-  shows a package's changelog only when that field increases. ADR 001's `revisit-when`
-  gains the condition that would change this.
+  gives the plugin the same name as `plugin.json` does and carries no version.
+- `package.json` does not carry a version, so ADR 001's decision is unchanged. The cost falls on Pi
+  users: Pi shows a package's changelog only when that field increases. ADR 001's
+  `revisit-when` gains the condition that would change this.
 - `.claude-plugin/marketplace.json` stays hand-written, so [ADR 010][]'s pin and its check
   are unchanged.
 - ADR 010's reason applies to the new harnesses: both install from a git source, which
@@ -126,7 +126,7 @@ committed OpenCode module is V1 only.
 - A harness release can break an adapter while every check here passes. Each adapter needs
   a smoke test against the real harness, run on a schedule as well as on pull requests.
   Its shape is open: a test that sees a hook deliver needs a model turn. The backlog item
-  holds that question too.
+  records that question too.
 
 [ADR 001]: 001-co-locate-marketplace-and-plugin.md
 [ADR 005]: 005-mirror-declared-tooling-as-pr-checks.md

@@ -50,7 +50,7 @@ pull-request gate.
 **Cons:** Publishing a release candidate means reopening this decision first.
 **Risks:** The loud failure reaches only headings that are well formed apart from the
 version. A heading malformed in some other way still does not match anything, and the
-extractor still skips it silently, exactly as before.
+extractor still skips it silently, as before.
 
 ### Option 3: Support pre-releases end to end
 
@@ -67,9 +67,9 @@ appears to work while doing the opposite of what it promises.
 
 Restrict releases to `X.Y.Z`. The constraint is not a matter of style. Pre-releases are
 unshippable here because the marketplace cannot serve one selectively, so accepting the
-syntax would only admit versions that must then be refused by the release flow. Build
-metadata is excluded for its own reason. It never identifies a distinct release, so it
-does not belong in a changelog heading, however pre-releases are handled.
+syntax would only admit versions the release flow must then refuse. Build metadata is
+excluded for its own reason. It never identifies a distinct release, so it does not belong
+in a changelog heading, however pre-releases are handled.
 
 **Revisit if** the plugin marketplace gains a pre-release or channel concept, or a release
 otherwise needs to reach a subset of users before everyone. A second catalogue entry does

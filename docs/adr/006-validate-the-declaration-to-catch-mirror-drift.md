@@ -14,7 +14,7 @@ revisit-when: A skill ships a package.json rather than a pyproject.toml.
 mirror in step: someone reads `[tool.autohooks]` and writes the matching job. ADR 005
 deferred what happens when the declaration and the job get out of step.
 
-They get out of step in two ways, and neither reports itself:
+They get out of step in two ways, and both go unreported:
 
 - A skill ships tooling, and no job gates it at all.
 - A gated skill's declaration gains a tool that its job never runs. For example, someone
@@ -22,14 +22,14 @@ They get out of step in two ways, and neither reports itself:
   and `pytest` without any warning.
 
 Both repeat the fault ADR 005 was written against, in a different place: a declaration
-that is never run, decaying unnoticed. ADR 005's own standing rule, that a skill gaining
+that is never run, going stale unnoticed. ADR 005's standing rule, that a skill gaining
 tooling gains matching checks, has the same fault. It is prose, and it binds only a reader
 who finds it.
 
 The force is that trusting prose has already failed in this repo once, recently. The
 inert `[tool.autohooks]` block went unrun for so long that `black` had never run against
 the code it supposedly governed. Enforcing `black` reformatted both files the first time.
-A rule that lives only in a document is what failed, and a document is what ADR 005 added.
+A rule that exists only in a document is what failed, and a document is what ADR 005 added.
 
 ## Options
 
@@ -80,7 +80,7 @@ any generality in it would be a guess.
 ## Decision
 
 Adopt Option 2. Detection gives most of Option 3's value at a small fraction of its cost,
-and cost settles this: a few dozen lines, against a whole subsystem, to serve one package.
+and cost settles this: a few dozen lines, against a subsystem, to serve one package.
 `tomllib` is in the standard library, and the declaration is a flat list of dotted strings,
 so reading it costs almost nothing.
 
@@ -93,10 +93,10 @@ package and generalised the mirror into a matrix instead of making the declarati
 executable. The `package.json` half of the trigger is still live.
 
 We reject Option 1 because of this repo's evidence. Principle is not the reason. Trusting
-prose is exactly what already failed in this repo. It would be a strange ADR that answered
-a decayed declaration with another declaration and expected a different result. The same
-reasoning applies to ADR 005's standing rule, which is why CI now asserts it instead of
-trusting an agent to have read it.
+prose is what already failed in this repo. It would be a strange ADR that answered a stale
+declaration with another declaration and expected a different result. The same reasoning
+applies to ADR 005's standing rule, which is why CI now asserts it instead of trusting an
+agent to have read it.
 
 ## Consequences
 
@@ -111,9 +111,9 @@ trusting an agent to have read it.
   half differs for a skill under `skills/` that ships only a `pyproject.toml`: the
   workflow finds those by a glob, and the check holds each to the uv workspace's members
   exactly. Its test that the workflow still contains the glob is a substring test like
-  the rest.) The check proves a name is
-  present, never that a job runs it. It catches the drift people actually commit, not
-  deliberate evasion.
+  the rest.) The check proves a name is present. It never proves that a job runs it. The
+  check catches the drift people actually commit, but it does not catch deliberate
+  evasion.
 - A tool in `dev` dependencies but missing from `[tool.autohooks]` does not raise
   anything. That follows from ADR 005 making the declaration the specification. By that
   definition, an undeclared tool isn't yet required. So the declaration can list less than

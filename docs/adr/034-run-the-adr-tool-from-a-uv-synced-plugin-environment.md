@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-10-08
 scope: [.claude-plugin/, .githooks/pre-commit, .github/workflows/pr.yml, hooks/, pyproject.toml, uv.lock, scripts/frontmatter.py, skills/writing-adrs/]
-summary: Ship the ADR tool beside the `writing-adrs` skill with PyYAML as a declared dependency parsing all frontmatter through its C loader; a `SessionStart` hook syncs it with `uv` into a per-plugin-version venv under `CLAUDE_PLUGIN_DATA`, and every other hook and the skill's own commands run that venv's `python` directly — not `uv run` per event, not a vendored or hand-written parser, not an optional import, and not a standalone plugin or skill-frontmatter hooks.
+summary: Ship the ADR tool beside the `writing-adrs` skill with PyYAML as a declared dependency parsing all frontmatter through its C loader; a `SessionStart` hook syncs it with `uv` into a per-plugin-version venv under `CLAUDE_PLUGIN_DATA`, and every other hook and the skill's commands run that venv's `python` directly — not `uv run` per event, not a vendored or hand-written parser, not an optional import, and not a standalone plugin or skill-frontmatter hooks.
 revisit-when: A consumer needs the skills without the hooks and Claude Code offers no per-hook opt-out, or the mean hook cost a tool-calling turn incurs exceeds 5% of the median turn, or a hook event's p95 exceeds 1 s, or a consumer is found running the plugin without uv, or Claude Code installs a plugin's Python dependencies itself.
 ---
 
@@ -101,8 +101,8 @@ every run, the `SessionStart` hook runs `uv sync --frozen` for the skill's depen
 alone: the skill's package only, no dev group, and the project itself not installed. It
 syncs them into a venv under `${CLAUDE_PLUGIN_DATA}` named for the plugin version, and
 marks the venv complete only after the sync succeeds. Every other hook runs that venv's
-`python` on the tool's files in place. The skill's own commands go through a launcher
-shipped beside the tool. Wherever the venv is not marked complete, the launcher syncs it
+`python` on the tool's files in place. The skill's commands go through a launcher
+shipped beside the tool. If the venv is not marked complete, the launcher syncs it
 first. That sync lets a repository that is adopting the tool bootstrap, because its hooks
 stay off until `adr.py` writes its first index. `frontmatter.py` loads every block with
 `CBaseLoader`.
@@ -115,13 +115,13 @@ the tree. `uv` provides an interpreter that matches the skill's `requires-python
 **Cons:** Every consumer needs `uv`. The venv's slower start and the import add about
 21 ms to every hook event over ADR 022's figures, for a median near 95 ms on every corpus.
 The first session after each plugin update waits about 2 s here for a resolve. It waits
-longer on a slow network, and far longer where `uv` must first download an interpreter
+longer on a slow network, and far longer if `uv` must first download an interpreter
 that matches the skill's `requires-python`.
 **Risks:** An offline first session gets no venv, and its hooks stay off for that session.
 
 #### Sub-question: how a hook reaches the venv
 
-`uv run` costs 36–38 ms to start for each event, where the venv's own `python` costs
+`uv run` costs 36–38 ms to start for each event, where the venv's `python` costs
 21 ms. With the import, `uv run` puts the median near 107 ms. Both fit the bounds set in
 the Decision, so the 100 ms aspiration ranks them. Per-event hooks never call `uv`. They
 build the venv's path by shell parameter expansion from the plugin version, which is the
@@ -129,7 +129,7 @@ last component of `${CLAUDE_PLUGIN_ROOT}` under the plugin cache. They do not sp
 hashing `uv.lock` to name the venv. A plugin loaded in place from a checkout, as this
 repository loads itself for dogfooding, has no version in its path. In that case the
 hooks, the `SessionStart` sync, and the launcher all use the checkout's own workspace venv
-instead. They tell the two cases apart by whether the tool sits under the plugin cache.
+instead. They tell the two cases apart by whether the tool is under the plugin cache.
 The sync into the workspace venv adds the skill's dependencies with `--inexact`, so it
 does not remove anything installed by the developer's own `uv sync`. It marks the venv
 complete the same way, and creates the venv if it does not exist yet.
@@ -150,7 +150,7 @@ about 102–112 ms. That fits the bounds set in the Decision, but meets or excee
 aspiration. To get under it, the tool would hand to PyYAML only the values that a
 hand-written allowlist cannot prove plain, with a test over generated cases to guard the
 allowlist. A corpus of plain values would then never import PyYAML and would stay near
-ADR 022's 74 ms, as fast as Option 1. Third-party code sits in the tree, outside this
+ADR 022's 74 ms, as fast as Option 1. Third-party code is in the tree, outside this
 repository's lint, format, and spelling checks, with a CI check to tie it to a pinned
 release.
 **Risks:** A vendored copy goes stale between re-vendorings, security fixes included. An
@@ -169,11 +169,11 @@ PyYAML is installed, and fail in a session, or the reverse.
 
 Option 2. The value grammar is YAML's, so YAML's parser should decide every value.
 Option 1 keeps refusing valid YAML, one consumer at a time. Option 4 keeps the bug for
-exactly the consumers who would hit it.
+the consumers who would hit it.
 
 With `uv` accepted, the only advantage of Option 3 is that it avoids the requirement. Both
 options fit the bounds, so the aspiration and the upkeep decide between them. Option 2
-sits under the aspiration. Option 3 without the allowlist meets or exceeds it. With the
+is under the aspiration. Option 3 without the allowlist meets or exceeds it. With the
 allowlist, Option 3 matches the speed of Option 1, but is rejected anyway. Its speed comes
 from this repository's own approximation of the grammar, and removing that approximation
 is the point of this decision. In either form, someone must keep third-party code in step
@@ -191,8 +191,8 @@ show up.
 
 ADR 022's per-event 100 ms answers the wrong question, so it becomes an aspiration. It is
 a median worth aiming at, by analogy with Nielsen and RAIL, and it ranks options that
-both fit the bounds below. Two bounds replace it. Neither counts the first sync after an
-update.
+both fit the bounds below. Two bounds replace it. They do not count the first sync after
+an update.
 
 - **The session budget, watched by the trigger.** The mean hook cost of a tool-calling
   turn stays within 5% of the median turn. That cost is the events in a turn times the
@@ -200,27 +200,27 @@ update.
   literature does not give an aggregate figure, so 5% is a judgement, made on these terms.
   At 1.69 events a turn, today's hooks cost about 1.8% and this decision's about 2.3%.
   Medians stand in for the means until the implementation measures them. So a 2% bound
-  would fire on the status quo. 5% leaves this decision about twice its own cost in
+  would fire on the status quo. 5% leaves this decision about twice its cost in
   headroom. It fires on a model about twice as fast, or at about 3.7 events a turn. A
   higher bound would let hook cost grow unwatched into the normal spread of turn times.
   The median turn is the denominator, which is stricter than the 10.2 s mean, so a long
-  tail of slow turns cannot hide hook cost. And the share is relative, so faster models
-  raise it and fire the trigger without anyone working out a new number.
+  tail of slow turns cannot hide hook cost. The share is relative, so faster models raise
+  it and fire the trigger without anyone working out a new number.
 - **The per-event ceiling.** p95 stays within 1 s, Nielsen's limit for a flow of thought.
   A `pr.yml` check enforces it by timing at least 20 `hook.py` events over this
   repository's corpus. The ceiling applies to `SessionStart` too, including a no-op sync,
-  because `SessionStart` is the one hook that keeps a person waiting. The ceiling catches
-  only a gross regression, and that is its job. CI cannot measure a turn, so a build can
+  because `SessionStart` is the only hook that keeps a person waiting. The ceiling is
+  meant to catch only a gross regression. CI cannot measure a turn, so a build can
   enforce only the ceiling.
 
 If the trigger fires, the first fix to try is to cache the parsed corpus by file
 modification time, so that most events skip the import. That choice is made then, not
 here.
 
-Everything else ADR 022 decided stands, for the reasons given there. The tool sits beside
-the skill. The plugin's `hooks/hooks.json` declares the hooks. Neither a standalone plugin
-([ADR 012][]) nor hooks declared only in the skill's frontmatter replace that. The hooks
-stay POSIX-only, and Windows without Git Bash is out of scope.
+Everything else ADR 022 decided carries forward, for the reasons given there. The tool is
+beside the skill. The plugin's `hooks/hooks.json` declares the hooks. Neither a standalone
+plugin ([ADR 012][]) nor hooks declared only in the skill's frontmatter replace that. The
+hooks stay POSIX-only, and Windows without Git Bash is out of scope.
 
 ## Consequences
 
@@ -228,24 +228,24 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 > per-user one outside the plugin's checkout, and sets it as `CLAUDE_PLUGIN_DATA` for the
 > hook. That supersedes, for those two harnesses only, the rule above that a plugin
 > loaded from outside the plugin cache uses its checkout's own environment. The decision
-> stands, and in Claude Code the cache and a checkout are still told apart by path.
+> is unchanged, and in Claude Code the cache and a checkout are still told apart by path.
 >
 > **Amended by [ADR 044][]:** the skill's commands no longer pass the data directory to
-> the launcher, which reads it from the environment where a hook runs it and otherwise
+> the launcher, which reads it from the environment if a hook runs it and otherwise
 > works it out from the plugin cache's path.
 
 - The gate in `hooks/hooks.json` checks for `uv` where it checked for `python3`. Where
   `uv` or the sync fails, the `SessionStart` line says so in context. Its timeout rises to
-  cover a cold resolve. Every other hook exits silently until the venv is marked complete.
-  So a sync interrupted after it creates `python` but before it installs PyYAML stays
-  quiet instead of failing every event. The venv layout assumed is POSIX's `bin/python`.
+  cover a cold resolve. Every other hook exits silently until the venv is marked complete,
+  so a sync interrupted after it creates `python` but before it installs PyYAML does not
+  fail every event. The venv layout assumed is POSIX's `bin/python`.
 - `SessionStart` deletes a version's venv only after that version's directory has left
   the plugin cache, so a session still running that version cannot lose its venv.
-- `frontmatter.py` imports PyYAML and parses with `CBaseLoader`. Where a platform's wheel
+- `frontmatter.py` imports PyYAML and parses with `CBaseLoader`. If a platform's wheel
   lacks libyaml, it falls back to the pure-Python `BaseLoader`. On those platforms the
-  fallback misses the aspiration but stays within both bounds. The character class in
-  `yaml_hazard()` goes, and the tool reports a value refused by PyYAML like any other
-  malformed field. A regression test covers the templated-path case above.
+  fallback misses the aspiration but stays within both bounds. This decision removes the
+  character class in `yaml_hazard()`, and the tool reports a value refused by PyYAML like
+  any other malformed field. A regression test covers the templated-path case above.
 - The skill passes the substituted `${CLAUDE_PLUGIN_DATA}` to its launcher instead of
   calling `uv run`, which would build a second environment inside the per-version plugin
   cache. ADR 022's `uvx` recipe for consumer CI is unchanged, and now installs PyYAML with
@@ -280,7 +280,7 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
   or `Bash` call plus one `PostToolBatch` gave a mean of 2.05 over all 700 messages, of
   which 1.05 were `PreToolUse`. That is up from 1.69 on 2026-10-08, which counted
   subagents alone and no parallel calls. Here, 100 messages (14%) issued parallel calls.
-  The events are averaged over every tool-calling message, untimed turns included, so the
+  The events are averaged over every tool-calling message, including untimed turns, so the
   count is 700 messages against 593 turns.
 
   *To repeat it.* Read each `.jsonl` transcript under
@@ -299,8 +299,8 @@ stay POSIX-only, and Windows without Git Bash is out of scope.
 
   *Against the bounds.* At the highest means, 1.05 × 0.044 s + 1 × 0.041 s ≈ 0.087 s a
   turn. That is 1.0% of the 8.8 s median turn, against the 5% bound (0.44 s). The worst
-  p95, 0.072 s, is under the 1 s ceiling. A consumer who needs the skills without the
-  hooks, or who runs without `uv`, has not been found. Whether Claude Code now installs a
+  p95, 0.072 s, is under the 1 s ceiling. Nobody has found a consumer who needs the
+  skills without the hooks, or who runs without `uv`. Whether Claude Code now installs a
   plugin's Python dependencies was not re-checked.
 
 [ADR 007]: 007-keep-repo-scripts-stdlib-only.md

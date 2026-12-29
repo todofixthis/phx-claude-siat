@@ -79,9 +79,9 @@ The skill ships a tool, so it needs **`python3` (3.12 or newer) and `git`** on y
 only the standard library. The tool is tested on Linux, and on macOS with Python 3.13 to
 3.15. Python 3.12 on macOS is untested. The tool runs your test command twice, and stops
 each run of the test command at 300 seconds. It caps each run of the test command at 600
-seconds of CPU time on every platform, and at 2 GiB of address space where the system
-accepts that cap. macOS was measured to reject the address-space cap. Where a system
-rejects it, the tool runs the test command without it and says so on stderr. The file
+seconds of CPU time on every platform, and at 2 GiB of address space if the system
+accepts that cap. macOS was measured to reject the address-space cap. If a system
+rejects it, the tool runs the test command without it and reports that on stderr. The file
 edited by the tool must be tracked by Git, in a repository with at least one commit, and
 owned by the user who runs the tool, because the tool sets the file's modification time.
 
@@ -110,7 +110,7 @@ those two. The tool uses only the standard library and does not build a virtuale
 
 The tool needs `git` even for a tree that is not a repository, because it runs `git` to
 find that out. Without `git`, the sweep stops before it reaches the non-repository path.
-If either program is missing, the skill says so and stops.
+If either program is missing, the skill reports that and stops.
 
 > [!IMPORTANT]
 > To run the sweep from a pre-commit hook instead of by hand, ask your agent to add the
@@ -129,8 +129,8 @@ If either program is missing, the skill says so and stops.
 > python3 ${CLAUDE_SKILL_DIR}/scan.py --hook "$@"
 > ````
 >
-> The `while read` loop matters. An unquoted `$(...)` word-splits, so it breaks on a path
-> that contains whitespace. `--hook` treats an empty staged selection, and a staged
+> The `while read` loop is needed because an unquoted `$(...)` word-splits and breaks on a
+> path that contains whitespace. `--hook` treats an empty staged selection, and a staged
 > deletion, as a skip (exit 4) rather than a failure. Read the exit code:
 >
 > - **0** and **1** mean what they always do: clean, or hits to triage.
@@ -157,9 +157,10 @@ At session start, the plugin syncs the tool's virtual environment (with PyYAML) 
 plugin version, under the plugin's data directory. It also drops the environments of
 versions that are no longer installed. Syncing an environment that is already current has
 no effect. The first session after an update therefore needs network access. If the sync
-fails, the session says so, and the checks are off for that session. If uv is
-missing, an environment synced by an earlier session still runs every hook. With no such
-environment, the session says the checks are off until uv is installed.
+fails, a note in the agent's context reports the failure, and the checks are off for that
+session. If uv is missing, an environment synced by an earlier session still runs every
+hook. With no such environment, a note in the agent's context says that the checks are
+off until uv is installed.
 
 The first ADR recorded by the agent creates `docs/adr/` and a generated `INDEX.md`. From
 then on, the plugin's hooks do three things:
@@ -274,8 +275,8 @@ stay off.
 You can tell which copy a session uses from the **base directory** Claude reports whenever
 a `phx:` skill loads. A path under this repo means the working tree is live. A
 `.../plugins/cache/...` path means the published copy is active. The reported path is only
-a liveness check. A skill reaches its own bundled tools through `${CLAUDE_SKILL_DIR}`, not
-by reading the base directory.
+a liveness check. A skill reaches its bundled tools through `${CLAUDE_SKILL_DIR}`, not by
+reading the base directory.
 
 > [!NOTE]
 > When you run Claude Code inside a container, for example with
@@ -284,7 +285,7 @@ by reading the base directory.
 
 ### Git hooks
 
-Hooks live in `.githooks/`, which is tracked, but git does not install hooks on clone.
+Hooks are in `.githooks/`, which is tracked, but git does not install hooks on clone.
 Activate them once per clone:
 
 ```bash
@@ -311,7 +312,7 @@ longer exists. It then runs the consumer recipe above against the checkout, so t
 can't break unnoticed. A missing hook shows up as a failing check rather than a stale
 file.
 
-The setting lives in the clone's shared config and the path is relative, so one activation
+The setting is in the clone's shared config and the path is relative, so one activation
 covers every worktree too. To regenerate the index by hand:
 
 ```bash

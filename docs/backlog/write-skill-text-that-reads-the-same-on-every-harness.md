@@ -19,7 +19,7 @@ it. ADR 044 and [ADR 042][] ask for two things that are still to do:
 ## Acceptance
 
 - Each skill that dispatches a subagent or mentions a built-in tool says how the agent
-  tells whether it has one, what it does where it has none, and what that loses.
+  tells whether it has one, what it does if it has none, and what that loses.
 - `hook.py`'s note gives the skill the name under which the harness reported by a shim
   would load it.
 

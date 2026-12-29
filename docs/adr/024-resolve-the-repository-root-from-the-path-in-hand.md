@@ -13,20 +13,20 @@ revisit-when: A consumer needs the ADR directory somewhere other than docs/adr/,
 [ADR 016][] anchors every script under `scripts/` to `__file__`, so a script given no path
 acts on the tree it ships in. ADR 016's revisit trigger is "a script must resolve a path
 it was given no argument for against whichever checkout the caller is standing in". The
-tool that [ADR 022][] ships is exactly that script. It lives in a plugin cache and acts on
-a consumer's repository, so the tree it ships in is never its target.
+tool that [ADR 022][] ships is that script. It is in a plugin cache and acts on a
+consumer's repository, so the tree it ships in is never its target.
 
 The obvious anchor for a hook is `CLAUDE_PROJECT_DIR`, the directory the session launched
-in. A worktree is never that directory, wherever the worktree lives. The
+in. A worktree is never that directory, wherever the worktree is. The
 [`using-git-worktrees`][] skill puts one under `.worktrees/` inside the launch directory,
 and [`EnterWorktree`][worktrees] may put one anywhere. A hook receives the working
 directory in the `cwd` field of its input, and that field follows the agent's `cd`
 (verified against the [hooks reference][hooks] on 2026-09-02). A hook anchored to the
 launch directory would check a `git mv` inside a worktree against the main checkout.
 
-[`testing.md`][] binds every `test_*.py`, the skill's tests included. It demands two tests
-of a module's anchor, and one of them asserts that the anchor reaches this repository. A
-module with no anchor of its own cannot pass that test.
+[`testing.md`][] binds every `test_*.py`, including the skill's tests. It demands two
+tests of a module's anchor, and one of them asserts that the anchor reaches this
+repository. A module with no anchor of its own cannot pass that test.
 
 ## Options
 
@@ -41,7 +41,7 @@ apply, so doing nothing here means having no rule.
 
 The tool picks the root in this order:
 
-1. `--repo-root`, where given.
+1. `--repo-root`, if given.
 2. The nearest ancestor of the touched file, or of the hook's `cwd`, that holds a
    `docs/adr/INDEX.md` opening with the tool's header.
 3. The nearest ancestor that holds `.git`. With this step, `new` run from a subdirectory
@@ -54,21 +54,21 @@ tool stays silent.
 
 **Pros:** The resolution is right in a worktree, in the launch directory, and from a
 shell. The managed header also works as the gate, so the tool never touches an unmanaged
-`docs/adr/`. **Cons:** Each event costs a few `stat` calls, bounded by depth. Where a
-`Bash` command names paths under two managed roots, [ADR 025][]'s injection covers each
-root. [ADR 026][]'s check runs for every root under which a file tool wrote an ADR, and
-for the root of `cwd`. **Risks:** The `cwd` fallback is the working-directory dependence
-rejected by [ADR 015][] and 016. `--repo-root` is the explicit argument that 016
-reaffirmed rejecting, because its obvious value is `$(pwd)`. This ADR accepts both because
-the tree the tool ships in is never the target. The tool reaches the fallback only where
-no managed corpus and no `.git` lie above the path.
+`docs/adr/`. **Cons:** Each event costs a few `stat` calls, bounded by depth. If a `Bash`
+command mentions paths under two managed roots, [ADR 025][]'s injection covers each root.
+[ADR 026][]'s check runs for every root under which a file tool wrote an ADR, and for the
+root of `cwd`. **Risks:** The `cwd` fallback is the working-directory dependence rejected
+by [ADR 015][] and ADR 016. `--repo-root` is the explicit argument that ADR 016 reaffirmed
+rejecting, because its obvious value is `$(pwd)`. This ADR accepts both because the tree
+the tool ships in is never the target. The tool reaches the fallback only if no managed
+corpus and no `.git` lie above the path.
 
 ### Option 3: Anchor to `CLAUDE_PROJECT_DIR`
 
 **Pros:** It is one variable, always set in a hook, and the shell gate already reads it.
 **Cons:** It is wrong in every worktree, nested or not.
-**Risks:** The failure is silent. A dangling scope in the worktree passes, and the tool
-may rewrite the launch directory's index from the wrong ADRs.
+**Risks:** The failure is not reported. A dangling scope in the worktree passes, and the
+tool may rewrite the launch directory's index from the wrong ADRs.
 
 ## Decision
 
@@ -79,9 +79,9 @@ says most precisely which caller. `CLAUDE_PROJECT_DIR` stays in the hook's shell
 cheap first test beside `cwd`. Per-path resolution applies once the gate passes.
 
 This ADR answers the condition of ADR 016's trigger, with a rule for scripts outside
-`scripts/`. It also reverses 016's claim that every script anchors to `__file__`.
-[ADR 027][] therefore restates 016 by the tree a script acts on and supersedes it. This
-ADR is the caller's-tree half of that rule.
+`scripts/`. It also reverses ADR 016's claim that every script anchors to `__file__`.
+[ADR 027][] therefore restates ADR 016 by the tree a script acts on and supersedes it.
+This ADR is the caller's-tree half of that rule.
 
 ## Consequences
 

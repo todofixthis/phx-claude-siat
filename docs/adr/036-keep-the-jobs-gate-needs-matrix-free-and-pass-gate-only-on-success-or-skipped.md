@@ -79,7 +79,8 @@ then shows what `needs` reported, and reopens this for Option 3.
 ## Consequences
 
 - ADR 017's matrix over the skills becomes a loop over the same paths, in the job's
-  `SKILLS` variable. Its decision stands: CI still mirrors each skill's declared tooling.
+  `SKILLS` variable. Its decision is unchanged: CI still mirrors each skill's declared
+  tooling.
 - ~~A skill that gains tooling joins `SKILLS` and the `changes` job's path filter by hand,
   as it joined the matrix before. The manifest check can't tell when it is missing from
   `SKILLS`, since it looks for the skill's directory anywhere in the workflow and the path

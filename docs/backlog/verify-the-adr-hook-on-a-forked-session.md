@@ -23,7 +23,7 @@ Run these steps in a terminal from the repository root, with the plugin loaded
 running, so the state files below belong to these sessions alone. Note the output of
 `claude --version`.
 
-1. Find where state lives:
+1. Find where the state is kept:
    `find ~/.claude/plugins/data /tmp/phx-writing-adrs -path '*/sessions/*.json' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 3`.
    `SessionStart` writes the state file at launch, so the first entry is the parent's. Its
    filename is the parent's session id, **A**. The command uses GNU `find`. Empty output
@@ -31,8 +31,8 @@ running, so the state files below belong to these sessions alone. Note the outpu
    `python3 -c 'import tempfile; print(tempfile.gettempdir())'` prints in place of `/tmp`.
    Confirm **A** against the id Claude Code itself shows (`/status`, or the filename of the
    newest transcript under `~/.claude/projects/`).
-2. In the parent session, ask the agent to read `hooks/hooks.json`. Rows 022, 025, and 026
-   should arrive. Ask again, and the rows should not arrive a second time.
+2. In the parent session, ask the agent to read `hooks/hooks.json`. The rows for ADRs 022,
+   025, and 026 should arrive. Ask again, and the rows should not arrive a second time.
 3. Fork the session with either `claude --resume <A> --fork-session` or the in-session
    `/fork` or `/branch`, whichever your version has. On the command form, pass
    `--plugin-dir ./` again, or the fork has no hook at all. Before any tool call, read the
@@ -47,8 +47,8 @@ running, so the state files below belong to these sessions alone. Note the outpu
    decisions block it received for `hooks/hooks.json`. A verbatim quote ("Decisions binding
    hooks/hooks.json — these paths, not the whole corpus …") means the transcript carried
    the rows over. An agent that can only paraphrase has no copy.
-5. In the fork, ask the agent to read `hooks/hooks.json`. The redundancy shows as rows 022,
-   025, and 026 arriving again.
+5. In the fork, ask the agent to read `hooks/hooks.json`. The redundancy shows as the rows
+   for ADRs 022, 025, and 026 arriving again.
 
 Read the outcome from this table:
 

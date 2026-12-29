@@ -14,10 +14,10 @@ This repository has one human with write access. That person is also the Admin w
 carries the exemption below, and the only reviewer any pull request would get.
 
 The `trunk-develop` ruleset requires every change to `develop` to arrive by pull request
-with a passing `gate` check, the aggregate job that [`pr.yml`][] exposes to the ruleset.
-Two *bypass actors*, in GitHub's ruleset vocabulary, are exempt. One is the release GitHub
-App, which pushes the back-merge from [`release.yml`][]. The other is the repository Admin
-role. Each ruleset configures its own bypass actors, so neither exemption reaches `main`.
+with a passing `gate` check, the aggregate job that [`pr.yml`][] exposes to the ruleset. Two
+*bypass actors*, in GitHub's ruleset vocabulary, are exempt. One is the release GitHub App,
+which pushes the back-merge from [`release.yml`][]. The other is the repository Admin role.
+Each ruleset configures its own bypass actors, so the two exemptions do not reach `main`.
 Since [ADR 010][], `main` is the branch the marketplace serves.
 
 The Admin exemption began as a temporary measure. [`release-automation.md`][] called it
@@ -27,12 +27,12 @@ had run end to end. The 2.0.0 release met both conditions, so that instruction i
 The release flow writes to `develop` before any release pull request exists. The
 [`releasing`][] skill commits the CHANGELOG entry and version bump there and pushes them
 directly. 2.0.0 then took three more direct pushes: a review response, a documentation
-correction, and this decision's own paperwork. That is the point. Corrections to a release
-already in flight are routine, not exceptional.
+correction, and this decision's paperwork. Corrections to a release already in flight are
+routine.
 
 [ADR 005][] bears on this. It made CI the authoritative enforcement layer over local hooks
-and release-time validation, reasoning that "a check is worth most at the moment the fault is
-authored, not at the moment it ships". A bypass gives up exactly that.
+and release-time validation, reasoning that "a check is worth most at the moment the fault
+is authored, not at the moment it ships". A bypass gives that up.
 
 ## Options
 

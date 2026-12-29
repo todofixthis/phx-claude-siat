@@ -33,9 +33,9 @@ Known when the skill was designed:
    tool's first run of the test command prints no `Ran N tests` line, so the tool refuses
    with exit 2 before mutating anything.
 2. INVALID relies on the ERROR line that `unittest` prints for a test module that could
-   not be loaded, whose test id sits in `unittest.loader._FailedTest`. `unittest` prints
+   not be loaded, whose test id is in `unittest.loader._FailedTest`. `unittest` prints
    that line for an `ImportError` whether the test command names a module or discovers
-   tests. Where the test command names a module, a `SyntaxError` or any other exception
+   tests. If the test command names a module, a `SyntaxError` or any other exception
    raised while importing it escapes `unittest` as a bare traceback with no `Ran N tests`
    line, which reports UNKNOWN.
 3. The tool is POSIX-only: ADR 039 makes Linux and macOS the supported platforms. It sets
@@ -74,7 +74,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     so that the refusal for a run that did not finish can stop it.
 11. A file whose modification time the user cannot set cannot be mutated. Before the
     baseline, `mutate.py` refuses a file not owned by the user, unless it runs as root.
-    Where root lacks the capability, as in some user namespaces, setting the mutated
+    If root lacks the capability, as in some user namespaces, setting the mutated
     file's time fails and the tool refuses after putting the file back. What stays open is
     a way to mutate such a file at all. Both paths are tested only with mocks, because the
     build container ran as root with the capability.
@@ -86,7 +86,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     thread. `ended_like_the_cpu_cap` reads a `SIGKILL` or a `SIGXCPU`, seen directly or as
     a wrapper's exit 137 or 152, as the cap. `check_baseline`'s refusal then identifies
     the cap as the likely cause, and the UNKNOWN verdict line identifies it as a possible
-    cause where the run took minutes. The cap sends `SIGKILL` on Linux and `SIGXCPU` on
+    cause if the run took minutes. The cap sends `SIGKILL` on Linux and `SIGXCPU` on
     macOS, where a run with the cap shrunk to 2 seconds refused with the cap identified as
     the likely cause (item 18). On Linux the kernel's out-of-memory killer also sends
     `SIGKILL`, so the guess can be wrong there, and the two are not told apart. On macOS
@@ -125,13 +125,13 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     The tool first ran on a Mac on 2026-12-23: macOS 27.3.1, arm64, with Python 3.13, 3.14
     and 3.15. Each version reported CAUGHT for a covered check and MISSED for an uncovered
     one, and printed once that the test command runs without a cap on address space. Each
-    run put the file back byte for byte, an uncommitted edit included, and did not leave a
-    ref behind. After a `kill -9`, the recovery commands the tool printed restored the
+    run put the file back byte for byte, including an uncommitted edit, and did not leave
+    a ref behind. After a `kill -9`, the recovery commands the tool printed restored the
     file and deleted the ref. The CPU cap sends `SIGXCPU` there (item 13). A `--file`
     given in the wrong letter case below the top refuses, though with misleading advice
     (item 27). A `--file` whose parent directory differs from the disk in Unicode
-    normalisation refuses where the path is absolute, saying to spell it as on disk, and
-    gives a verdict where it is relative. That refusal's advice works, so it needs no item
+    normalisation refuses if the path is absolute, saying to spell it as on disk, and
+    gives a verdict if it is relative. That refusal's advice works, so it needs no item
     of its own.
 
     The skill's suite passes on the macOS 27.3.1 Mac. The tests that need the cap on
@@ -152,7 +152,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     - The private `posix_spawnattr_setjetsam_ext` accepts a limit but did not enforce it:
       a child given 100 MB allocated 600 MB and exited 0.
 
-    The one bound that works without privilege is a watchdog in the tool. It polls the
+    The only bound that works without privilege is a watchdog in the tool. It polls the
     memory footprint of every process in the suite's group, through `proc_pid_rusage`
     from `libproc` via `ctypes`, and stops the group with `SIGKILL` once the total passes
     the cap. This was tested on the macOS 27.2 Mac: a child holding 300 MiB read as a
@@ -177,8 +177,8 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     least the count of tests run. A skip raised in `setUpClass` or `setUpModule` counts
     as skipped but not as run, so one passing test beside two such skips is refused as
     "every test the command ran was skipped". Narrowing the test command avoids it.
-20. Where the tool's parent ignores `SIGCHLD`, `child_has_exited` in `mutate.py` raises
-    `ECHILD`, and the run ends with exit 3 as an unexpected failure. That holds where
+20. If the tool's parent ignores `SIGCHLD`, `child_has_exited` in `mutate.py` raises
+    `ECHILD`, and the run ends with exit 3 as an unexpected failure. That holds if
     `os.waitid` exists. Without it, as on Python 3.12 on macOS, `child_has_exited` calls
     `Popen.poll()`, and CPython turns `ECHILD` into an exit code of 0. The tool then reads
     a run whose tests failed as one that passed, and can report MISSED.
@@ -195,16 +195,16 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     a work tree that is removed; `git for-each-ref refs/mutation-testing` lists both.
     `SKILL.md` tells the reader to recover before moving a work tree.
 23. A program that saves the file by renaming a new file over it, as most editors do,
-    moves the file off the inode that `file_lock` in `mutate.py` holds the lock on.
+    moves the file off the inode locked by `file_lock` in `mutate.py`.
     `file_is_locked` then reads the lock as free while the run is live, so a second run's
     refusal, from `existing_ref_message`, says that the earlier run did not finish and
     prints the recovery commands. A restore under the live run gives it a wrong verdict.
     The tool assumes that only the tool writes the file during a run, and the live run's
-    own put-back overwrites the saved file (item 7). A live run whose file is deleted
+    put-back overwrites the saved file (item 7). A live run whose file is deleted
     gives the same result: `file_is_locked` cannot open a missing path, so a second run
     prints the recovery commands instead of saying to wait. Today the reader is guarded
     only by `SKILL.md`: the first recovery command, the diff, shows the whole file
-    removed, and `SKILL.md` says to stop and ask the user where the diff shows more than
+    removed, and `SKILL.md` says to stop and ask the user if the diff shows more than
     the mutation. A candidate fix, from the rework's final review, is to tell liveness by
     a lock on a file in the Git directory named for the ref, which survives both a
     rename-style save and a deletion. ADR 038 lets the tool write only the ref and the
@@ -215,7 +215,7 @@ to 24 come from the design of the move to Git, 2026-12-14. Every path below is u
     time back with the file. After a kill, the reader puts the file back with
     `git restore`, which gives it the current time instead. CPython trusts a cached `.pyc`
     whose recorded source size and whole-second time match the file. So the restored
-    original runs as the mutation where three things hold: bytecode was compiled from the
+    original runs as the mutation if three things hold: bytecode was compiled from the
     mutation, which the mutated run's `PYTHONDONTWRITEBYTECODE` prevents unless the test
     command drops the environment, as `python -I` does; the mutation kept the file's size;
     and the restore lands in the same second as the mutated file's time. That second is
@@ -268,7 +268,7 @@ shipped, and what each cost is recorded here so the next attempt does not repeat
 ### A separate bytecode directory
 
 **The idea.** Run the mutated suite with `PYTHONPYCACHEPREFIX` set to a scratch
-directory, so it neither reads nor writes bytecode in the tree.
+directory, so it does not read or write bytecode in the tree.
 
 **What held.** On Python 3.13, and through `uv run` on 3.14, a run with the variable set
 ignored stale bytecode in the tree, both timestamp-based and unchecked hash-based. It
@@ -281,7 +281,7 @@ would have closed item 9 as well.
 - A suite that asserts on `__pycache__` paths fails under it.
 - A test command that drops the environment, as `python -I` or `-E` does, loses the
   variable, which is the same case items 9 and 24 already fail on.
-- The scratch directory has to live somewhere, and ADR 038 does not let the tool keep any
+- The scratch directory has to be somewhere, and ADR 038 does not let the tool keep any
   state outside the repository.
 
 The prefix without `PYTHONDONTWRITEBYTECODE` was not measured. It would let the scratch
@@ -292,14 +292,14 @@ directory cache the standard library after the first start.
 **The idea.** Stop choosing modification times. After the mutating write, wait until the
 file's time is in a later whole second than the original's. After the put-back, wait
 until it is in a later second than the mutated file's. Setting a file's time to now needs
-write access only, so the ownership refusal goes (item 11). It was also meant to cover a
-restore by `git restore` (item 24), and did not: see below.
+write access only, so this approach removes the ownership refusal (item 11). It was also
+meant to cover a restore by `git restore` (item 24), and did not: see below.
 
-**What held.** A prototype caught a same-length mutation written in the original's own
+**What held.** A prototype caught a same-length mutation written in the original's
 second 6 times out of 6, where the same test without any handling reported a false
 `MISSED` 6 times out of 6. The built version passed its two end-to-end tests 20 times
 out of 20. CPython checks the source's size as well as its time, so the wait is needed
-only where the mutation has the same length as the original; that held on Python 3.12,
+only if the mutation has the same length as the original; that held on Python 3.12,
 3.13 and 3.14.
 
 **Why it was reverted after two review rounds.**
@@ -324,16 +324,16 @@ only where the mutation has the same length as the original; that held on Python
   not a restore by `git restore` after a kill, and a restore in the same second as the
   mutating write still matches the cached bytecode.
 
-**What that leaves.** The offset stays. A fix for item 9 has to stop the mutated run
-reading bytecode at all, and survive a scrubbed environment; an approach that never
+**What that leaves.** The tool keeps the offset. A fix for item 9 has to stop the mutated
+run reading bytecode at all, and survive a scrubbed environment; an approach that never
 writes the consumer's file, as
 `docs/backlog/investigate-not-editing-the-file-in-place.md` investigates, removes all
 three items at once.
 
 ## Why it is still worth doing
 
-The tool is the one way the skill lets an agent mutate a file, and the skill tells the
-agent to stop where the tool does not fit. Items 1 to 8 are stacks or uses where the agent
+The tool is the only way the skill lets an agent mutate a file, and the skill tells the
+agent to stop if the tool does not fit. Items 1 to 8 are stacks or uses where the agent
 stops. Items 9 to 27 are cases where the tool's verdict, its clean-up or its report is
 wrong or thin on the platforms it supports. Items 9, 20, 22, 23 and 24 can produce a wrong
 verdict, item 25 can produce an exit code that reads as one, and item 18 leaves a runaway
@@ -359,8 +359,8 @@ item marked "decision first" starts with a decision recorded against
 `## Revisit watch` entry saying why its `revisit-when` has not fired), unless the item
 identifies another ADR.
 
-1. Decision first: whether another runner, pytest included, is a new stack under that ADR,
-   and whether `.pytest_cache` is a cache covered by its revisit condition. Then the
+1. Decision first: whether another runner, including pytest, is a new stack under that
+   ADR, and whether `.pytest_cache` is a cache covered by its revisit condition. Then the
    tool parses that runner's output, and an end-to-end test runs a real suite under it.
 2. A mutation that will not import reports INVALID whether the test command names a module
    or discovers tests, and a test pins `unittest`'s ERROR line to each supported Python
@@ -385,7 +385,7 @@ identifies another ADR.
     orphaned suite, waiting or spinning, or reports its process group, without touching
     the suite of a run that is still live, shown by a test.
 11. A file whose time the user cannot set can be mutated, with the bytecode guarantee
-    kept another way, or the refusal stays and this item is deleted as decided.
+    kept another way, or the tool keeps the refusal and this item is deleted as decided.
 12. The end-to-end tests stop the suite's session as well as the tool when they time out.
 13. A suite that uses several cores is not killed before the wall-clock timeout. A kill at
     the CPU cap says that the cap was the cause, and a `SIGKILL` from anything else does
@@ -394,8 +394,8 @@ identifies another ADR.
 14. Decision first: the ADR's revisit condition on more than one edit in progress in a
     work tree. Then two runs at once in one work tree, on one file or two, each report a
     verdict about their own mutation only, shown by a test.
-15. The tool prints how long the baseline took, and `SKILL.md` says what to do with a run
-    that timed out where the test command is already the narrowest that covers the check.
+15. The tool prints how long the baseline took, and `SKILL.md` says what to do if a run
+    timed out and the test command is already the narrowest that covers the check.
 16. A process the suite left in its group is stopped on Python 3.12 on macOS, shown by a
     test run there, or the supported floor on macOS is raised to a version that has
     `os.waitid`. The `pr.yml` job on macOS that item 18 adds runs that test.
@@ -424,8 +424,8 @@ identifies another ADR.
 25. Each of item 25's three cases ends with exit `128` plus the signal's number, shown by
     a test. A case that cannot is noted in `SKILL.md` beside the exit codes instead.
 26. A caught signal ends the tool within a stated bound while a Git command of the tool's
-    is held up by a hook or filter, with the ref still released, or the wait stays and
-    `SKILL.md` notes it.
+    is held up by a hook or filter, with the ref still released, or the tool keeps the
+    wait and `SKILL.md` notes it.
 27. A `--file` that differs from the tracked path only in letter case either gives a
     verdict on the tracked file or refuses with advice that works, shown by a test on a
     case-insensitive file system. The `pr.yml` job on macOS that item 18 adds runs that

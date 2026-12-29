@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-08-29
 scope: [docs/adr/, skills/writing-adrs/]
-summary: Admit a path-scoped rule as a third qualifying archival defence beside a code comment and a breach large enough to need its own ADR, qualifying only where its globs and any other named defence reach every path in scope bar the rule's own entry, judged by the author for now rather than checked by the generator or generated from frontmatter.
+summary: Admit a path-scoped rule as a third qualifying archival defence beside a code comment and a breach large enough to need its own ADR, qualifying only if its globs and any other named defence reach every path in scope bar the rule's own entry, judged by the author for now rather than checked by the generator or generated from frontmatter.
 revisit-when: An ADR here is archived on a rule, making a coverage check specifiable; or the load semantics narrow — rules ceasing to load in a subagent, or shell-first reading becoming the default across sessions rather than one mode among several — degrading the archivals already made.
 ---
 
@@ -11,7 +11,7 @@ revisit-when: An ADR here is archived on a rule, making a coverage check specifi
 ## Context
 
 [`writing-adrs`][] archives a decision, keeping it in force while dropping it from the index
-that agents load, only where a defence exists that a breacher meets while the work is still
+that agents load, only if a defence exists that a breacher meets while the work is still
 being planned. The skill listed two such defences: a comment wherever a breach would be
 authored, and a breach so large it needs its own ADR. Both were written before an agent
 could load instructions scoped to file globs.
@@ -26,14 +26,14 @@ matches only `**/test_*.py` against a scope of `test/` and `scripts/`, so most o
 bound by the decision have no defence, and the rule's own path is absent from that scope.
 The first time anyone used a defence admitted on judgement alone, they judged it generously.
 
-The load semantics are the other half of the problem. That ADR records one gap: a rule does
-not load on the `Write` that creates a matching file ([anthropics/claude-code#23478][],
-closed as not planned). It did not measure anything else. This repository measured the rest
-against its own [`testing.md`][], by reading a matching file first with the read tool and
-then with `sed`. A rule loads on the read tool, in a subagent as well as in a main session.
-It does not load on a shell read at all. The session that took the measurement ran under a
-harness mode whose standing instruction was to prefer `sed` over the read tool. Under that
-mode the defence would have been off for every file touched by the session.
+The load semantics are the rest of the problem. That ADR records one gap: a rule does not
+load on the `Write` that creates a matching file ([anthropics/claude-code#23478][], closed
+as not planned). It did not measure anything else. This repository measured the rest against
+its own [`testing.md`][], by reading a matching file first with the read tool and then with
+`sed`. A rule loads on the read tool, in a subagent as well as in a main session. It does
+not load on a shell read at all. The session that took the measurement ran under a harness
+mode whose standing instruction was to prefer `sed` over the read tool. Under that mode the
+defence would have been off for every file touched by the session.
 
 None of this was discoverable from a repository before this ADR. No `rg` answered "what
 loads a rule", so an author who took the mechanism at its name archived a decision that
@@ -43,8 +43,9 @@ invisible by design.
 ## Options
 
 Options 2, 3, and 4 all put a decision's constraint into a second file that can drift from
-the ADR, and all three rest on a harness feature outside this repository's control. Neither
-cost ranks them. What separates them is how much machinery stands behind the admission.
+the ADR, and all three rest on a harness feature outside this repository's control. These
+two costs do not rank them. What separates them is how much machinery stands behind the
+admission.
 
 ### Option 1: Do nothing — leave it to the escape hatch
 
@@ -76,8 +77,8 @@ trusts them then archives on a rule no longer loaded by the harness.
 [`adr.py`][] gains a check. For an `Archived` ADR that identifies a rule, every path under every
 `scope` prefix must match some glob in that rule.
 
-**Pros:** It catches the one failure that Context identifies as the natural mistake. It
-needs no new grammar, because `scope` rejects globs.
+**Pros:** It catches the failure that Context identifies as the natural mistake. It needs no
+new grammar, because `scope` rejects globs.
 **Cons:** A check sees globs and prefixes, never comments. It therefore fails every archival
 that legitimately composes a rule with comments in the files not reached by the rule, and
 that is the shape the skill recommends.
@@ -101,15 +102,15 @@ per rule per session, not once per read. See ADR 019.
 
 Adopt Option 2, and treat the rule as a peer of the comment rather than its replacement.
 
-Option 4 is rejected because of the half that no generator supplies. A rule is worth having
-because it tells an author what to do at the moment they would do otherwise, and someone has
-to write that sentence. [ADR 014][] made the same call against a checked citation schema: a
-mechanism that provides the cheap half and reports a defended corpus is worse than none,
-because people believe it.
+Option 4 is rejected because of the part that a generator does not supply. A rule is worth
+having because it tells an author what to do at the moment they would do otherwise, and
+someone has to write that sentence. [ADR 014][] made the same call against a checked
+citation schema: a mechanism that provides only what is cheap and reports a defended corpus
+is worse than none, because people believe it.
 
-Option 3 is postponed rather than rejected, and for 014's reason rather than Option 4's.
+Option 3 is postponed rather than rejected, and for ADR 014's reason rather than Option 4's.
 Glob coverage is mechanically decidable, and saying otherwise would be wrong. But coverage
-is not the whole bar, because defences compose. The half a check cannot see is the half 014
+is not the whole bar, because defences compose. What a check cannot see is what ADR 014
 could not check: where a comment sits, and whether it reaches. What such a check should do
 with a rule that legitimately stops short has to be settled against a real archival, and
 there is none here, so `revisit-when` carries it.
@@ -124,13 +125,13 @@ whoever stages that edit. A deletion escapes that lookup, and is caught later an
 - Archiving on a rule costs more than archiving on a comment. The author translates prefixes
   into globs, checks coverage against the file the globs least obviously reach, names the
   rule in `scope`, and watches the rule load.
-- No archival meets the bar set by this ADR, the precedent included. The sibling ADR's
+- No archival meets the bar set by this ADR, including the precedent. The sibling ADR's
   coverage falls short, and [ADR 016][] cannot archive on this repository's `testing.md` for
-  the same reason. That rule matches `**/test_*.py` and `**/*_test.py`, while 016 scopes
-  `scripts/`, where ten modules match neither.
-- `scope` now carries entries that identify where a defence lives, not only where a breach
-  is authored. This extends ADR 013's field for one case and leaves its test intact for
-  every other entry, so 013 is neither superseded nor discharged. `generate_index` validates
+  the same reason. That rule matches `**/test_*.py` and `**/*_test.py`, while ADR 016 scopes
+  `scripts/`, where ten modules do not match either glob.
+- `scope` now carries entries that identify where a defence is, not only where a breach is
+  authored. This extends ADR 013's field for one case and leaves its test intact for every
+  other entry, so ADR 013 is neither superseded nor discharged. `generate_index` validates
   such an entry for `Archived` decisions as well as `Accepted` ones, so a deleted rule fails
   the build. It fails on whichever later change runs the generator, since deleting the rule
   alone triggers neither the hook nor the `adr` job. The generator cannot tell that the
@@ -138,10 +139,10 @@ whoever stages that edit. A deletion escapes that lookup, and is caught later an
   path reaches the file the lookup will match.
 - With `docs/adr/` and `skills/writing-adrs/` in scope, an ADR commit now reports three
   decisions rather than two. ADR 013 answers that per ADR: a scope wider than the decision
-  is that ADR's to narrow, and this one is as wide as the decision.
+  should be narrowed in that ADR, and this one is as wide as the decision.
 - The skill ships to repositories whose agents do not load rules at all. There the section
-  does not qualify anything, which is the intended reading, and the dated semantics are
-  theirs to re-measure with the probe identified in the section.
+  does not qualify anything, which is the intended reading, and it falls to those
+  repositories to re-measure the dated semantics with the probe identified in the section.
 - ADR 014's deferred liveness check now has two defence shapes to specify for rather than
   one. Its trigger, an ADR archived on a defence that rests on a comment in code, is
   untouched. This decision neither meets that trigger nor closes a way it could arrive.
@@ -187,10 +188,10 @@ carrying it over from Context.
 
 **Limb 2's second clause, shell-first reading becoming the default, is live and unsettled.**
 This session ran under a standing instruction, which the harness itself calls auto mode, to
-prefer `cat`, `head`, and `sed -n` over the read tool wherever they would do. It is the same
-mode the original measurement ran under, and this is the second session known to run under
-it. That is enough to say the mode is not a one-off, but not enough to call it a default.
-Two observations by one author in one repository under one harness configuration are not
+prefer `cat`, `head`, and `sed -n` over the read tool wherever they would do. The original
+measurement ran under the same mode, and this is the second session known to run under it.
+That is enough to say the mode is not a one-off, but not enough to call it a default. Two
+observations by one author in one repository under one harness configuration are not
 independent samples, and counting more of them the same way never settles the question. Two
 things would settle it: the harness documenting the mode as a default, or the mode arriving
 in a session that did not opt into it.
@@ -199,7 +200,7 @@ Until then the hazard is per session rather than global, and a single session is
 it to bite. **Before you rely on a rule as a defence, check whether your own session is
 shell-first.** In a shell-first session you read a matching file with `sed` and do not meet
 anything. The decision you archived is then undefended for the whole session, and the
-missing defence is not reported. The third arm above is exactly that case.
+missing defence is not reported. The third arm above is that case.
 
 [ADR 013]: 013-scope-adrs-by-the-paths-they-bind.md
 [ADR 014]: 014-cite-adrs-from-code-comments.md

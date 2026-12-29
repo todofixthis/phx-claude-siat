@@ -51,8 +51,8 @@ working from memory.
 
 Drop the `adr`/`ci` split so sibling import needs no package, and keep plain-file invocation.
 
-**Pros:** Plain-file invocation stays exactly as ADR 007 assumes.
-**Cons:** The grouping by purpose goes, and every script gets a new name.
+**Pros:** Plain-file invocation stays as ADR 007 assumes.
+**Cons:** This option removes the grouping by purpose, and every script gets a new name.
 **Risks:** The renames bury this change's real content in a diff of moves.
 
 ### Option 4: Put the parser on `sys.path` from each script
@@ -91,14 +91,14 @@ under default path semantics, not from anywhere.
 Every caller now runs `python3 -m scripts.<area>.<name>` from the repo root. The callers
 are the [`.githooks/pre-commit`][] hook, [`pr.yml`][] and the release workflow, the
 [`releasing`][] skill, and the README, and all of them already ran from the repo root.
-Running a script by path now fails with an import error, which is loud, not subtle.
+Running a script by path now fails with an import error, which is obvious, not subtle.
 
 The hook meets that rule without doing anything. Git runs a hook with the working
-directory at the top of the working tree, whatever directory the committer typed `git
-commit` in. This is worth stating because the failure it implies is a phantom. Run the
-module by hand from a subdirectory and it raises `ModuleNotFoundError`, which reads as a
-bug in the hook but is not one. Reproduce the failure through an actual commit before
-changing anything here.
+directory at the top of the working tree, whatever directory the committer typed
+`git commit` in. This is worth stating because the failure it implies cannot happen in the
+hook. Run the module by hand from a subdirectory and it raises `ModuleNotFoundError`, which
+reads as a bug in the hook but is not one. Reproduce the failure through an actual commit
+before changing anything here.
 
 One test command covers every script:
 `python3 -m unittest discover -s scripts -t . -p 'test_*.py'`. Before, discovery had to

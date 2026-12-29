@@ -17,8 +17,8 @@ once**. Only five appear on four or more ADRs: `releases` and `ci` on seven, and
 `marketplace`, `versioning`, and `python` on four. The Tags column took 1211 of
 `INDEX.md`'s 6184 characters, a fifth of the file an agent loads by default.
 
-Neither end of that distribution filters anything. A tag used once is a synonym for one
-document, and that document's title and summary already identify it. A tag on seven of
+The two ends of that distribution do not filter anything. A tag used once is a synonym for
+one document, and that document's title and summary already identify it. A tag on seven of
 twelve documents does not exclude anything. Tooling does not read the field either.
 [`adr.py`][] renders the field, but no other tool reads it, so agents scan the index
 instead of searching it.
@@ -43,9 +43,9 @@ the size of the index.
 
 ### Option 1: Do nothing — keep `tags`
 
-Authors keep tagging, and the guidance to think "what would I search for?" stands.
+Authors keep tagging, and the guidance to think "what would I search for?" is unchanged.
 
-**Pros:** No migration, and no decision to make about a field nobody has complained about.
+**Pros:** No migration, and no decision to make about a field that has had no complaints.
 **Cons:** The measurements above are the steady state, not a transitional mess. Three more
 ADRs would add about fifteen more terms, chosen the same way as the last seventy.
 **Risks:** A field that cannot be wrong cannot be fixed either. Checks and reviewers do
@@ -87,7 +87,8 @@ second axis is either the existing tags or the register from Option 3.
 **Pros:** This option does not give anything up, and the grouping claim survives. Paired
 with a register instead of tags, the second axis is checkable too.
 **Cons:** Adds a column to the index on top of replacing one, so the file an agent loads by
-default grows. Twelve ADRs of evidence say the grouping it pays for went unused.
+default grows. Twelve ADRs of evidence say the grouping that the extra column provides went
+unused.
 **Risks:** Authors fill two axes per ADR. Paired with tags, one axis still cannot be wrong,
 so it decays as before, and `scope` makes the pair look maintained.
 
@@ -98,7 +99,7 @@ Delete the field and the column, and find ADRs through the summary column and `r
 
 **Pros:** Frees the index space without a new schema, and the ADR bodies say more than any
 tag list.
-**Cons:** Leaves the reader who does not know a decision exists exactly where they were.
+**Cons:** Leaves the reader who does not know a decision exists where they were.
 The tag field never served that reader either.
 **Risks:** With nothing to check and nothing to look up, the next person to notice the gap
 reopens the question from scratch.
@@ -109,24 +110,23 @@ Key the field to paths. The measurements rule out Option 1. Among the rest, the 
 property is **reach**. A person editing code already has a path in hand, and that path is
 what makes the `--for` lookup possible at all. A vocabulary, however well governed, cannot
 offer the lookup, because you must already be searching by a domain to use one. The
-reverse lookup is the point of the change, not a convenience added to it. Without the
-lookup, the change would only rename a column, because a field keyed differently that an
-agent still has to think to consult is the same field. Option 4 gets the grouping axis
-back at the cost of a wider index, and the evidence above says grouping was the half that
-went unused.
+reverse lookup is the point of the change. Without the lookup, the change would only
+rename a column, because a field keyed differently that an agent still has to think to
+consult is the same field. Option 4 gets the grouping axis back at the cost of a wider
+index, and the evidence above says grouping went unused.
 
 Checkability is a real advantage, but narrower than it looks. An entry whose path does not
-exist fails, so scope rots loudly where a tag could not. The converse, that the entries
-list every path bound by the decision, is not checked. That gap is the one that matters,
-because `--for` never surfaces a decision for a path left out of that decision's scope.
-The check catches false positives only.
+exist fails, so scope rot is reported, whereas a tag's decay could not be reported. Nothing
+checks the converse, that the entries list every path bound by the decision. That gap is
+the one that matters, because `--for` never surfaces a decision for a path left out of
+that decision's scope. The check catches false positives only.
 
 Entries are exact paths and directory prefixes, not globs, and an entry that looks like a
-glob is rejected, not merely discouraged. A matcher is not the obstacle, because `fnmatch`
-is in the standard library and would do the job. Globs are rejected for two reasons. A
-prefix survives file renames that a pattern naming files would not. And an exact entry
-makes the rot check a single `Path.exists`, where a pattern needs a filesystem walk to
-tell whether it still matches anything.
+glob is rejected. A matcher is not the obstacle, because `fnmatch` is in the standard
+library and would do the job. Globs are rejected for two reasons. A prefix survives file
+renames that a pattern naming files would not. And an exact entry makes the rot check a
+single `Path.exists`, where a pattern needs a filesystem walk to tell whether it still
+matches anything.
 
 This decision accepts the narrowing in Option 2's Cons but does not mitigate it. `tags`
 promised grouping by subject but, on the evidence above, did not deliver it. Giving up a
@@ -141,9 +141,9 @@ claim the field was not honouring has no real cost.
 - The scope check covers `Accepted` and `Archived` decisions, because both are in force
   and both are editable. It skips `Superseded` ones. A superseded ADR whose scope lists a
   deleted path would fail the build, and the only remedy, editing the ADR, is what
-  "supersede, don't edit" forbids. Whether that rule is absolute even where an edit does
-  not change a decision is a question about the rule, not about scope, and this ADR does
-  not settle it.
+  "supersede, don't edit" forbids. Whether that rule is absolute even if an edit does not
+  change a decision is a question about the rule, not about scope, and this ADR does not
+  settle it.
 - `--for` runs only in the pre-commit hook. The hook is opt-in per clone and CI does not
   install it, so the central benefit reaches only clones that ran
   `git config core.hooksPath`.
@@ -157,11 +157,11 @@ claim the field was not honouring has no real cost.
   migration cannot pass in either direction.
 - The field ships to other repositories through `writing-adrs`. It generalises from a
   corpus whose decisions are unusually filesystem-shaped, because this repository largely
-  *is* its own tooling. Where decisions concern runtime behaviour, data, or process, scope
+  *is* its own tooling. If decisions concern runtime behaviour, data, or process, scope
   will be empty far more often than it is here. The revisit trigger above is written
   against this repository's corpus, not theirs.
 - [ADR 021][] narrows Known Tension #1 below, for the PR-review path only. The tension
-  itself, and this ADR's acceptance of it, still stand for the omission case and the
+  itself, and this ADR's acceptance of it, are unchanged for the omission case and the
   `develop` bypass.
 - [ADR 022][] and [ADR 025][] build the system that the Known Tensions below deferred to: a
   shipped tool, session hooks, and per-session state. A hook now watches Known Tension #1
@@ -173,22 +173,22 @@ This heading groups the entries for citation. It is not a template section. `wri
 does not define it, it appears in this ADR alone, and one use is not enough to know whether
 the grouping is worth keeping.
 
-Both entries are costs this decision **accommodates deliberately**. Neither is a
-`revisit-when`, because a condition the decision already accommodates is a premise, not a
-trigger. The decision accepts both because `scope` is a net gain over the tags it
-replaces, even while carrying them. Each entry also has the same answer. `writing-adrs` is
-meant to grow from a mix of a skill and scripts into a system with its own hooks, tools
-and state. The entries collected in the meantime, brittle ones included, are the evidence
-that will inform that design.
+Both entries are costs this decision **accommodates deliberately**. The two entries are
+not `revisit-when` conditions, because a condition the decision already accommodates is a
+premise, not a trigger. The decision accepts both because `scope` is a net gain over the
+tags it replaces, even while carrying them. Each entry also has the same answer.
+`writing-adrs` is meant to grow from a mix of a skill and scripts into a system with its
+own hooks, tools and state. The entries collected in the meantime, including brittle ones,
+are the evidence that will inform that design.
 
 1. **Scope rot is silent outside the paths that trigger a check.** The hook and the `adr`
    job in [`pr.yml`][] both fire only on ADR or script changes. A rename under `skills/`,
    `.claude-plugin/`, or `.githooks/` therefore rots an entry, and the failure surfaces on
    some later, unrelated ADR commit. The fix then falls to whoever is committing at that
    point, not to whoever renamed. That is why `pr.yml` is itself in this ADR's scope:
-   narrowing that filter is how someone breaches this decision. Where the failure is real
-   rot and not a typo, drop the entry, and ask whether a decision that binds nothing
-   should still be `Accepted`. This tension is not a trigger. The remedy is to watch paths
+   narrowing that filter is how someone breaches this decision. If the failure is real rot
+   and not a typo, drop the entry, and ask whether a decision that binds nothing should
+   still be `Accepted`. This tension is not a trigger. The remedy is to watch paths
    continuously, which is the system above, not to reopen this decision with a different
    key.
 2. **Shallow prefixes conflict with useful output.** Deep entries break on rename, so the

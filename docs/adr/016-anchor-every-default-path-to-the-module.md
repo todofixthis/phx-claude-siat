@@ -11,11 +11,10 @@ superseded-by: 27
 
 ## Context
 
-[ADR 015][] anchored a script's default paths to `__file__` where those paths are
-injectable parameters. Where they are module-level constants that the tests `chdir`
-around, it left them relative to the working directory. Its discriminator was **whether a
-test can inject a fixture path**. Three things that ADR 015 did not weigh make that
-discriminator unsound.
+[ADR 015][] anchored a script's default paths to `__file__` if those paths are injectable
+parameters. If they are module-level constants that the tests `chdir` around, it left them
+relative to the working directory. Its discriminator was **whether a test can inject a
+fixture path**. Three things that ADR 015 did not weigh make that discriminator unsound.
 
 Its two categories do not partition the modules. [`release_notes.py`][] holds two
 module-level relative constants *and* offers them as `--changelog`, `--plugin-manifest`,
@@ -41,13 +40,12 @@ not reopen it. They differ over whether the rule has an exception.
 
 ### Option 1: Do nothing
 
-ADR 015 stands as written, `release_notes` goes on breaching it, and the breach goes
-unnoticed.
+ADR 015 is unchanged, `release_notes` goes on breaching it, and the breach goes unnoticed.
 
 **Pros:** No change to three modules and their tests, and every test can still `chdir`
 into a fixture.
 **Cons:** The rule is already false about the repository it governs, and its lack of
-enforcement kept that quiet for a month.
+enforcement left that unreported for a month.
 **Risks:** The next reader finds the same undercount and writes this ADR anyway, after
 trusting the rule long enough to place a script by it.
 
@@ -120,7 +118,7 @@ symlinked parent, where an unresolved anchor and a caller's resolved path compar
 
 ## Consequences
 
-- [`.agents/rules/testing.md`][] replaces its two stances with one: where a module resolves
+- [`.agents/rules/testing.md`][] replaces its two stances with one: if a module resolves
   paths, pass a fixture root and never `chdir`.
 - [`test_validate_manifests.py`][] loses the `chdir` and the assertion that guarded it. That
   assertion existed because a lost `chdir` let a positive test pass against the real
@@ -132,7 +130,7 @@ symlinked parent, where an unresolved anchor and a caller's resolved path compar
 - Call sites do not change. The hook, three CI jobs, and the release skill all invoke
   these modules as `python3 -m scripts.<area>.<name>` and do not pass paths. This decision
   fixes the behaviour of that invocation.
-- The anchoring is not enforced, exactly as ADR 015 recorded. ADR 015 left two things
+- The anchoring is not enforced, as ADR 015 recorded. ADR 015 left two things
   unenforced. This decision removes the second, which side a module sits on, and leaves
   the first.
 - A script that must read the caller's tree now needs an argument saying so, not an

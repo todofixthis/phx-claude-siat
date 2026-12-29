@@ -15,7 +15,7 @@ revisit-when: The reverse lookup's exit code needs to gate rather than merely ad
 whose heading number disagrees with its filename. `binding()` does not check either fault,
 and discards the heading number. `binding()` is the reverse lookup that `for` runs, and
 that [`.githooks/pre-commit`][] runs as an advisory on every staged path. While either
-fault sits on disk, `for` renders it wrongly instead of staying silent:
+fault is on disk, `for` renders it wrongly instead of staying silent:
 
 - Two ADRs that share a number appear as two decisions, each printed with the number from
   its own filename. They do not appear as the one shared decision with a fault to fix.
@@ -26,13 +26,13 @@ fault sits on disk, `for` renders it wrongly instead of staying silent:
 request, whatever it touches ([ADR 021][]). Neither fault therefore survives a commit that
 stages an ADR, or a pull request. What goes undetected is the window before either check
 fires: an ADR staged alongside unrelated work, or committed straight to `develop` through
-the bypass ([ADR 009][]). According to ADR 013, `binding()`'s advisory is the one place a
+the bypass ([ADR 009][]). According to ADR 013, `binding()`'s advisory is the only place a
 reader meets a bound decision without going looking. A row that is secretly one decision,
-or that names a decision that does not exist, is the reading that place is least able to
-give.
+or that identifies a decision that does not exist, is the reading that place is least able
+to give.
 
 [ADR 025][] has `hook.py`'s `PreToolUse` handler call `binding()` directly, once per agent
-per touched path. Where the fix lives therefore decides whether that live session hook
+per touched path. The location of the fix therefore decides whether that live session hook
 gets it too.
 
 ## Options
@@ -66,8 +66,8 @@ advisory rather than a gate.
 Compare the numbers among the rows that `binding()` already returned, inside
 `command_for()` itself, after the call.
 
-**Pros:** The new code stays in the one caller that is advisory by convention, and
-`hook.py`'s live session hook never sees the new warnings.
+**Pros:** The new code stays in the caller that is advisory by convention, and `hook.py`'s
+live session hook never sees the new warnings.
 **Cons:** A collision or a mismatch is a property of the two files on disk, not of one
 query's matches. By the time `command_for()` runs, `binding()` has already filtered to
 scope matches. The check would miss a colliding pair where only one of the two binds the

@@ -33,18 +33,18 @@ That arrangement has two costs:
 ### Option 1: Do nothing
 
 **Pros:** Nothing changes for a Claude Code user who has both plugins.
-**Cons:** Both costs stand.
+**Cons:** Both costs remain.
 **Risks:** On Pi and OpenCode, one skill of each pair disappears.
 
 ### Option 2: Suffix the name, and make the other plugin optional (Accepted)
 
 Each extending skill takes the name of the skill it extends plus `-conventions`:
 `writing-plans-conventions` and `receiving-code-review-conventions`. Its text uses a
-superpowers skill where that is installed and carries on where it is not. Its description
+superpowers skill if that skill is installed and carries on if it is not. Its description
 states a trigger of its own. A user who wants each pair chained opts in to an `AGENTS.md`
 line saying so.
 
-**Pros:** No name is shared, and neither skill needs superpowers.
+**Pros:** No name is shared, and the two skills do not need superpowers.
 **Cons:** Both skills are renamed, which breaks anyone invoking them by name. Without the
 required sub-skill, a pair is not forced to run together.
 **Risks:** An extending skill fires alone where its author expected the pair, and reads
@@ -104,12 +104,12 @@ package's by accident on Pi, and nothing here prevents that.
 - The release notes describe the rename as a breaking change, and say that the line
   users were told to add, preferring the `phx:` skill of a pair, no longer does anything.
 - The README section on wrapper skills says superpowers is optional, and drops that line.
-- The `AGENTS.md` line that chains each pair is offered by the init command held in a
+- The `AGENTS.md` line that chains each pair is offered by the init command recorded in a
   [backlog item][init].
 - A second plugin was weighed here as Option 3 and rejected, so ADR 012's trigger has not
   fired. ADR 012's Revisit watch records that.
 - The skills still refer to each other as `phx:x` and `superpowers:x`, a form resolved
-  only by Claude Code. That form is a decision of its own, held in a
+  only by Claude Code. That form is a decision of its own, recorded in a
   [backlog item][neutral].
 - This rule is not checked. This ADR's `scope` delivers it to a session that touches
   `skills/`.

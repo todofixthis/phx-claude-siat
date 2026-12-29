@@ -12,7 +12,7 @@
 command, and puts the file back. ADR 038 admitted that edit as its Option 2. The work
 here is to compare two alternatives with the in-place tool on real suites, and record a
 decision. A spike has done that for the import overlay, and its results are below. The
-copy of the tree is still to build. Rebuild the overlay only where the decision needs a
+copy of the tree is still to build. Rebuild the overlay only if the decision needs a
 mutation that the table below lacks.
 
 The alternatives:
@@ -85,8 +85,8 @@ suite differed. The spike's code was not kept. Its mechanisms are described here
 The tool wrote the mutated source to a scratch file, and put a directory holding its
 `sitecustomize.py` first on `PYTHONPATH` for the mutated run. Three environment
 variables told that module the target's resolved path, the scratch file, and a marker
-file to which it appended a line each time it loaded or served the mutation. A run in
-which the marker showed that the mutation was never served was reported as UNKNOWN.
+file to which it appended a line each time it loaded or served the mutation. The tool
+reported a run as UNKNOWN if the marker showed that the mutation was never served.
 
 - **Imports.** A patched `SourceFileLoader.get_code` compiles the scratch file when the
   loader's path resolves to the target. This also covers `python -m` and a symlink to
@@ -117,7 +117,7 @@ The results:
   flagged every such MISSED as uncertain would flag most of them in this repository.
 - The overlay must not set `sys.dont_write_bytecode`. It needs no bytecode measure at
   all, and the setting leaked into every Python process the suite started. The leaked
-  setting failed three of the mutation tool's own tests for any mutation.
+  setting failed three of the mutation tool's tests for any mutation.
 - A project's own `sitecustomize` module still ran when the overlay chained to it.
 
 Each mutation ran from the working directory shown, with the test command

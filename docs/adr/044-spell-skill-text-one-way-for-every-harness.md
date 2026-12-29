@@ -27,7 +27,7 @@ every new use of per-user state until it is made.
 
 OpenCode and Pi ([ADR 041][]) do not do any of this. A shell there expands either variable
 to an empty string, so `sh "${CLAUDE_SKILL_DIR}/adr.sh"` runs `/adr.sh` and fails, and a
-skill is loaded by its bare name. Both do tell the agent where a loaded skill lives, read
+skill is loaded by its bare name. Both do tell the agent where a loaded skill is, read
 from source at OpenCode `053b2429` and Pi `33a7ca1`: OpenCode's skill tool returns "Base
 directory for this skill:", the phrase used by Claude Code, and Pi lists each skill's
 `SKILL.md` path with the instruction to resolve relative paths against its parent.
@@ -66,7 +66,7 @@ One spelling, which a test can require.
 **Cons:** On OpenCode and Pi the agent substitutes a path it was told, ADR 003's weaker
 guarantee. The name of a Claude Code variable stays in text read by other harnesses.
 **Risks:** An agent runs a command without substituting. The shell then expands the name
-to an empty string, and the command fails on a path under `/`, loudly.
+to an empty string, and the command fails visibly on a path under `/`.
 
 ### Option 3: A neutral placeholder the agent always fills
 
@@ -125,7 +125,7 @@ shim runs `sync.sh` once when a session starts and keeps the python path that pr
 the checksum is never worked out for an event.
 
 OpenCode and Pi share the per-user directory, so a sync never removes an environment for
-having another key. Every run of `sync.sh` under environment rule 2, a reuse included,
+having another key. Every run of `sync.sh` under environment rule 2, including a reuse,
 sets the modification time of that environment's marker file, and a run that builds or
 rebuilds one removes each other directory in `venvs/` whose marker is more than 30 days
 old. A directory with no marker is left alone, since another session may be building it,
@@ -173,8 +173,8 @@ two collisions known today.
 
 ## Decision
 
-Take Options 2, 6 and 8. Each keeps Claude Code exactly as it is and adds only what the
-other harnesses lack, which is the order of risk the plugin's users are in.
+Take Options 2, 6 and 8. Each keeps Claude Code as it is and adds only what the other
+harnesses lack, which is the order of risk the plugin's users are in.
 
 Option 3 would trade a guarantee given today by Claude Code for uniform text. Option 4
 gains exact substitution at the cost of three patches to text in flight, where a sentence
@@ -198,10 +198,10 @@ plugin and its small-model subagent gets a substituted path.
 
 Per-user state, which ADR 042 held, follows Option 6. A skill's code that needs it
 resolves the data directory by those four rules and keeps its state beneath it, in a
-directory named for the skill; `hook.py`'s state stays where it is. Where the rules do not
+directory named for the skill; `hook.py`'s state stays where it is. If the rules do not
 give a directory, it uses the system's temporary directory, as `hook.py` does. In a Claude
 Code checkout a hook is given a data directory but a command is not, so state that a hook
-and a command must share is not supported in a checkout. The rules live in `sync.sh` alone
+and a command must share is not supported in a checkout. The rules are in `sync.sh` alone
 until a second skill needs them. They then move to a file used by both skills, and are
 never copied. Skill text does not identify a state directory.
 
@@ -221,8 +221,8 @@ name there.
   refers to a `plugin:skill` without the second, or contains any other `${CLAUDE_…}` name.
 - The README's pre-commit recipe keeps `${CLAUDE_SKILL_DIR}`, and its instruction to have
   the skill loaded covers every harness: the agent writes the path it was told.
-- ADR 003 stands. Its mechanism, the base directory reported by the harness, is what the
-  first sentence falls back to.
+- ADR 003 is unchanged. The first sentence falls back to ADR 003's mechanism, the base
+  directory reported by the harness.
 - The same pass gives the skills that dispatch a subagent or refer to a built-in tool the
   steps that ADR 042's first condition asks for, and renames the two skills listed in
   ADR 043. The [backlog item][neutral] that records this work is deleted on the branch

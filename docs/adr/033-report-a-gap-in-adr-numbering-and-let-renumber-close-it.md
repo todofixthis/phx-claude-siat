@@ -10,18 +10,18 @@ revisit-when: adr.py gains a way to see another branch's own unmerged claim befo
 
 ## Context
 
-[ADR 029][] made `binding()` report a shared number. Neither `binding()` nor `inspect()`,
-the engine behind `check`, has ever asked whether every number up to the highest has a
-file. The tool's whole model of the corpus is "no two files share a number". It has never
-checked that "every number up to the highest is claimed".
+[ADR 029][] made `binding()` report a shared number. `binding()` and `inspect()`, the
+engine behind `check`, have never asked whether every number up to the highest has a file.
+The tool's model of the corpus is "no two files share a number". It has never checked that
+"every number up to the highest is claimed".
 
-The gap is real. A pull request that routes `docs/backlog/` items by the paths they bind
-added an ADR that would normally have taken the next number, 031. But a second pull
-request, open at the same time, had already scaffolded its own ADR under 031. The first
-pull request's ADR was renumbered to 032 and skipped 031. That was the right call in that
-case. The second pull request's claim was real, but a check running against the first pull
-request's branch could not see it. And `adr.py` did not notice the hole this left in that
-branch's `docs/adr/`. A human reviewer found it by reading the diff.
+A pull request that routes `docs/backlog/` items by the paths they bind added an ADR that
+would normally have taken the next number, 031. But a second pull request, open at the
+same time, had already scaffolded its own ADR under 031. Renumbering the first pull
+request's ADR to 032, and skipping 031, was the right call in that case. The second pull
+request's claim was real, but a check running against the first pull request's branch
+could not see it. `adr.py` did not notice the hole this left in that branch's `docs/adr/`.
+A human reviewer found it by reading the diff.
 
 A hole merged into `main` is a worse form of the problem `collision` already catches.
 Instead of two decisions sharing one identity, one number belongs to no decision, for
@@ -39,14 +39,14 @@ never got the same treatment.
 
 ### Option 1: Do nothing
 
-Leave `check` silent on a hole in the numbering, and leave `renumber` asking the caller
+Do not make `check` report a hole in the numbering, and leave `renumber` asking the caller
 for both ends of the move.
 
 **Pros:** No change, no test to update, and no new failure mode to design against.
-**Cons:** A gap merges into `main` as silently as this one nearly did. Only a reviewer
-who reads the ADR diff closely enough to notice a missing number catches it. Every
-renumber still asks a human or an agent to work out a target by hand, the exact manual
-step that `new` already leaves to the tool.
+**Cons:** A gap merges into `main` unreported, as this one nearly did. Only a reviewer who
+reads the ADR diff closely enough to notice a missing number catches it. Every renumber
+still asks a human or an agent to work out a target by hand, the manual step that `new`
+already leaves to the tool.
 **Risks:** As more branches that carry ADRs are open at once, this happens again. Each
 time, someone finds it by reading, as here, and no tool catches it.
 
@@ -58,26 +58,26 @@ does. The `NEW` argument of `renumber` becomes optional. If the caller omits it,
 picks `next_number()`: one past the current highest, still counting the file at `OLD`.
 Whether `NEW` is given or not, the tool refuses the move before writing anything if the
 move would leave a hole. **Every** move that skips ahead of a number leaves one, because
-nothing else shifts to fill the place left by the file. That refusal is the point, not a
-side effect: it blocks the move described in Context. A branch can no longer renumber its
-own ADR, by any route, to avoid a sibling's claim it has only heard about.
+nothing else shifts to fill the place left by the file. That refusal is intended: it
+blocks the move described in Context. A branch can no longer renumber its own ADR, by any
+route, to avoid a sibling's claim it has only heard about.
 
 The workflow that replaces it: both branches keep the number they each allocated. The
 clash does not show until one branch rebases onto the other's merged ADR. Then `inspect()`
 reports a real `collision`: two files with one number, now in the same tree.
-`renumber(OLD)` resolves it. It tolerates an existing collision that names `OLD`, because
-resolving that collision is what the call is for, and it still refuses on any other
+`renumber(OLD)` resolves it. It tolerates an existing collision that involves `OLD`,
+because the call exists to resolve that collision, and it still refuses on any other
 existing fault. It moves one of the two files to `next_number()`. The result has no gap,
 because the whole tree is visible at once for the first time.
 
-**Pros:** `check` now catches the exact kind of hole nearly shipped by this repository.
-The caller cannot make it open a new one, whether by omitting `NEW` or by giving it.
-Whichever branch merges second resolves the clash with one command, against the real,
-complete corpus, instead of a guess against half of it.
+**Pros:** `check` now catches the kind of hole nearly shipped by this repository. The
+caller cannot make it open a new one, whether by omitting `NEW` or by giving it. Whichever
+branch merges second resolves the clash with one command, against the real, complete
+corpus, instead of a guess against half of it.
 **Cons:** If `main` goes a long time between merges of branches that carry ADRs, more
 same-numbered collisions build up before anyone resolves one. The cost of each falls at
 merge time. The old approach spread that cost out, as each author guessed ahead. This
-guard can land in `main` only after any sequence still using the old approach has
+guard can merge into `main` only after any sequence still using the old approach has
 resolved, never while one is in flight.
 **Risks:** The tool still cannot see another branch's unmerged claim, so two branches can
 still each compute the same `next_number()`. `collision` (ADR 029) catches that, and this
@@ -121,27 +121,27 @@ Give every command a flag that skips both `refuse_on_findings` and the gap check
 time, for anyone who judges a refusal wrong in the moment.
 
 **Pros:** It never blocks on a refusal that its author believes is a false alarm. This
-pull request's own rebase was correctly refused while it waited for a sibling's gap to
-close. With the flag, it could have gone through at once instead of waiting for that
-sibling to merge.
-**Cons:** This repository's own precedent argues against it. [ADR 017][] replaced typed
+pull request's rebase was correctly refused while it waited for a sibling's gap to close.
+With the flag, it could have gone through at once instead of waiting for that sibling to
+merge.
+**Cons:** This repository's precedent argues against it. [ADR 017][] replaced typed
 prose commands with shipped code to make a class of mistakes impossible rather than only
 documented: a mistyped command, a wrong exit code, a quoting error. A flag that disables
 every check is exactly the "trust the prose" assumption that ADR 017 moved away from. It
 also risks a worse failure than the one it avoids. Forcing a renumber through can leave a
 second gap or a new collision, with no check left running to catch it.
 **Risks:** A bypass built for "the repo is genuinely broken" is also there for "I am in a
-hurry", and the flag alone cannot tell the tool which case it is. That is the exact risk
-the refusal in `check` exists to remove.
+hurry", and the flag alone cannot tell the tool which case it is. That is the risk the
+refusal in `check` exists to remove.
 
 ## Decision
 
 Option 2. Option 1 is the status quo, and Context shows it has already failed once in
-practice. Option 3 gives up the one property this decision is for, a rule with no guessing
-in it, to keep `renumber` unchanged. Yet the Cons of Option 4 show that `renumber` has
-more than one working shape. Option 4 does not add anything that the gap check in Option 2
-does not already guarantee: the tool refuses an explicit `NEW` that would open a hole
-either way. So its extra restriction has a cost but no gain. Option 5 answers a real
+practice. Option 3 gives up the purpose of this decision, a rule with no guessing in it,
+to keep `renumber` unchanged, yet the Cons of Option 4 show that `renumber` has more than
+one working shape. Option 4 does not add anything that the gap check in Option 2 does not
+already guarantee: the tool refuses an explicit `NEW` that would open a hole either way.
+So its extra restriction has a cost but no gain. Option 5 answers a real
 frustration, a refusal that is correct but inconvenient, with a bypass broader than the
 frustration. It cannot tell a caller who has confirmed the repo is broken from one who has
 run out of patience, so it removes the guard for both.
@@ -155,8 +155,8 @@ fatigue of Option 3.
 
 This repository has two open pull requests that predate this decision. One carries a
 031 skipped on purpose, and the other is about to claim 031. Both are left as they are.
-Resolving them now would mean reopening one or both to meet a rule neither was written
-against. This guard lands after they resolve, not before, and does not rewrite either.
+Resolving them now would mean reopening one or both to meet a rule that the two were not
+written against. This guard merges after they resolve, and does not rewrite either.
 
 ## Consequences
 
@@ -169,7 +169,7 @@ against. This guard lands after they resolve, not before, and does not rewrite e
   omitted form first. They keep the explicit form only for moving to a specific number
   that leaves no gap, for a reason unrelated to a collision.
 - `renumber()` tolerates one existing finding that it would otherwise refuse on: a
-  `collision` that names `OLD`, because resolving that collision is what the call is for.
+  `collision` that involves `OLD`, because the call exists to resolve that collision.
   Any other existing fault still blocks it, as before.
 - The return type of `renumber()` changed from the list of citations alone to
   `(number used, citations)`. Its two callers, the CLI and the test suite, need it to
@@ -177,8 +177,8 @@ against. This guard lands after they resolve, not before, and does not rewrite e
   known to exist.
 - This decision does not, and cannot, stop two branches from choosing the same
   `next_number()`. It only stops a gap from surviving unnoticed after one is chosen.
-  `revisit-when` identifies the one thing that would change that: the tool seeing another
-  branch's claim before it chooses.
+  `revisit-when` identifies what would change that: the tool seeing another branch's claim
+  before it chooses.
 - `renumber()` refuses a number claimed by three or more files. Resolving one pair would
   leave a real collision for the index regeneration to fail on, so the caller first moves
   one of the three by hand. It also refuses a `NEW` equal to `OLD`, since that would move

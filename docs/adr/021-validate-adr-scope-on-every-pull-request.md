@@ -19,10 +19,9 @@ its own PR clean. The stale entry left behind surfaces only on some later, unrel
 that touches an ADR. The fix then falls to whoever is committing at that point, rather than
 to whoever did the rename.
 
-ADR 013's own Known Tensions section identifies this gap exactly, and calls it deliberately
-accepted rather than a trigger. It says the real remedy is "to watch paths continuously,"
-which needs "a system with its own hooks, tools and state" beyond the current pair of skill
-and scripts.
+ADR 013's Known Tensions section identifies this gap, and calls it deliberately accepted
+rather than a trigger. It says the real remedy is "to watch paths continuously," which needs
+"a system with its own hooks, tools and state" beyond the current pair of skill and scripts.
 
 Two directions were weighed for closing the gap. One extends the existing scripts. The other
 converts `writing-adrs` into a standalone Claude Code plugin built around hooks, slash
@@ -95,18 +94,18 @@ case, with no other need for either yet. That is the same order of guess ADR 012
 when it declined to generalise the release flow for a second plugin that had not been
 proposed.
 
-Neither option touches ADR 013's own decision to key `scope` to paths, so this ADR neither
+Both options leave ADR 013's decision to key `scope` to paths unchanged, so this ADR neither
 supersedes nor discharges it. It makes Known Tension #1 less silent, for the review path
 only.
 
 ## Consequences
 
-- `pr.yml`'s `adr` job runs on every PR. Three parts of the filter become dead and go with
-  this change: the `changes` job's `adr` output, the `docs/adr/*|scripts/*` branch that sets
-  it, and the `adr=true` arm of the `.github/workflows/*` branch. The filter step then gates
-  only `manifests` and `python`, which still need it. The `adr` job's own `needs: changes`
-  goes too. It existed only to read that output, and dropping it lets the job start at once
-  instead of waiting on the filter step.
+- `pr.yml`'s `adr` job runs on every PR. Three parts of the filter become dead, and this
+  change removes them: the `changes` job's `adr` output, the `docs/adr/*|scripts/*` branch
+  that sets it, and the `adr=true` arm of the `.github/workflows/*` branch. The filter step
+  then gates only `manifests` and `python`, which still need it. This change also removes
+  the `adr` job's `needs: changes`. It existed only to read that output, and dropping it
+  lets the job start at once instead of waiting on the filter step.
 - The omission case, the `develop` bypass, and detection at the PR gate rather than at edit
   time all remain open, as ADR 013 already accepted. Closing them is Option 3's job,
   whenever someone takes it up.

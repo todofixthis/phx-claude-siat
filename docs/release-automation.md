@@ -51,7 +51,7 @@ first. When either this file or the workflow changes, update the other to match.
 
 ## Add both secrets before the workflow reaches `main`
 
-The workflow first runs on the merge that lands it on `main`, so both secrets must exist
+The workflow first runs on the merge that adds it to `main`, so both secrets must exist
 before that release merges.
 
 ## Port this to a project that can't keep a bypass

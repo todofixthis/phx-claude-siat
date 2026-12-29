@@ -43,7 +43,7 @@ the [hooks reference][hooks] on 2026-09-02.
 Keep the `INDEX.md` read that `AGENTS.md` requires here, and the pre-commit lookup over
 staged paths.
 
-**Pros:** ADR 019's reasoning stands untouched.
+**Pros:** ADR 019's reasoning stays untouched.
 **Cons:** Delivery arrives after the work, only in clones that installed the hook, and not
 on any consumer.
 **Risks:** The reader who does not know a decision exists stays unreached, and ADR 013 was
@@ -60,11 +60,11 @@ the instruction to read `INDEX.md` before proposing an architectural or tooling 
 `SessionStart` and `SubagentStart` note carries the same instruction.
 
 **Pros:** The hook fires on `Write` and on a shell read. ADR 019 itself found that a rule
-misses these two routes. Nothing is generated into the repository. Each row lands once per
-session, per subagent.
-**Cons:** The rows arrive with the tool's result, so a first-touch `Write` has landed
-before the agent reads them. The rows precede the next action, not the first. Delivery
-reaches only a path under a managed root, as [ADR 024][] gates it.
+misses these two routes. Nothing is generated into the repository. The hook injects each
+row once per session, per subagent.
+**Cons:** The rows arrive with the tool's result, so a first-touch `Write` has run before
+the agent reads them. The rows precede the next action, not the first. Delivery reaches
+only a path under a managed root, as [ADR 024][] gates it.
 **Risks:** The claim that the label answers displacement is unmeasured, and the revisit
 condition is what measures it. Each event costs context, up to ten rows per event per
 subagent, and one Python start per touched path. The tokeniser misses a path behind a
@@ -81,23 +81,24 @@ never fires on `Write` or a shell read.
 
 ## Decision
 
-Option 2. This ADR supersedes ADR 019 by the maintainer's judgement. 019's trigger did not
-fire. This ADR says so plainly, so that a later reader does not go looking for the
+Option 2. This ADR supersedes ADR 019 by the maintainer's judgement. ADR 019's trigger did
+not fire. This ADR says so plainly, so that a later reader does not go looking for the
 measurement.
 
-Two things settle the decision. For a consumer, 019's do-nothing option does not deliver
-anything. A hook also reaches the two routes that 019 identified as missed by a rule.
+Two things settle the decision. For a consumer, ADR 019's do-nothing option does not
+deliver anything. A hook also reaches the two routes that ADR 019 identified as missed by
+a rule.
 
-The label on every injection meets 019's displacement ground. A reader served rows
+The label on every injection meets ADR 019's displacement ground. A reader served rows
 labelled as binding this path knows they were served less than everything. The label
-restores the overlap of failure modes that 019 found missing, and a rule could not carry
-the label. 019's second ground, generated files in `.agents/rules/`, does not arise, and
-generating them stays forbidden. 019's row-free variant, a note saying only to run the
-lookup and read the index, is what the `SessionStart` note is. It ships beside the rows,
-not instead of them.
+restores the overlap of failure modes that ADR 019 found missing, and a rule could not
+carry the label. ADR 019's second ground, generated files in `.agents/rules/`, does not
+arise, and generating them stays forbidden. ADR 019's row-free variant, a note saying only
+to run the lookup and read the index, is what the `SessionStart` note is. It ships beside
+the rows, not instead of them.
 
 This ADR does not decide whether hook delivery qualifies as an archival defence.
-[ADR 018][]'s terms stand, and an `Archived` row injected at first touch reaches only a
+[ADR 018][]'s terms are unchanged, and an `Archived` row injected at first touch reaches only a
 reader whose harness runs the plugin.
 
 ## Consequences
@@ -105,10 +106,10 @@ reader whose harness runs the plugin.
 > **Amended by [ADR 042][]:** on OpenCode and Pi a decision arrives appended to the
 > result of the call that first touches the path, so after that call has run, and not at
 > all for a call that was blocked or aborted; it is offered again at the next touch. The
-> decision stands, and in Claude Code delivery is still before the call.
+> decision is unchanged, and in Claude Code delivery is still before the call.
 
-- ADR 019 is marked `Superseded` by this ADR. Its measurements of rule loading stand, and
-  ADR 018 still cites them.
+- ADR 019 is marked `Superseded` by this ADR. Its measurements of rule loading still hold,
+  and ADR 018 still cites them.
 - `.agents/rules/` stays hand-authored. This ADR keeps that path in scope because
   generating into it is still the breach.
 - An injection stays under the harness's 10,000-character cap, past which the harness

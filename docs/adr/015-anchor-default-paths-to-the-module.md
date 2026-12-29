@@ -3,7 +3,7 @@ status: Superseded
 date: 2026-08-11
 superseded-by: 16
 scope: [.agents/rules/testing.md, scripts/]
-summary: Anchor a script's default paths to `__file__` where the paths are injectable parameters, and keep them relative to the working directory where they are module-level constants the tests `chdir` around — the discriminator is whether a test can inject a fixture path, not which form reads better.
+summary: Anchor a script's default paths to `__file__` if the paths are injectable parameters, and keep them relative to the working directory if they are module-level constants the tests `chdir` around — the discriminator is whether a test can inject a fixture path, not which form reads better.
 revisit-when: A script must deliberately act on whichever checkout the caller is standing in, rather than on the one it ships inside.
 ---
 
@@ -35,7 +35,7 @@ anchoring one of the constants to `__file__` would silently break it.
 ## Options
 
 Options 2, 3, and 4 all make a script act on the tree it ships inside, not on whatever
-tree the caller is standing in. That is the whole point, so it does not rank any of them.
+tree the caller is standing in. That is the point, so it does not rank any of them.
 They differ only in what they cost the tests, and that cost is the basis of the
 comparison.
 
@@ -49,8 +49,8 @@ invites someone to "fix" the ADRs by deleting entries that were correct.
 
 ### Option 2: Anchor defaults to `__file__`, keep injectable constants relative (Accepted)
 
-Where paths are parameters, their defaults resolve from the module. Where they are
-module-level constants that a test redirects by `chdir`, they stay relative.
+If paths are parameters, their defaults resolve from the module. If they are module-level
+constants that a test redirects by `chdir`, they stay relative.
 
 **Pros:** Each module keeps the property its tests depend on, and neither module has to be
 rewritten to gain it.
@@ -82,9 +82,9 @@ deliberate.
 ## Decision
 
 Anchor a default, and leave a constant alone. The discriminator is not which form reads
-better, but **whether a test can inject a fixture path**. Where a test can, the default is
-free to resolve to this repository, because tests do not rely on it. Where a test cannot,
-the path must stay relative, or the tests lose the only redirection they have.
+better, but **whether a test can inject a fixture path**. If a test can, the default is
+free to resolve to this repository, because tests do not rely on it. If a test cannot, the
+path must stay relative, or the tests lose the only redirection they have.
 
 So `generate_index` is the module to change, and `validate_manifests` is the module to
 leave. The rule also explains why the two modules now look different without either being

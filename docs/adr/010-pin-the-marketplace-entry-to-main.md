@@ -22,13 +22,13 @@ followed:
 
 - A fresh install pulled `develop` HEAD, unreleased commits included.
 - An installed copy updated when `plugin.json`'s version changed on `develop`. That change
-  is the release *preparation* commit, which the [`releasing`][] skill pushes before anyone
-  opens the release pull request. So 2.0.0 reached users before review, let alone tagging.
-  Nothing came of it that time, because `develop` and `main` held identical trees
+  is the release *preparation* commit, which the [`releasing`][] skill pushes before
+  anyone opens the release pull request. So 2.0.0 reached users before review, let alone
+  tagging. Nothing came of it that time, because `develop` and `main` had identical trees
   throughout.
 - [ADR 008][] reasoned from "the marketplace serves whatever `main` holds", which was
-  false. [`AGENTS.md`][] describes `main` as releases-only. That was true of what *lands*
-  on `main`, but did not say anything about what users got.
+  false. [`AGENTS.md`][] describes `main` as releases-only. That was true of what
+  *is merged* into `main`, but did not say anything about what users got.
 
 The plugin's own manifest is not affected. `plugin.json` remains the single version
 authority, and the marketplace entry still does not carry a version.
@@ -42,7 +42,7 @@ authority, and the marketplace entry still does not carry a version.
 **Pros:** No change, and one fewer place that identifies a branch.
 **Cons:** The release branch and the distribution branch differ. So `main` has no effect on
 users, and every document that describes `main` as what users get is wrong.
-**Risks:** The coupling lives in a GitHub setting that is not recorded in any file. Anyone
+**Risks:** The coupling is in a GitHub setting that is not recorded in any file. Anyone
 who changes the default branch silently changes what every user installs, and CI cannot
 notice.
 
@@ -66,7 +66,7 @@ commit.
 
 **Pros:** Users install exactly a released commit, never a branch head.
 **Cons:** Every release edits the marketplace entry as well as `plugin.json`. ADR 001
-removed exactly that need to bump two places.
+removed that need to bump two places.
 **Risks:** The two can disagree. A release that bumps `plugin.json` but not the ref
 advertises a new version while serving the old tree.
 
@@ -88,10 +88,10 @@ two are not connected.
 Pin to `ref: main`.
 
 Options 2 and 3 both make `main` ship. What separates them is whether a *file in the
-repository* says so. Option 3 fixes today's symptom and leaves the same trap in place. The
-default branch is a GitHub setting, and this whole ADR exists because that setting drifted
-from what every document assumed. A `ref` in `marketplace.json` can be reviewed and
-found with a search.
+repository* says so. Option 3 fixes today's symptom and leaves the same fault in place.
+The default branch is a GitHub setting, and this ADR exists because that setting drifted
+from what every document assumed. A `ref` in `marketplace.json` can be reviewed and found
+with a search.
 
 Review alone is not enough, the lesson [ADR 006][] already drew about declarations that
 drift. Anyone can drop a pin that is not checked, at no cost, so CI asserts this one.
@@ -102,8 +102,8 @@ made `plugin.json` the sole version authority, and removed the marketplace entry
 `main` moves only on release merges, so a branch ref already changes only once per release
 here.
 
-This does not disturb ADR 001's own decision. Co-location, the single version authority,
-and the versionless entry all stand. This ADR replaces only one consequence, that
+This does not disturb ADR 001's decision. Co-location, the single version authority, and
+the versionless entry are all unchanged. This ADR replaces only one consequence, that
 distribution follows the default branch. That is why ADR 001 remains `Accepted`, not
 superseded.
 

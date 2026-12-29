@@ -24,7 +24,7 @@ The replay ran in this order:
    copied to the scratch directory. Assign them to labels X and Y at random per sample, in
    a key file the judge is told not to open.
 4. Run one drafter subagent per fixture, prompted with the drafter brief's path, its
-   fixture directory, its skill text's path, and its `problems/` file. Where a drafter ends
+   fixture directory, its skill text's path, and its `problems/` file. If a drafter ends
    with questions, a stand-in maintainer subagent answers them from that sample's record
    file, and the answers go back to the drafter and into `questions.md` in the fixture.
 5. A judge subagent scores each pair against the sealed answers without the label key.
@@ -50,7 +50,7 @@ The replay ran in this order:
 - Run the two Pass 1 reviewers on a draft from each skill text, not one draft. ADR 040's
   comparison used only the new-text draft, which already identified the premise, so it
   could not show what the released Pass 1 finds unaided.
-- Run more than one draft per text where the budget allows. One run per text does not
+- Run more than one draft per text if the budget allows. One run per text does not
   give a rate.
 
 ## Sample classes
@@ -78,7 +78,7 @@ planned, deleting this item loses only the briefs.
 - A project-local skill holds the briefs, with every scratch path and checkout path as a
   variable.
 - The skill states the subagent count before any subagent starts.
-- A dry run on one sample produces two drafts, a `questions.md` where a drafter asked, and
+- A dry run on one sample produces two drafts, a `questions.md` if a drafter asked, and
   a judge's score that does not identify either skill text.
 
 ## The briefs

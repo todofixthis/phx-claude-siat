@@ -53,7 +53,7 @@ finds the drift cannot tell which of the two is current.
 
 `writing-adrs` states what a citation carries and where it must sit to count as a defence.
 [`AGENTS.md`][] fixes this repository's citation format and points code authors at both.
-Neither is checked.
+Both are unchecked.
 
 **Pros:** Reaches the author while they write, the only point where the convention
 applies. Prose can also express the part that a check could not: a citation's *location*
@@ -70,10 +70,10 @@ target is not superseded.
 
 **Pros:** The format cannot split again, a mistyped number fails the build, and the corpus
 stays inspectable as data instead of prose.
-**Cons:** Covers the cheap half. What matters for an archival defence is whether a
-citation sits where the work is planned, and a parser cannot judge that. A schema that
-validates shape while the decision goes undefended reports the wrong thing with
-confidence.
+**Cons:** Covers only what is cheap to check. What matters for an archival defence is
+whether a citation sits where the work is planned, and a parser cannot judge that. A
+schema that validates shape while the decision goes undefended reports the wrong thing
+with confidence.
 **Risks:** An annotation syntax is a second grammar in the tree, and it is not read
 outside this repository. [`skills/`][] ships to users whose checkout has no `docs/adr/` at
 all.
@@ -84,10 +84,10 @@ Document the convention and fix the format. Do not mechanise the convention.
 
 Option 3 is rejected because of what a check cannot judge. The rule worth enforcing is
 that a citation defending an archived decision sits where a breach is *authored*, not
-where it fails. That distinction is a property of the reader's path through the code, not
-of the citation's syntax. A check that passed all 54 existing references while most of
-them sit in error strings would be worse than no check. It would report a defended corpus,
-and people would believe it.
+where it fails. That distinction is a property of the reader's path through the code. It
+is not a property of the citation's syntax. A check that passed all 54 existing references
+while most of them sit in error strings would be worse than no check. It would report a
+defended corpus, and people would believe it.
 
 **On deferring the liveness check.** A narrower variant of Option 3 would assert that an
 `Archived` ADR whose defence identifies a comment still has one. This ADR postpones that
@@ -102,8 +102,8 @@ writable later. What the deferral gains is a specification, not saved effort.
 `--for` (ADR 013) already covers part of the gap, and that coverage makes the deferral
 affordable, not merely cheap. A refactor that deletes a citation must stage the file that
 held it, and the pre-commit hook reports every decision whose `scope` lists a staged path,
-`Archived` ones included. The coverage is partial, because hooks are opt-in per clone. But
-the failure mode is watched, not unwatched.
+including `Archived` ones. The coverage is partial, because hooks are opt-in per clone.
+But the failure mode is watched.
 
 ## Consequences
 
@@ -114,8 +114,8 @@ the failure mode is watched, not unwatched.
   messages. Someone already blocked reads an error, and a clause of *why* is what makes the
   error actionable. The drift risk is worth carrying there.
 - A citation in `skills/` ships to users with no `docs/adr/` to open, so it must be useful
-  on its own when its pointer leads nowhere. In anything published, prefer naming the
-  constraint over the number.
+  on its own when its pointer does not lead anywhere. In anything published, prefer naming
+  the constraint over the number.
 - Archiving on a comment defence now costs more than a status change. The comments go in
   the same change, `archived-because` says where they are, and the archiver decides
   whether the liveness check is due. The skill says so at the point of archiving, because

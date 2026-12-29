@@ -44,7 +44,7 @@ A premise is load-bearing if dropping it would let a cheaper option win, or leav
 - Decided nowhere, or stated without its cost: check by observation what it buys, record the check in Context, and weigh dropping it as an option, or as a sub-question in Decision where it combines with the others.
 - The maintainer's to say: ask before writing Options. The draft raises the question when the drafter cannot make the observation, when it adds machinery only to live within a constraint whose decision did not weigh that machinery, when a stated reason covers more or less than the rule, and when a reviewer challenges a premise and the only answer is the premise's own reason.
 
-The drafter asks one question per premise, and none whose every answer leaves the same option winning. Pass 1 finds the load-bearing premises itself and checks that each was sourced or tested. The Format template gains a comment under Context that prompts for the premise note, which the drafter omits where there is none. That comment is a prompt in one section, not Option 4's slot in every ADR.
+The drafter asks one question per premise, and none whose every answer leaves the same option winning. Pass 1 finds the load-bearing premises itself and checks that each was sourced or tested. The Format template gains a comment under Context that prompts for the premise note, which the drafter omits if there is none. That comment is a prompt in one section, not Option 4's slot in every ADR.
 
 **Pros:** The check runs before Options exist, where it is cheapest. Provenance keeps it off decisions already made.
 **Cons:** About 930 more words in a skill of 7,900. Some ADRs open with a question to the maintainer.
@@ -105,9 +105,9 @@ A second replay, on 2026-12-18, ran the text that ships on six decisions from th
 
 This replay also ran once per arm, with one fault and one weak reframing, so it does not give a rate. It shows the new text does little harm on decisions whose frame is sound, and it shows no gain on a fault the text was not shaped on. The current text also did better than in the first replay: its fault draft beat the real first draft.
 
-Neither replay's drafts and reviews are kept. They were working files, and the tables above list what would reproduce them.
+The replays' drafts and reviews are not kept. They were working files, and the tables above list what would reproduce them.
 
-Option 3 is still chosen, on the survey more than on either replay. The drafter's half is the part they support: every gain, in sample and out, came from a drafter asking about a premise or checking one. A drafter-only change would save about 300 of the added words and the extra findings, and neither replay can tell it from Option 3. The reviewer's half is kept because a drafter who misjudges which premise is load-bearing does not leave a trace, and the current Pass 1 asks for assumptions to be stated, not tested. The second replay neither supports nor undercuts that: its one Pass 1 comparison was on a draft that already noted the premise. The Pass 1 clause of `revisit-when` is there to remove the reviewer's half if it only adds findings. Option 2 fails on the cost it was meant to save. Option 4 is the noise the survey's controls argue against.
+Option 3 is still chosen, on the survey more than on either replay. The drafter's half is the part they support: every gain, in sample and out, came from a drafter asking about a premise or checking one. A drafter-only change would save about 300 of the added words and the extra findings, and the two replays cannot tell it from Option 3. The reviewer's half is kept because a drafter who misjudges which premise is load-bearing does not leave a trace, and the current Pass 1 asks for assumptions to be stated, not tested. The second replay neither supports nor undercuts that: its one Pass 1 comparison was on a draft that already noted the premise. The Pass 1 clause of `revisit-when` is there to remove the reviewer's half if it only adds findings. Option 2 fails on the cost it was meant to save. Option 4 is the noise the survey's controls argue against.
 
 ## Consequences
 

@@ -25,7 +25,7 @@ invariant held only if a human or an agent remembered it. Three were already dri
 
 [Renovate][] opens dependency PRs that humans aren't really reviewing, so an unchecked
 lockfile bump is a blind merge. Skills reach users through the marketplace, so a broken
-manifest is a broken install. And a declaration that is never run decays without anyone
+manifest is a broken install. And a declaration that is never run goes stale without anyone
 noticing. The inert block proves it.
 
 ## Options
@@ -49,7 +49,7 @@ the only required status check.
 
 **Pros:** The release-time checklist runs as code, so nobody has to remember it.
 
-**Cons:** A rule lives in both a skill's config and the workflow, and the two can get out
+**Cons:** A rule is in both a skill's config and the workflow, and the two can get out
 of step. The path filters are hand-written globs, and each new skill needs a new arm.
 
 **Risks:** Someone keeps the mirror in step by hand, so it drifts from the declaration it
@@ -59,8 +59,8 @@ is the inert block's failure again, in a different place.
 ### Option 3: Make local hooks the enforcement layer
 
 Make `.githooks/pre-commit` run `uv run --project skills/creative-commits autohooks
-check`, set up `core.hooksPath` on clone, and treat the hook as the place enforcement
-lives, with no CI.
+check`, set up `core.hooksPath` on clone, and treat the hook as the enforcement
+layer, with no CI.
 
 **Pros:** Fails fastest, before a commit exists. Costs almost nothing to build: `autohooks`
 is already a declared dev dependency, and the hook already calls `python3`.
@@ -68,8 +68,8 @@ is already a declared dev dependency, and the hook already calls `python3`.
 **Cons:** Enforces nothing for Renovate, which never runs a hook. `--no-verify` bypasses
 it.
 
-**Risks:** Each clone needs setup, and a missed setup silently does nothing. That is the
-current failure, written down instead of fixed.
+**Risks:** Each clone needs setup, and a missed setup does nothing without warning. That
+is the current failure, written down instead of fixed.
 
 ## Decision
 
@@ -94,7 +94,7 @@ question, with its own options and costs. [ADR 006][] settles it.
 ## Consequences
 
 - Turning on a check that never ran reformats the code it never ran against. Enforcing
-  `black` did exactly that the first time. Expect it once for each dormant tool.
+  `black` did that the first time. Expect it once for each dormant tool.
 - **Branch protection must require only the `gate` job.** A path-filtered job reports
   `skipped`, not `success`, so requiring one directly blocks every PR that skips it,
   forever.
@@ -103,7 +103,7 @@ question, with its own options and costs. [ADR 006][] settles it.
   check below is advisory, and this decision does not deliver any of what it claims.
 - Manifest rules that the `releasing` skill stated in prose now run in
   [`validate_manifests.py`][], which that skill calls instead of restating them. Each rule
-  lives in one place. It runs before the release changes anything, and again on the release
+  is in one place. It runs before the release changes anything, and again on the release
   PR.
 - ~~Adding a skill with tooling needs a new `case` arm in the workflow as well as a new job.~~
   No longer so, as of 2026-12-22: the workflow finds a skill by its `pyproject.toml`, and

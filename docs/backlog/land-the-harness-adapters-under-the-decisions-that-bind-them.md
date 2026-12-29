@@ -1,7 +1,7 @@
 # The harness adapters need their paths added to the decisions and checks that bind them
 
-> Recorded 2026-12-07, from [ADR 041][] and [ADR 042][]. Neither ADR could name the
-> adapter files in its `scope`, because the tool refuses a path that does not exist yet.
+> Recorded 2026-12-07, from [ADR 041][] and [ADR 042][]. The two ADRs could not list the
+> adapter files in their `scope`, because the tool refuses a path that does not exist yet.
 
 ## What
 
@@ -9,7 +9,7 @@ The change that adds each adapter file also does the following. The files are
 `package.json`, `.opencode/plugins/phx.js`, and `.pi/extensions/phx.ts`.
 
 - Add the file to ADR 041's `scope`. Add the two modules to ADR 042's `scope`, and
-  `package.json` to [ADR 001][]'s, so a session editing it is told the version lives in
+  `package.json` to [ADR 001][]'s, so a session editing it is told the version is in
   `plugin.json` alone.
 - Add the files to the `manifests` path filter in [`pr.yml`][]. Without that, a pull
   request touching only an adapter skips [`validate_manifests.py`][].

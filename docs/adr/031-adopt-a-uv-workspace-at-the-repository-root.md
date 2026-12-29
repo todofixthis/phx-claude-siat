@@ -20,7 +20,7 @@ sweeps that [`renovate.json`][] enables. Their `black` and `ruff` settings had d
 too. `nz-english` and `writing-adrs` agreed on a 96-column line length, `creative-commits`
 set none, and only `writing-adrs` pinned a `black` `target-version`.
 
-ADR 007 identifies its own largest cost. `scripts/` sits outside the lint, format, and
+ADR 007 identifies its largest cost. `scripts/` sits outside the lint, format, and
 type-check layer that [ADR 005][] and [ADR 006][] built, because that layer reads what a
 skill's `pyproject.toml` declares, and `scripts/` has none. ADR 007 also identifies its
 remedy in advance, for the day a script needs a dependency that cannot be supplied by the
@@ -31,8 +31,8 @@ That trigger has now fired. `scripts/frontmatter.py`, reached from `scripts/` by
 parses ADR frontmatter by hand as a flat grammar. GitHub renders the same frontmatter
 through a real YAML parser. `yaml_hazard()` in [`adr.py`][] exists only to predict where
 the two disagree. So `yaml_hazard()` is a second site approximating a grammar that is not
-defined by this repository, the exact condition in ADR 007's `revisit-when`. [PyYAML][]
-would remove both the hand-written parser and `yaml_hazard()`, but ADR 007 forbids that
+defined by this repository, the condition in ADR 007's `revisit-when`. [PyYAML][] would
+remove both the hand-written parser and `yaml_hazard()`, but ADR 007 forbids that
 dependency under `scripts/` as it stands. ADR 007's Revisit watch entry of 2026-09-03
 records the finding and leaves the answer to this decision.
 
@@ -61,11 +61,10 @@ with no way to take a dependency.
 
 **Pros:** Nothing to migrate, and no root project to keep working beside three
 skill-level ones.
-**Cons:** The measured drift is structural, not incidental: five newer transitive
-packages in one lock, and three different combinations of line length and target
-version. It comes back at every maintenance sweep. `scripts/frontmatter.py` keeps
-parsing by hand a grammar that GitHub renders through a real parser, with `yaml_hazard()`
-as the only defence.
+**Cons:** The measured drift is structural: five newer transitive packages in one lock,
+and three different combinations of line length and target version. It comes back at
+every maintenance sweep. `scripts/frontmatter.py` keeps parsing by hand a grammar that
+GitHub renders through a real parser, with `yaml_hazard()` as the only defence.
 **Risks:** ADR 007's fired trigger goes unanswered a second time, and the next reader of
 its Revisit watch inherits the same open question.
 
@@ -132,8 +131,8 @@ as they are.
 **Pros:** The smallest change: one file, no workspace, and no migration for the three
 skills.
 **Cons:** ADR 007 already rejected this shape for scripts that need dependencies, and
-recorded why. Every caller still moves from `python3` to `uv run`. The dependency lives in
-a per-file comment block that a developer does not look at first. And Renovate would need
+recorded why. Every caller still moves from `python3` to `uv run`. The dependency is in a
+per-file comment block that a developer does not look at first. And Renovate would need
 its separate `pep723` manager added to `enabledManagers`. This option repeats that
 rejection without answering anything left open by ADR 007.
 **Risks:** A second script that needs the same library pins it separately. ADR 007's
@@ -170,11 +169,11 @@ Each claim below was checked against this repository:
   `python3 -m scripts.ci.validate_manifests`, and
   `python3 skills/writing-adrs/adr.py check` all pass without changes. The workspace does
   not change anything read by `validate_manifests.py`. That script inspects each skill's
-  own `[tool.autohooks]` and the text of `pr.yml`, and neither moved.
+  own `[tool.autohooks]` and the text of `pr.yml`, and the workspace does not move either
+  of them.
 - `uvx --from ./skills/writing-adrs phx-adr check` builds and runs `writing-adrs` as a
   standalone package from inside the workspace. Workspace membership does not affect it.
-  This is the exact recipe documented in ADR 022 and already run by the `adr` job in
-  `pr.yml`.
+  This is the recipe documented in ADR 022 and already run by the `adr` job in `pr.yml`.
 - `uv run --project skills/creative-commits emoji-seed`, the invocation documented in the
   `SKILL.md` of `creative-commits`, runs unchanged.
 
@@ -201,8 +200,8 @@ and it covers a future skill directory without an edit to this list.
 - `scripts/` still has no lint, format, or type-check gate of its own. This decision
   leaves open the largest cost identified by ADR 007, as ADR 007's Consequences expected
   ("closing it is a change this decision does not stand in the way of"). Now that the
-  toolchain lives in a workspace that includes `scripts/`, `pr.yml` could lint it, but
-  this decision does not take on that separate work.
+  toolchain is in a workspace that includes `scripts/`, `pr.yml` could lint it, but this
+  decision does not take on that separate work.
 - Toolchain pins (`black`, `ruff`, `pytest`, `autohooks*`) and `black` and `ruff` settings
   (`line-length = 96`, `target-version = ["py312"]`) are declared once, at the root. Each
   skill's `pyproject.toml` keeps only what makes it buildable on its own: `[project]`,

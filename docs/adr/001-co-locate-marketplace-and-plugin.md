@@ -12,7 +12,7 @@ revisit-when: A second plugin joins the marketplace, or stable-vs-latest channel
 
 This repository is both a Claude Code marketplace (`todofixthis`) and the one plugin
 that marketplace lists (`phx`). The two have separate lifecycles. A plugin is versioned,
-released software. A marketplace is a catalogue of where plugins live. This marketplace
+released software. A marketplace is a catalogue of where plugins are. This marketplace
 lists only this author's own plugins, not third-party ones.
 
 Claude Code's plugin-marketplaces documentation says a plugin's version resolves in this
@@ -60,8 +60,8 @@ marketplace entry.
 
 ### Option 3: Split into two repositories
 
-Move the marketplace catalogue to its own repository. The plugin lives alone, listed by
-GitHub source and optionally pinned to a release ref.
+Move the marketplace catalogue to its own repository. The plugin is then alone in its
+repository, listed by GitHub source and optionally pinned to a release ref.
 
 **Pros:** The lifecycles are fully independent. Ref pinning gives stable and latest
 channels. Write access to the catalogue is separate from plugin-development access. The
@@ -90,7 +90,7 @@ marketplace, or when stable and latest channels are needed.
 > **Amended by [ADR 010][]:** the entry now pins `ref: main`, so distribution no longer
 > follows the repository's default branch. That supersedes the bullets below that reason
 > from the default branch, including the ambiguity between version and commit, on that
-> point only. The decision above stands.
+> point only. The decision above is unchanged.
 
 > **Amended by [ADR 041][]:** OpenCode and Pi load the plugin through a `package.json`,
 > which does not carry a version, so `plugin.json` stays the only home for it. Pi's

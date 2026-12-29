@@ -10,7 +10,7 @@ revisit-when: This lookup runs only in the opt-in pre-commit hook, with no pr.ym
 
 ## Context
 
-[ADR 020][] gave deferred work a home in the repository, one file per item under
+[ADR 020][] put deferred work in the repository, one file per item under
 `docs/backlog/`. Its Consequences identified the gap it left open: "Nothing routes a
 reader to `docs/backlog/` the way `scope` routes them to an ADR... a directory of files is
 better [than the issue tracker] only because `rg` reaches it — which works only while
@@ -91,7 +91,7 @@ mechanism does not ask for a new authoring habit. An explicit scope list would a
 second habit next to one authors already follow.
 
 `backlog.py` departs from `adr.py`'s `binding()` in two ways. Both follow from what a
-backlog item is, and neither is a shortcut:
+backlog item is, and are not shortcuts:
 
 - **A dangling scope entry is never reported, and never fails a build.** ADR 013's
   `scope_problems()` is right to fail `adr.py check` when a decision's `scope` does not
@@ -120,7 +120,7 @@ backlog item is, and neither is a shortcut:
   has no link-definition block. It shows the Cons of Option 2 in practice, and this
   decision leaves it as it is.
 - CI jobs do not run `backlog.py`. This matches `adr.py for`, which is also advisory only.
-  Both run only in a clone that has set `core.hooksPath`, as ADR 013's own Consequences
+  Both run only in a clone that has set `core.hooksPath`, as ADR 013's Consequences
   describe.
 
 [ADR 013]: 013-scope-adrs-by-the-paths-they-bind.md

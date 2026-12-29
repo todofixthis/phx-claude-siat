@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-09-07
 scope: [docs/adr/, skills/writing-adrs/]
-summary: Admit a project's ambient instructions as a fourth qualifying archival defence beside a comment, a path-scoped rule, and a breach large enough to need its own ADR, qualifying only where the text forbids every option the ADR rejected and `revisit-when` is not live, judged by the author against a dated per-agent-type measurement rather than checked by the generator.
+summary: Admit a project's ambient instructions as a fourth qualifying archival defence beside a comment, a path-scoped rule, and a breach large enough to need its own ADR, qualifying only if the text forbids every option the ADR rejected and `revisit-when` is not live, judged by the author against a dated per-agent-type measurement rather than checked by the generator.
 revisit-when: An ADR here is archived on ambient project instructions, testing the two gates against a real case; or the per-agent-type table goes stale — a new agent type ships unmeasured, or one of the two absent types starts receiving AGENTS.md — degrading the archivals already made.
 ---
 
@@ -19,7 +19,7 @@ still being planned, not after a check runs against the finished result.
 An attempt to archive ADRs 011 and 020 used a fourth ground. A project's ambient
 instructions (`AGENTS.md`, symlinked as `CLAUDE.md`) are always loaded, the argument went,
 so they meet a breacher earlier than any named defence. The attempt surfaced two things
-that neither ADR 018 nor the two older defences had yet forced onto this skill.
+that ADR 018 and the two older defences had not yet forced onto this skill.
 
 **Ambient instructions are not universally in context.** This was measured in Claude Code
 on 2026-09-01. One subagent of each type reported its own context with no tool use. Each
@@ -49,10 +49,10 @@ both candidate archivals came close to qualifying:
   `revisit-when` that was still live. Archiving ADR 020 would have removed that trigger
   from the Revisit column of `docs/adr/INDEX.md`.
 
-The problem reaches past this defence class. The skill tells authors to read live
-triggers before recording a new decision, and points them at a column that leaves out
-archived ADRs. Archiving therefore removes a live trigger from the one place a later
-reader is sent to find it.
+The problem reaches past this defence class. The skill tells authors to read live triggers
+before recording a new decision, and points them at a column that leaves out archived
+ADRs. Archiving therefore removes a live trigger from the only place a later reader is
+sent to find it.
 
 Both candidate archivals were reverted for reasons specific to each ADR. The reasons were
 not specific to the defence class. The class itself was therefore untested going into this
@@ -86,7 +86,7 @@ The per-agent-type measurement goes into the skill, dated, with the probe that p
 it. ADR 018 gave the rule's load behaviour the same treatment.
 
 **Cons:** The defence rests on the same author judgement that ADR 018 already accepted for
-the rule. Neither gate is checked by a generator.
+the rule. A generator does not check either gate.
 **Risks:** The dated per-agent-type table goes stale on the harness's schedule, not this
 repository's. A reader who trusts the table archives on a defence that no longer reaches
 the agent type doing the planning.
@@ -96,8 +96,8 @@ the agent type doing the planning.
 `adr.py` gains a check. For an `Archived` ADR that identifies ambient instructions as its
 defence, the check confirms the ambient file's text against every option the ADR rejected.
 
-**Pros:** The check would catch the exact mistake made by both reverted attempts: stating
-the chosen rule without forbidding the rejected ones.
+**Pros:** The check would catch the mistake made by both reverted attempts: stating the
+chosen rule without forbidding the rejected ones.
 **Cons:** Coverage here is a natural-language judgement, not a glob match. `adr.py` does
 not parse prose for "forbids". The check has no smaller target than re-reading the whole
 ADR and the whole ambient file by eye, which is what the author already does.
@@ -119,18 +119,18 @@ capture. A later archival would not make this option specifiable the way ADR 018
 option is. Postponing it would only promise a check with nothing to build.
 
 The `status` guidance already states the revisit-liveness gate for every defence. This ADR
-states it again for ambient instructions, because the two reverted attempts turned on
-exactly this interaction. A reader working through the ambient-instructions defence should
-meet the reason 020 failed without having to look elsewhere.
+states it again for ambient instructions, because the two reverted attempts turned on this
+interaction. A reader working through the ambient-instructions defence should meet the
+reason ADR 020 failed without having to look elsewhere.
 
 ## Consequences
 
 - Archiving on ambient instructions costs what archiving on a rule does. The author needs
   a dated measurement of what the mechanism actually reaches, watched rather than assumed.
-  The author also checks the two text gates against the ADR's own rejected options and its
+  The author also checks the two text gates against the ADR's rejected options and its
   `revisit-when`.
 - No archival meets this bar yet. This defence class is drawn from two attempts, and both
-  were reverted. The reverts exposed the gates. Neither attempt satisfied them.
+  were reverted. The reverts exposed the gates. The attempts did not satisfy them.
 - The per-agent-type table records harness behaviour, not repository state. As with the
   rule's load behaviour in ADR 018, nothing here fails a check when the harness changes.
   Re-measuring costs one probe per type against one control question.

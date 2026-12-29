@@ -25,7 +25,7 @@ and fails it on one without. Make the verdict the same under both loaders.
 
 - Report a tab in a *plain* scalar, with a message that says to quote the value. The check
   must look at plain scalars only. A quoted tab must keep loading under both loaders,
-  because `yaml_value` in [`adr.py`][] writes a tab exactly that way.
+  because `yaml_value` in [`adr.py`][] writes a tab that way.
 - Report a literal U+FEFF anywhere in a value, quoted or not, with a message that points to
   the `\ufeff` escape. Quoting alone doesn't help here.
 
@@ -35,7 +35,7 @@ back to the pure-Python `BaseLoader`"), so if you take it, add a note to that AD
 
 ## Why it is still worth doing
 
-The tool's own writer is already safe. `yaml_value` writes a value plain only when it reads
+The tool's writer is already safe. `yaml_value` writes a value plain only when it reads
 back under both loaders, so it quotes a tab and escapes a BOM. Only hand-written values are
 exposed, and they're rare. But ADR 034 set out to remove the kind of disagreement where a
 corpus's `check` passes in one CI and fails in another, and the person who meets it can't

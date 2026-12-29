@@ -13,7 +13,7 @@ At project level it:
 - writes the line telling an agent to read `docs/adr/INDEX.md` into the consumer's
   `AGENTS.md`, which ADR 042 leaves undecided;
 - directs the agent to add the index pre-commit hook and the `check` CI job, following
-  that project's own conventions.
+  that project's conventions.
 
 At user level it offers the opt-in preferences, written to the harness's global
 instructions file: always commit with `creative-commits`, and chain each superpowers
@@ -30,7 +30,7 @@ Three things shape the design:
   already supplies the line and the job, and a global instructions file that is a symlink
   or is generated.
 
-The command would live under `commands/`, with its deterministic half beside
+The command would be under `commands/`, with its deterministic half beside
 [`skills/writing-adrs/`][].
 
 ## Acceptance

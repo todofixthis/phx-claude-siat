@@ -66,15 +66,16 @@ Option 2. ADR 034 makes `uv` a requirement wherever the tool runs. The scripts t
 the parser are the scripts run most by CI and the hook. So the property protected by
 ADR 007, running unaided under `python3`, is already gone where it mattered. Option 3
 keeps that property for the other scripts, at the cost of a second invocation chosen by an
-import chain that cannot be seen. Option 1 brings back the duplication removed by ADR 011.
+import chain invisible to the caller. Option 1 brings back the duplication removed by
+ADR 011.
 
-The rest of ADR 007 and ADR 011 stands, reasoning included. A dependency goes in
-`scripts/pyproject.toml`, the root project that ADR 031 built, and never in per-script
+The rest of ADR 007 and ADR 011 carries forward, including the reasoning. A dependency goes
+in `scripts/pyproject.toml`, the root project that ADR 031 built, and never in per-script
 PEP 723 metadata. A script does not import anything undeclared in that file. An import
 that resolves only because another workspace member installed it passes under `uv run`,
 but breaks the day that member drops the dependency. Scripts run as modules from the
 repository root, as ADR 011 decided. The suite runs as
-`uv run python -m unittest discover -s scripts -t . -p 'test_*.py'`. Shared code lives in
+`uv run python -m unittest discover -s scripts -t . -p 'test_*.py'`. Shared code goes in
 the narrowest package that contains every module importing it.
 
 ADR 007's standing question carries over too, as the first half of the trigger above. It

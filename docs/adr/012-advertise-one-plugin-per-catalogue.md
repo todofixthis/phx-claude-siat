@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-08-05
 scope: [.claude-plugin/, scripts/ci/validate_manifests.py]
-summary: Advertise exactly one marketplace entry; a second fails the manifest check, so adding a plugin means an ADR plus a release flow that names both — not a generalised flow built up front.
+summary: Advertise exactly one marketplace entry; a second fails the manifest check, so adding a plugin means an ADR plus a release flow that identifies both — not a generalised flow built up front.
 revisit-when: A second plugin joins the marketplace.
 ---
 
@@ -20,7 +20,7 @@ each entry is versionless and correctly pinned, and that some entry identifies w
 Because of ADR 010's pin, a second entry cannot come from anywhere else. It is either
 another plugin released from this repository, or a duplicate of the one already there.
 The rest of the repo assumes neither exists. `plugin.json` carries the single version
-bumped by the release flow, `CHANGELOG.md` holds one entry per release, and a tag
+bumped by the release flow, `CHANGELOG.md` has one entry per release, and a tag
 identifies one version. A second entry passes every check and leaves all of that
 ambiguous, because nothing would say which plugin a release was of.
 
@@ -32,9 +32,9 @@ ambiguous, because nothing would say which plugin a release was of.
 does not stop a maintainer who adds one.
 **Cons:** A catalogue that cannot be served by the release flow passes the gate. The
 mismatch then surfaces at the next release, not at the edit that caused it.
-**Risks:** ADR 001's revisit trigger stays a sentence someone has to remember, in an
-ADR that the breaking edit gives no reason to open. [ADR 006][] identified the same gap
-for skill tooling, and here it sits in the file pinned by ADR 010.
+**Risks:** ADR 001's revisit trigger stays a sentence someone has to remember, in an ADR
+that the breaking edit gives no reason to open. [ADR 006][] identified the same gap for
+skill tooling, and here it is in the file pinned by ADR 010.
 
 ### Option 2: Reject a catalogue holding more than one entry (Accepted)
 
@@ -58,8 +58,8 @@ plugin, so it is likelier to be wrong than to be missing.
 Take Option 2. Adding a plugin is an architectural change, not a manifest edit. It
 decides how two plugins share a version, a changelog, and a tag, and it changes what
 every existing install is offered. ADR 001 already asks for that decision. What was
-missing was anything that stops the edit landing without it. ADR 006 applied the same
-reasoning to skill tooling, and ADR 010 to the `source` pin.
+missing was anything that stops the edit being merged without it. ADR 006 applied the
+same reasoning to skill tooling, and ADR 010 to the `source` pin.
 
 Option 3 builds ahead for a plugin that has not been proposed. Whatever it guessed
 would still need this decision, only earlier and with less to go on.
@@ -71,7 +71,7 @@ either way.
 ## Consequences
 
 Adding a second plugin now takes the ADR, this check, and everything downstream that
-names one version:
+identifies one version:
 
 - the [`releasing`][] skill's prep and tagging steps
 - the release workflow's single tag and GitHub Release

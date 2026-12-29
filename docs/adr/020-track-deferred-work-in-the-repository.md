@@ -18,15 +18,15 @@ assessment, deferred from [#27][], of whether [ADR 007][]'s revisit trigger had 
 
 All three were filed as GitHub issues, and the agent that would act on each note never read
 it again. Nothing under `AGENTS.md`, `.agents/`, `.githooks/`, or `.github/` sends an agent
-to the tracker for deferred work. The one mention of the tracker in those four is a release
+to the tracker for deferred work. The only mention of the tracker in those four is a release
 recovery step that closes issues. An agent exploring the repository has no reason to invent
-the step. The note is out of sight at exactly the moment it matters: when a session edits
-the file the note concerns.
+the step. The note is out of sight at the moment it matters: when a session edits the file
+the note concerns.
 
 [ADR 013][] closed that gap for decisions, by keying `scope` to the paths where a breach
 would be authored. [ADR 014][] closed it for the sites bound by those decisions, by citing
 the decisions from comments. Both work by pointing from the bound file to the record.
-Deferred work is the one category still outside the tree.
+Deferred work is the only category still outside the tree.
 
 The repository has one maintainer and takes no outside contributions. It is, however, where
 users land. [ADR 010][] pins the marketplace entry at this repository's `main`, so the
@@ -80,7 +80,7 @@ ADR's body, or a comment at the site it would change.
 open, not merely somewhere in the tree. It needs no new directory and no new convention.
 
 **Cons:** Only work with a site can be recorded this way. A note that spans several files,
-or refers to code that does not exist yet, has nowhere to go.
+or refers to code that does not exist yet, does not have anywhere to go.
 
 **Risks:** Authors feel pressure to attach a note to the nearest plausible file. That is how
 a comment ends up asserting something not supported by the code beside it.
@@ -92,8 +92,8 @@ This is Option 2 plus the platform setting, so the convention enforces itself.
 **Pros:** A note has no second place to land, and nobody has to hold the discipline. The
 breach is impossible rather than discouraged.
 
-**Cons:** Renovate's dependency dashboard is an issue, so it goes too. Users who installed
-the plugin lose the one channel this repository offers them.
+**Cons:** Renovate's dependency dashboard is an issue, so Option 4 removes it too. Users who
+installed the plugin lose the only channel this repository offers them.
 
 **Risks:** Renovate reports a broken config by opening an issue, and holds every update pull
 request until someone fixes the config. With issues turned off, Renovate halts and cannot
@@ -103,8 +103,8 @@ say why, so the failure shows up as silence rather than as an error.
 
 Deferred work goes in `docs/backlog/`, one file per item. Option 3 is right for the notes it
 fits, and it is how ADR 007's revisit assessment was absorbed rather than carried across.
-But Option 3 cannot hold an item like the `scan.py` pre-commit work, which spans a tool, its
-skill, and its exit-code contract. So the backlog is the default and Option 3 is the
+But Option 3 cannot record an item like the `scan.py` pre-commit work, which spans a tool,
+its skill, and its exit-code contract, so the backlog is the default and Option 3 is the
 exception. A note leaves `docs/backlog/` only when it is a condition that would reopen a
 decision, a finding about whether such a condition has fired, or a constraint an editor must
 meet. The reverse default, using the binding site wherever possible, fails on the commonest
@@ -113,10 +113,9 @@ then put it in a comment.
 
 **The tracker stays enabled, so this is a convention and not a switch.** Option 4 was the
 first plan and is the stronger mechanism. It is rejected because of what it takes with it,
-and Renovate's silent halt is a cost that would be paid unnoticed. So filing an issue
-remains the path of least resistance, one command against a file to write and link, with
-nothing but `AGENTS.md` in its way. That is this decision's weak point, stated here rather
-than discovered later.
+and Renovate's silent halt is a cost that would be paid unnoticed. So this decision's weak
+point is that filing an issue remains the path of least resistance, one command against a
+file to write and link, with nothing but `AGENTS.md` in its way.
 
 **Scope does not list an entry for the breach itself.** Someone files an issue through the
 GitHub API, not by editing a path. `scope` lists `AGENTS.md`, because deleting the
@@ -134,21 +133,20 @@ by hand.
 ## Consequences
 
 Nothing routes a reader to `docs/backlog/` the way `scope` routes them to an ADR. That is
-this decision's own argument turned on its solution. The tracker failed because readers were
-not sent to it. A directory of files is better only because `rg` reaches it, and `rg`
-reaches an item only while the item names in its prose the paths it binds. That too is a
-convention nothing checks. Closing the gap properly means giving an item a scope the
-pre-commit report can read, and that work is recorded in `docs/backlog/` rather than built
-here.
+this decision's argument turned on its solution. The tracker failed because readers were not
+sent to it. A directory of files is better only because `rg` reaches it, and `rg` reaches an
+item only while the item lists in its prose the paths it binds. That too is a convention
+nothing checks. Closing the gap properly means giving an item a scope the pre-commit report
+can read, and that work is recorded in `docs/backlog/` rather than built here.
 
 `docs/backlog/` gets no rot check, whereas [`adr.py`][] verifies `scope` entries against the
 filesystem. An item quietly fixed months ago is not caught, and a partly discharged item
-reads as live. Deleting an item when its work lands is a habit, not an enforced step.
+reads as live. Deleting an item when its work is done is a habit, not an enforced step.
 
 `docs/backlog/README.md` keeps the directory on disk. Git tracks files rather than
-directories, so the intended steady state, with every item deleted as its work lands, would
-otherwise remove `docs/backlog/`. `scope_problems()` fails the build on a scope entry that
-does not identify anything, so success would break CI.
+directories, so the intended steady state, with every item deleted as its work is done,
+would otherwise remove `docs/backlog/`. `scope_problems()` fails the build on a scope entry
+that does not identify anything, so success would break CI.
 
 **A third home for a note now exists that `phx:writing-adrs` does not describe.** An
 assessment of whether a revisit condition has fired goes in a `## Revisit watch` section in
@@ -160,11 +158,11 @@ and has no such heading, so this is a repo-local convention, recorded here and i
 The [`releasing`][] skill's recovery path still tells a human to close any `#NNN` that the
 release notes reference. Those numbers are usually pull requests, and `gh issue` resolves a
 pull-request number rather than rejecting it, so the instruction can act on the wrong
-object. This is recorded in `docs/backlog/`. It is unrelated to where deferred work lives,
+object. This is recorded in `docs/backlog/`. It is unrelated to where deferred work is kept,
 but was found while writing this ADR.
 
-Issues #28, #38, and #39 must be closed once this ADR lands, each with a pointer to where
-its content went, so the pointer resolves against `main`. Left open, they are live
+Issues #28, #38, and #39 must be closed once this ADR is merged, each with a pointer to
+where its content went, so the pointer resolves against `main`. Left open, they are live
 duplicates of backlog items, and a session that finds one first works from a copy no branch
 will ever delete. #2 is Renovate's dependency dashboard and stays open by design.
 
