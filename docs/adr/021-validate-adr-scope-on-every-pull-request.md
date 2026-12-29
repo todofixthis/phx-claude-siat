@@ -10,23 +10,23 @@ revisit-when: The job's runtime grows enough to matter across every PR, or a ses
 
 ## Context
 
-[ADR 013][] keys ADR `scope` entries to the paths a decision binds, and has [`adr.py`][]
-reject any entry that names nothing on disk. That check runs only where something invokes
-it. On a pull request, the only place that happens is [`pr.yml`][]'s `adr` job, which runs
-only when the diff touches `docs/adr/` or `scripts/`. A rename or deletion under any other
-scoped path, such as `skills/`, `.claude-plugin/`, or `.githooks/`, passes its own PR clean.
-The stale entry it leaves behind surfaces only on some later, unrelated commit that touches
-an ADR. The fix then falls to whoever is committing at that point, rather than to whoever
-did the rename.
+[ADR 013][] keys ADR `scope` entries to the paths bound by a decision, and has [`adr.py`][]
+reject any entry that does not identify anything on disk. That check runs only where
+something invokes it. On a pull request, the only place that happens is [`pr.yml`][]'s `adr`
+job, which runs only when the diff touches `docs/adr/` or `scripts/`. A rename or deletion
+under any other scoped path, such as `skills/`, `.claude-plugin/`, or `.githooks/`, passes
+its own PR clean. The stale entry left behind surfaces only on some later, unrelated commit
+that touches an ADR. The fix then falls to whoever is committing at that point, rather than
+to whoever did the rename.
 
-ADR 013's own Known Tensions section names this gap exactly, and calls it deliberately
+ADR 013's own Known Tensions section identifies this gap exactly, and calls it deliberately
 accepted rather than a trigger. It says the real remedy is "to watch paths continuously,"
 which needs "a system with its own hooks, tools and state" beyond the current pair of skill
 and scripts.
 
-Two directions were weighed for closing the gap. One extends the existing scripts. The
-other converts `writing-adrs` into a standalone Claude Code plugin built around hooks, slash
-commands, and agents. That plugin is the "system" ADR 013 gestured at, and this
+Two directions were weighed for closing the gap. One extends the existing scripts. The other
+converts `writing-adrs` into a standalone Claude Code plugin built around hooks, slash
+commands, and agents. That plugin is the "system" mentioned in ADR 013, and this
 repository's acknowledged long-term direction. `generate_index.py` does not need to know
 what a diff touched, because it revalidates every ADR's `scope` on every run. The filter on
 `pr.yml`'s `adr` job exists only to avoid running that check needlessly. The check itself is
@@ -37,22 +37,23 @@ not selective.
 ### Option 1: Do nothing
 
 **Pros:** CI does not change, run time does not grow, and nothing can break.
-**Cons:** The gap ADR 013 named stays open. A rename or deletion under a scoped path outside
-`docs/adr/` and `scripts/` passes review with nothing reported. The stale entry surfaces, if
-it ever does, on whichever later, unrelated ADR commit happens to trip the filter.
+**Cons:** The gap identified by ADR 013 stays open. A rename or deletion under a scoped path
+outside `docs/adr/` and `scripts/` passes review with nothing reported. The stale entry
+surfaces, if it ever does, on whichever later, unrelated ADR commit happens to trip the
+filter.
 **Risks:** As the corpus grows, more of the repository gains `scope` entries outside those
 two prefixes. `skills/`, `.claude-plugin/`, and `.githooks/` already have them. The blind
-spot widens, and nothing measures it.
+spot widens, and is not measured.
 
 ### Option 2: Run the `adr` job on every pull request (Accepted)
 
 **Pros:** `generate_index.py` already revalidates every `scope` entry on every run, whatever
 changed, so this needs no new mechanism. It only drops the filter. Widening the filter to
-today's scoped prefixes instead would not hold: the next ADR to name a new prefix would
-narrow it again at once, reproducing the mirror-drift failure that [ADR 006][] named for
-skill tooling. The job installs no dependencies, so the added cost is a checkout and a
+today's scoped prefixes instead would not hold: the next ADR to list a new prefix would
+narrow it again at once, reproducing the mirror-drift failure that [ADR 006][] described for
+skill tooling. The job does not install dependencies, so the added cost is a checkout and a
 stdlib script on every PR, rather than only on the PRs that used to trigger it.
-**Cons:** It reaches only the review path. The deeper gap that ADR 013 accepted stays open.
+**Cons:** It reaches only the review path. The deeper gap accepted by ADR 013 stays open.
 That gap covers the omission case, a `scope` entry that should exist but was never added,
 where `generate_index.py` checks for existence and never for completeness. It also covers
 [ADR 009][]'s `develop` bypass.
@@ -71,8 +72,8 @@ to edit time, and catches the omission case that Option 2 cannot.
 **Cons:** "Standalone" runs into [ADR 012][]'s cap of one marketplace entry per catalogue. A
 second plugin is "not a manifest edit but an architectural change," and it reopens
 versioning, changelog format, and the tag scheme before any benefit to rot detection lands.
-Nothing in the repository today defines what such a hook would do when it fires, or how a
-slash command or agent would fit around it.
+The repository today does not define what such a hook would do when it fires, or how a slash
+command or agent would fit around it.
 **Risks:** Designed now, against no concrete use case beyond this one and with no hook
 infrastructure to build on, the plugin is the same guess that ADR 012 rejected for a second
 plugin in general: "designed against a guess ... likelier to be wrong than absent."
@@ -82,16 +83,17 @@ plugin in general: "designed against a guess ... likelier to be wrong than absen
 Adopt Option 2. Drop the path filter on `pr.yml`'s `adr` job so the job runs
 unconditionally.
 
-This closes the specific mechanism ADR 013 named, a stale `scope` entry that surfaces only
-on some later, unrelated commit. It uses validation that `generate_index.py` already
-performs on every run, so there is nothing new to design or build. [ADR 005][] chose CI,
-rather than the opt-in local hook, as the layer enforcement depends on. That choice is why
-the fix belongs in `pr.yml` and not in `.githooks/pre-commit`.
+This closes the specific mechanism identified by ADR 013, a stale `scope` entry that
+surfaces only on some later, unrelated commit. It uses validation that `generate_index.py`
+already performs on every run, so there is nothing new to design or build. [ADR 005][] chose
+CI, rather than the opt-in local hook, as the layer enforcement depends on. That choice is
+why the fix belongs in `pr.yml` and not in `.githooks/pre-commit`.
 
 Option 3 stays this repository's acknowledged long-term direction. Building toward it now,
 though, would mean designing a hook's behaviour and a plugin split against a single use
 case, with no other need for either yet. That is the same order of guess ADR 012 rejected
-when it declined to generalise the release flow for a second plugin nobody had proposed.
+when it declined to generalise the release flow for a second plugin that had not been
+proposed.
 
 Neither option touches ADR 013's own decision to key `scope` to paths, so this ADR neither
 supersedes nor discharges it. It makes Known Tension #1 less silent, for the review path

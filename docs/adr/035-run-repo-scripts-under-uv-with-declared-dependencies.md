@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-10-08
 scope: [.agents/skills/releasing/, .githooks/pre-commit, .github/workflows/pr.yml, .github/workflows/release.yml, AGENTS.md, scripts/]
-summary: Let scripts/ import what scripts/pyproject.toml declares under the root uv workspace, and run every script as `uv run python -m scripts.<area>.<name>` from the repo root — never per-script PEP 723 metadata, never bare python3, and never an import the declaration lacks.
+summary: Let scripts/ import anything declared in scripts/pyproject.toml under the root uv workspace, and run every script as `uv run python -m scripts.<area>.<name>` from the repo root — never per-script PEP 723 metadata, never bare python3, and never an import missing from the declaration.
 revisit-when: A site under scripts/ hand-parses a grammar a declarable library parses, or the substring match validate_manifests.py runs against pr.yml causes a miss in practice.
 ---
 
@@ -31,7 +31,7 @@ Keep ADR 007 and ADR 011 as written.
 
 **Pros:** Scripts keep running under bare `python3` from any clone.
 **Cons:** `scripts/` can no longer share the parser. Either `validate_manifests.py` needs
-its own copy, which brings back the duplication ADR 011 removed, or ADR 034 cannot be
+its own copy, which brings back the duplication removed by ADR 011, or ADR 034 cannot be
 implemented as decided.
 **Risks:** The copy keeps parsing skill frontmatter by hand, and skill frontmatter is as
 much YAML as ADR frontmatter is.
@@ -46,8 +46,8 @@ and the `releasing` skill.
 hook, and in a shell.
 **Cons:** Every caller changes. The pre-commit hook needs `uv`, and syncs the workspace on
 its first run in a clone.
-**Risks:** A cold resolve on a slow or absent network stalls a commit. ADR 007 named this
-risk.
+**Risks:** A cold resolve on a slow or absent network stalls a commit. ADR 007 identified
+this risk.
 
 ### Option 3: Run under `uv` only the scripts that import the parser
 
@@ -55,45 +55,45 @@ risk.
 stay on bare `python3`.
 
 **Pros:** Scripts that need no dependency keep running unaided.
-**Cons:** Two invocations, and which one a script needs depends on an import chain the
-caller cannot see.
+**Cons:** Two invocations, and which one a script needs depends on an import chain
+invisible to the caller.
 **Risks:** If a script gains an import through `scripts.frontmatter`, it fails under
-`python3` wherever nobody updated its callers.
+`python3` wherever its callers were not updated.
 
 ## Decision
 
 Option 2. ADR 034 makes `uv` a requirement wherever the tool runs. The scripts that import
-the parser are the ones CI and the hook run most. So the property ADR 007 protected,
-running unaided under `python3`, is already gone where it mattered. Option 3 keeps that
-property for the other scripts, at the cost of a second invocation chosen by an import
-chain nobody can see. Option 1 brings back the duplication ADR 011 removed.
+the parser are the scripts run most by CI and the hook. So the property protected by
+ADR 007, running unaided under `python3`, is already gone where it mattered. Option 3
+keeps that property for the other scripts, at the cost of a second invocation chosen by an
+import chain that cannot be seen. Option 1 brings back the duplication removed by ADR 011.
 
 The rest of ADR 007 and ADR 011 stands, reasoning included. A dependency goes in
 `scripts/pyproject.toml`, the root project that ADR 031 built, and never in per-script
-PEP 723 metadata. A script imports nothing that file does not declare. An import that
-resolves only because another workspace member installed it passes under `uv run`, and
-breaks the day that member drops the dependency. Scripts run as modules from the
+PEP 723 metadata. A script does not import anything undeclared in that file. An import
+that resolves only because another workspace member installed it passes under `uv run`,
+but breaks the day that member drops the dependency. Scripts run as modules from the
 repository root, as ADR 011 decided. The suite runs as
 `uv run python -m unittest discover -s scripts -t . -p 'test_*.py'`. Shared code lives in
 the narrowest package that contains every module importing it.
 
-ADR 007's standing question carries over too, as the first half of the trigger above.
-It is asked at every change under `scripts/`: does anything there approximate a grammar, such
+ADR 007's standing question carries over too, as the first half of the trigger above. It
+is asked at every change under `scripts/`: does anything there approximate a grammar, such
 as a glob, a semver range, or a TOML subset, instead of parsing it? Now that a dependency
 is only a declaration away, a hand-written grammar is a choice to justify, not a
 constraint to accept. The answers so far:
 
 - 2026-08-10 (ADR 007): `scope` matching compares string prefixes, and recognises glob
-  characters only to reject them. Not parsing.
-- 2026-09-03 (ADR 007): `scripts/frontmatter.py` approximated YAML. Answered by ADR 034.
+  characters only to reject them. That is not parsing.
+- 2026-09-03 (ADR 007): `scripts/frontmatter.py` approximated YAML. ADR 034 answered it.
 
 ## Consequences
 
 - The change that implements ADR 034 corrects `pr.yml`, `release.yml`,
   `.githooks/pre-commit`, the `releasing` skill, `AGENTS.md`, the README, and the module
   docstrings that give the invocation or cite ADR 007's stdlib-only rule. `release.yml`
-  sets up no `uv` today. It gains that step before its `scripts/` call, or the release
-  fails on `main`.
+  does not set up `uv` today. It gains that step before its `scripts/` call, or the
+  release fails on `main`.
 - [ADR 006][] accepted a substring match against `pr.yml` because the repository had no
   YAML dependency. It has one now, so that blind spot is a choice rather than a
   constraint. This ADR does not revisit it.

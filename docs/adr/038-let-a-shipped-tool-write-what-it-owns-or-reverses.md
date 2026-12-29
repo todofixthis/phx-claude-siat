@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-11-27
 scope: [.agents/skills/, hooks/, scripts/frontmatter.py, skills/]
-summary: A tool shipped with a skill may write what it wholly owns — a generated index, a field with one right value given the command, a filename or heading number, its own fixed template, and text the agent passed to it verbatim — and the mutation tool may make an edit to a consumer's file that the agent specified verbatim, provided the file is one Git tracks and can restore byte for byte, the tool first points a ref under refs/mutation-testing/ at a snapshot of it and refuses where that ref exists, so one such edit is in progress in a work tree at a time, writes nothing else in the work tree, keeps no state outside the repository, and puts the file back before every exit it can catch, leaving the caller to run git restore from the ref after any other; no shipped tool leaves any other text in a consumer's file changed, a second tool making such an edit needs its own ADR, and the repository reaches the ADR frontmatter parser through a symlink into the skill, not a copy or an import by path.
+summary: A tool shipped with a skill may write anything owned entirely by that tool — a generated index, a field with one right value given the command, a filename or heading number, its own fixed template, and text the agent passed to it verbatim — and the mutation tool may make an edit to a consumer's file that the agent specified verbatim, provided the file is one Git tracks and can restore byte for byte, the tool first points a ref under `refs/mutation-testing/` at a snapshot of it and refuses where that ref exists, so one such edit is in progress in a work tree at a time, does not write anything else in the work tree, does not keep state outside the repository, and puts the file back before every exit it can catch, leaving the caller to run `git restore` from the ref after any other; a shipped tool does not leave any other text in a consumer's file changed, a second tool making such an edit needs its own ADR, and the repository reaches the ADR frontmatter parser through a symlink into the skill, not a copy or an import by path.
 revisit-when: A shipped tool needs to leave text outside the kinds listed here changed after it exits; a file a shipped tool edited and should have put back reaches a commit still changed; a shipped tool needs more than one such edit in progress in a work tree at once; a shipped tool needs to make such an edit to a file Git does not track or cannot restore exactly; a tool that makes such an edit must support a stack whose caches of the edited code it cannot clear; another tool needs to make such an edit; or nothing under scripts/ imports the frontmatter parser any longer.
 ---
 
@@ -11,23 +11,23 @@ revisit-when: A shipped tool needs to leave text outside the kinds listed here c
 ## Context
 
 [ADR 017][] required code shipped with a skill to report rather than edit. [ADR 023][]
-narrowed that clause to four kinds of write a tool wholly owns, and kept one prohibition:
-a shipped tool never rewrites a sentence the agent wrote. Its `revisit-when` named the
-condition that would reopen it: "A shipped tool needs to rewrite a sentence the agent
-wrote".
+narrowed that clause to four kinds of write owned entirely by a tool, and kept one
+prohibition: if the agent wrote a sentence, a shipped tool never rewrites it. ADR 023's
+`revisit-when` stated the condition that would reopen it: "A shipped tool needs to rewrite
+a sentence the agent wrote".
 
 [`mutate.py`][] met that condition. It is the mutation tool
-[`.agents/rules/testing.md`][] requires after adding a check. The agent names a file, the
+[`.agents/rules/testing.md`][] requires after adding a check. The agent gives a file, the
 exact text of one check, and a replacement. The tool replaces that text in the file, runs
 a test command, writes the original bytes back, and reports whether a test failed. When
-this ADR was written it lived in `scripts/dev/`, outside the paths ADR 017 and ADR 023
-bind. Shipping it as a `mutation-testing` skill would move it under both.
+this ADR was written it lived in `scripts/dev/`, outside the paths bound by ADR 017 and
+ADR 023. Shipping it as a `mutation-testing` skill would move it under both.
 
 The replacement is "A value the agent passed on the command line, written verbatim",
 which is ADR 023's fourth kind. The file is not the tool's. It is a consumer's source
-file, and the text replaced is a line somebody wrote. ADR 023 argued its prohibition from
-prose, and its reasoning applies to any text a tool does not own. Read that way, ADR 023
-forbids the tool.
+file, and the text replaced is a line written by somebody. ADR 023 argued its prohibition
+from prose, and its reasoning applies to any text not owned by a tool. Read that way,
+ADR 023 forbids the tool.
 
 The same steps by hand are an edit, a test run, and a restore. The restore is the step
 that fails: a mutated file left behind is the input to whatever runs next, and that is
@@ -42,7 +42,7 @@ and `SIGHUP`, with three gaps:
 - Putting the bytes back did not put the tree back. CPython accepts a cached bytecode
   file where the source has the same size and the same modification time in whole
   seconds. A same-length mutation restored within one second left the mutated bytecode
-  valid, and the next run executed it. A review of this ADR reproduced that on Python
+  valid, so the next run executed it. A review of this ADR reproduced that on Python
   3.13.
 
 ## Options
@@ -52,8 +52,8 @@ and `SIGHUP`, with three gaps:
 Keep ADR 023 as written. The mutation tool stays in `scripts/dev/` and does not ship, or
 ships as a reporter that prints the steps for the agent to carry out.
 
-**Pros:** One rule covers every shipped tool, and no shipped tool writes to a consumer's
-file.
+**Pros:** One rule covers every shipped tool, and shipped tools do not write to a
+consumer's file.
 **Cons:** A consumer's agent makes the edit and the restore by hand, which is the failure
 the tool was written to remove.
 **Risks:** An agent forgets the restore.
@@ -80,14 +80,14 @@ where all of these hold:
   ended first.
 - Where the tool cannot write the file back, it keeps the ref, says so, and exits with
   a code of its own.
-- Once the tool has put the file back, no later run executes the edited code. The tool
-  handles every cache from which a later run would, on the stack it supports, and names
-  those caches.
-- The tool writes nothing else in the consumer's work tree. In the repository it writes
-  the ref and the snapshot's objects, and not the index. Outside the repository it
-  writes only a temporary file that it deletes before the edit, and it keeps no state.
-  What the command it runs writes is the command's, as it would be in a run without the
-  tool.
+- Once the tool has put the file back, a later run does not execute the edited code. The
+  tool handles every cache from which a later run would, on the stack it supports, and
+  lists those caches.
+- The tool does not write anything else in the consumer's work tree. In the repository it
+  writes the ref and the snapshot's objects, but not the index. Outside the repository it
+  writes only a temporary file that it deletes before the edit, and it does not keep any
+  state. What the command it runs writes is the command's, as it would be in a run without
+  the tool.
 
 A run may make several such edits one after another. Each meets the conditions in turn.
 
@@ -98,22 +98,22 @@ run, the working tree holds a change nobody asked to keep. Only one such edit ca
 progress in a work tree, and putting the file back overwrites anything an editor, a
 formatter, or another agent wrote to it during the run.
 **Risks:** A kill the tool cannot catch leaves the file edited until the caller runs the
-recovery commands, or the next run in that work tree refuses. An output that no later
-run executes, such as coverage data or a snapshot file, keeps what the test command
-derived from the edited code. While the ref exists, `git push --mirror` sends the
-snapshot, and the snapshot's objects stay in the repository until Git prunes them.
-Nothing stops the caller running the recovery commands under a run that is still going,
-which gives that run a wrong verdict; `git restore` takes no lock of the tool's. A later
-tool cites this kind for an edit it only mostly reverses.
+recovery commands, or the next run in that work tree refuses. An output that is not
+executed by any later run, such as coverage data or a snapshot file, keeps what the test
+command derived from the edited code. While the ref exists, `git push --mirror` sends the
+snapshot, and the snapshot's objects stay in the repository until Git prunes them. The
+caller is not prevented from running the recovery commands under a run that is still
+going, which gives that run a wrong verdict; `git restore` does not take a lock of the
+tool's. A later tool cites this kind for an edit it only mostly reverses.
 
 ### Option 3: Mutate a copy of the tree
 
 Copy the consumer's tree to a temporary directory, mutate the copy, and run the test
 command there. The tool never touches the consumer's file.
 
-**Pros:** ADR 023 stands as written. No kill can leave the consumer's file mutated. The
-copy is discarded, so no cache in the consumer's tree holds the mutated code, nothing
-written to the file during the run is overwritten, and runs do not block each other.
+**Pros:** ADR 023 stands as written. A kill cannot leave the consumer's file mutated. The
+copy is discarded, so the caches in the consumer's tree do not hold the mutated code,
+writes to the file during the run are not overwritten, and runs do not block each other.
 **Cons:** The check under test is uncommitted, so a `git worktree` would not hold it, and
 the copy must take the working tree as it stands. A suite also needs what Git ignores,
 such as a virtual environment or installed packages, and the tool must either copy that
@@ -129,23 +129,23 @@ single right answer stops". A reversed edit leaves one right answer behind, the 
 file held before, and the tool holds them. What ADR 023 protected was the content of a
 consumer's file after the tool exits, and that protection stands.
 
-Option 3 removes the risks that Option 2 only bounds, and it costs more than it buys at
-this size. The skill's first version runs one mutation on one file at a time, for Python
-with `unittest`. There the tool handles the one cache that matters, CPython's bytecode,
-and a snapshot of one file covers what a copy of the tree would. The snapshot lets the
-caller undo an edit that outlived the tool. It does not stop the edited file being
-committed first, and noticing depends on the agent seeing the kill or on a later run in
-the same work tree.
+Option 3 removes the risks that are only bounded by Option 2, but it costs more than it
+gains at this size. The skill's first version runs one mutation on one file at a time, for
+Python with `unittest`. There the tool handles the one cache that matters, CPython's
+bytecode, and a snapshot of one file covers what a copy of the tree would. The snapshot
+lets the caller undo an edit that outlived the tool. It does not stop the edited file
+being committed first, and noticing depends on the agent seeing the kill or on a later run
+in the same work tree.
 
-Git holds the snapshot, and the tool holds nothing. The skill as first built kept the
-original in a per-user state directory and put the file back itself after a kill. That
+Git holds the snapshot, and the tool does not hold anything. The skill as first built kept
+the original in a per-user state directory and put the file back itself after a kill. That
 copy needed a hash, two locks, a refusal that blocked every project while any copy
 existed, and two recovery flags, and most faults that reviews found were in that
-machinery. The maintainer set three constraints that remove it: the
-caller owns the run and its recovery, a run and its recovery use one harness, and Git
-is the backstop. Recovery therefore covers the common failures and no more.
-The revisit conditions about a commit, about edits in progress at once, and about
-another stack name the arrivals that would move this decision to Option 3.
+machinery. The maintainer set three constraints that remove it: the caller owns the run
+and its recovery, a run and its recovery use one harness, and Git is the backstop.
+Recovery therefore covers only the common failures. The revisit conditions about a commit,
+about edits in progress at once, and about another stack list the events that would move
+this decision to Option 3.
 
 The fifth kind is admitted for the mutation tool. A second tool that needs to make such
 an edit records that in its own ADR, which says whether these conditions fit it.
@@ -172,14 +172,14 @@ stay with the agent. So do ADR 023's rules for the tools it covered:
   command reports and does not write.
 - The repository reaches the ADR frontmatter parser through the symlink
   `scripts/frontmatter.py`. A copy in each place, held identical by a test, brings back
-  the duplication that [ADR 011][] retired. An import across the boundary by path makes a
+  the duplication retired by [ADR 011][]. An import across the boundary by path makes a
   script's imports depend on how it was invoked, and feeds the shipped tree from the
-  unshipped one. The `scope` names the symlink because replacing it with a file is the
+  unshipped one. The `scope` lists the symlink because replacing it with a file is the
   breach.
 
-Two assumptions sit under the fifth kind. The tool is the only writer of the file for the
-length of the run. And the tool runs on a POSIX system, where the signals the conditions
-name exist.
+The fifth kind assumes two things. The tool is the only writer of the file for the length
+of the run. And the tool runs on a POSIX system, where the signals listed in the
+conditions exist.
 
 ## Consequences
 
@@ -202,8 +202,8 @@ name exist.
   refusal of a second run is what tells a live run from one that did not finish, so the
   check is to start the tool again.
 - The skill and `.agents/rules/testing.md` tell the agent to recover after a kill with
-  the commands the tool printed, which name the ref. A plain `git restore` of the file
-  is still wrong: it restores from the index and discards the check under test.
+  the commands printed by the tool, which identify the ref. A plain `git restore` of the
+  file is still wrong: it restores from the index and discards the check under test.
 - A recovery by `git restore` stamps the file with the time of the restore, where the
   tool sets the original time back. Bytecode compiled from the edit, where something
   wrote it in spite of the tool, then stays valid only if the restore lands in the
@@ -218,7 +218,7 @@ name exist.
 ## Revisit watch
 
 - 2026-12-05: The `mutation-testing` skill was built and reviewed, and it has not been
-  released. None of the revisit conditions has fired in use. Three findings from the
+  released. The revisit conditions have not fired in use. Three findings from the
   build bear on them.
   - The in-place edit needed these guards: a saved copy of the original with a hash, a
     refusal while any saved copy exists, a run lock on the state directory, a second
@@ -231,7 +231,7 @@ name exist.
     could not write was found out only after the baseline. A relative `XDG_STATE_HOME`
     put the copy inside the consumer's tree. Each is now closed.
   - The lock on the source file does not close one case: a run killed under one state
-    directory, followed by a run under another, sees no lock and no copy.
+    directory, followed by a run under another, does not see a lock or a copy.
   - The tool does not clear one cache of the edited code on the stack it supports:
     unchecked hash-based `.pyc` files, which a project has to opt into. This bears on the
     condition about caches the tool cannot clear. It is item 9 of

@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-08-01
 scope: [.claude-plugin/marketplace.json]
-summary: Pin the marketplace plugin entry to a github source at ref main — a branch, not a per-release tag — so what users install is the release branch rather than whichever branch happens to be the repository default, and assert the pin in CI.
+summary: Pin the marketplace plugin entry to a `github` source at ref `main` — a branch, not a per-release tag — so what users install is the release branch rather than whichever branch happens to be the repository default, and assert the pin in CI.
 revisit-when: The marketplace and plugin split repositories.
 ---
 
@@ -11,12 +11,12 @@ revisit-when: The marketplace and plugin split repositories.
 ## Context
 
 [ADR 001][] kept the marketplace and the plugin in one repository. So the plugin entry in
-[`marketplace.json`][] pointed at the repository root, `"source": "./"`, instead of naming
-a git repository and ref. ADR 001 recorded the consequence: "With the marketplace
-`source: "./"` and no ref pin, users track the repository's default branch." Releasing
-became "bump [`plugin.json`][] and land it on the default branch."
+[`marketplace.json`][] pointed at the repository root, `"source": "./"`, instead of
+identifying a git repository and ref. ADR 001 recorded the consequence: "With the
+marketplace `source: "./"` and no ref pin, users track the repository's default branch."
+Releasing became "bump [`plugin.json`][] and land it on the default branch."
 
-Nothing then held the default branch to `main`. The default is `develop`, the branch every
+The default branch was not then held to `main`. The default is `develop`, the branch every
 feature merges into, so `"./"` resolved to integration, not to releases. Three things
 followed:
 
@@ -28,10 +28,10 @@ followed:
   throughout.
 - [ADR 008][] reasoned from "the marketplace serves whatever `main` holds", which was
   false. [`AGENTS.md`][] describes `main` as releases-only. That was true of what *lands*
-  on `main`, and said nothing about what users got.
+  on `main`, but did not say anything about what users got.
 
 The plugin's own manifest is not affected. `plugin.json` remains the single version
-authority, and the marketplace entry still carries no version.
+authority, and the marketplace entry still does not carry a version.
 
 ## Options
 
@@ -39,24 +39,25 @@ authority, and the marketplace entry still carries no version.
 
 `source: "./"` stays, and users get whatever branch GitHub reports as default.
 
-**Pros:** No change, and one fewer place that names a branch.
+**Pros:** No change, and one fewer place that identifies a branch.
 **Cons:** The release branch and the distribution branch differ. So `main` has no effect on
 users, and every document that describes `main` as what users get is wrong.
-**Risks:** The coupling lives in a GitHub setting that no file records. Anyone who changes
-the default branch silently changes what every user installs, and nothing in CI can notice.
+**Risks:** The coupling lives in a GitHub setting that is not recorded in any file. Anyone
+who changes the default branch silently changes what every user installs, and CI cannot
+notice.
 
 ### Option 2: Pin the entry to a `github` source at `ref: main` (Accepted)
 
-Replace `"./"` with a `github` source that names this repository and the `main` ref.
+Replace `"./"` with a `github` source that identifies this repository and the `main` ref.
 
 **Pros:** A fresh install and an update of an existing install, at the same version, now
 get the same tree. ADR 001 could only reduce that ambiguity by tagging each release
 commit. The pin removes it.
-**Cons:** The entry names its own repository, which reads oddly for a co-located plugin.
-Each user also clones that repository twice, once for the marketplace and once for the
-plugin.
-**Risks:** Nothing reads the pin as a check. If someone drops or repoints it, nothing
-fails, and installs quietly revert to the default branch.
+**Cons:** The entry identifies its own repository, which reads oddly for a co-located
+plugin. Each user also clones that repository twice, once for the marketplace and once for
+the plugin.
+**Risks:** The pin is not checked. If someone drops or repoints it, nothing fails,
+and installs quietly revert to the default branch.
 
 #### Variant: pin a per-release tag instead of the branch
 
@@ -79,8 +80,8 @@ written.
 **Cons:** New pull requests default to a `main` base. On a repository where `develop` is
 the integration branch, that base is wrong for almost all of them.
 **Risks:** It restores the invariant without recording it. The next person to reconsider
-the default branch, for that very reason, silently breaks distribution again, because
-nothing connects the two.
+the default branch, for that very reason, silently breaks distribution again, because the
+two are not connected.
 
 ## Decision
 
@@ -93,11 +94,11 @@ from what every document assumed. A `ref` in `marketplace.json` can be reviewed 
 found with a search.
 
 Review alone is not enough, the lesson [ADR 006][] already drew about declarations that
-drift. Anyone can drop a pin that nothing checks, at no cost, so CI asserts this one.
+drift. Anyone can drop a pin that is not checked, at no cost, so CI asserts this one.
 
 Choose a branch over a tag, because the ref must not need an edit every release. ADR 001
 made `plugin.json` the sole version authority, and removed the marketplace entry's
-`version` to get there. The tag variant brings the same duplication back one field over.
+`version` to get there. The tag variant brings the same duplication back in another field.
 `main` moves only on release merges, so a branch ref already changes only once per release
 here.
 
@@ -121,9 +122,9 @@ quietly change.
 
 **Anyone already installed on 2.0.0 stays on the tree they have.** The plugin cache is
 keyed by version, and Claude Code skips an update whose resolved version is unchanged. So
-changing the `source` reaches nobody by itself. Those users keep `develop`-sourced content
-until the next version bump reaches them. To get it sooner, they must uninstall and
-reinstall. The 2.0.x release notes need to say so.
+changing the `source` does not reach anyone by itself. Those users keep `develop`-sourced
+content until the next version bump reaches them. To get it sooner, they must uninstall
+and reinstall. The 2.0.x release notes need to say so.
 
 The marketplace still reads `marketplace.json` itself from the default branch, because
 that is how users add and refresh the marketplace. So catalogue metadata, such as

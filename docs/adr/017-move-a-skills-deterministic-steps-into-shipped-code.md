@@ -23,7 +23,7 @@ verified. None of that is judgement, and every part of it has failed in practice
 - A right-anchored pattern hid `cataloged` and `cataloging` for a month.
 
 Each failure got more prose in answer, until two of the skill's five sections existed
-largely to stop an agent typing a command wrongly. Nobody can verify that prose. Nothing
+largely to stop an agent typing a command wrongly. That prose cannot be verified. Nothing
 fails when it is wrong, and a clean report is what stops anyone looking again.
 
 The general question is which parts of an LLM-run skill belong in the skill at all.
@@ -52,9 +52,9 @@ the search that would have found it reported clean.
 ### Option 2: Ship a stdlib tool with the skill (Accepted)
 
 A [`scan.py`][] beside `SKILL.md`, standard library only, invoked as
-`python3 <skilldir>/scan.py`. It **reports and never edits**. The substitution table
-becomes data in [`table.py`][], and the patterns, the noise classification, and the guard
-characters all derive from that data.
+`python3 <skilldir>/scan.py`. It **reports but never edits**. The substitution table becomes data
+in [`table.py`][], and the patterns, the noise classification, and the guard characters
+all derive from that data.
 
 **Pros:** The hazards disappear by construction. There is no shell quoting, no missing
 path, and no exit code to swallow. Discovery through `git ls-files -co --exclude-standard`
@@ -88,24 +88,23 @@ prose, and a line-oriented regex cannot. And `Vale.Spelling` with a Hunspell dic
 would catch US spellings that a seventeen-row table structurally cannot. This skill states
 that weakness in its own words.
 
-Vale *can* see the identifiers a repository defines, through Views with
-`engine: tree-sitter` and an `expr` query, so the rejection is not a claim about
-capability. Vale ships grammars for 27 languages and extracts only comments by default,
-so identifiers need a query written per language. A language outside that set, such as
-shell, YAML, TOML, Dockerfile, SQL, or [Kotlin][#1125], gets no query at all, because
-there is no grammar to write one against. Upstream is not standing still. [#884][] asked
-to lint more than comments and was closed in favour of [#769][], which was completed in
-June 2025.
+Vale *can* see the identifiers defined by a repository, through Views with
+`engine: tree-sitter` and an `expr` query, so the rejection is not a claim about capability. Vale
+ships grammars for 27 languages and extracts only comments by default, so identifiers need
+a query written per language. A language outside that set, such as shell, YAML, TOML,
+Dockerfile, SQL, or [Kotlin][#1125], does not get a query at all, because there is no
+grammar to write one against. Upstream development continues. [#884][] asked to lint more
+than comments and was closed in favour of [#769][], which was completed in June 2025.
 
-**Pros:** All of the above, plus a maintained upstream, a dictionary that reaches words no
-enumerated table can, and no word list of ours to keep.
+**Pros:** All of the above, plus a maintained upstream, a dictionary that reaches words
+that an enumerated table cannot, and no word list of ours to keep.
 **Cons:** We would write and maintain a tree-sitter query per language for the identifier
-half. A consumer must install a Go binary, set a `StylesPath`, and run `vale sync`. No
-packaged en_NZ dictionary exists, and en_GB has to be hand-rolled. Vale does not honour
-`.gitignore`, so inclusion is globs in `.vale.ini`. And the table would live in a third
+half. A consumer must install a Go binary, set a `StylesPath`, and run `vale sync`. There
+is no packaged en_NZ dictionary, and en_GB has to be built by hand. Vale does not honour
+`.gitignore`, so inclusion is globs in `.vale.ini`. And the table would exist in a third
 place, not a second.
-**Risks:** Vale does not report a language nobody wrote a query for as uncovered. That
-language is simply absent from the results.
+**Risks:** Vale does not report a language without a query as uncovered. That language is
+simply absent from the results.
 
 #### Sub-question: Vale for prose, the bundled tool for identifiers
 
@@ -128,22 +127,22 @@ Vale needs a Go binary *and* a `StylesPath` *and* a `vale sync` before the first
 someone must redo the last two in every checkout. A Vale advocate can fairly claim the
 first half of that comparison, but not the second.
 
-Vale loses on the *shape* of its silence, not on having any. Both options are silent about
-what they do not cover. A US spelling outside the seventeen rows, or an `-our` word
-outside the thirty enumerated, returns nothing from the bundled tool. That is the same
-defect the Hunspell dictionary would have fixed. The difference is that the tool's silence
-is per word. It is bounded, enumerated in a file, and inside a report that prints every
-row, including the empty ones. A missing tree-sitter query instead hides a whole file
-type, and nothing in the output says so. You can audit bounded silence. You cannot audit
-unbounded silence.
+Vale is rejected for the *shape* of its silence. That Vale is silent at all is not the
+reason. Both options are silent about what they do not cover. The bundled tool does not
+return anything for a US spelling outside the seventeen rows, or for an `-our` word
+outside the thirty enumerated. That is the same defect the Hunspell dictionary would have
+fixed. The difference is that the tool's silence is per word. It is bounded, enumerated in
+a file, and inside a report that prints every row, including the empty ones. A missing
+tree-sitter query instead hides a whole file type, and the output does not say so. You can
+audit bounded silence. You cannot audit unbounded silence.
 
 Limit that claim to the word list, where it holds. Discovery's silence is not bounded.
 Honouring `.gitignore` means an ignored subtree drops out with nothing but a file count to
 show for it, and Vale's explicit globs are arguably louder there. The claim is that the
 *table's* coverage is enumerable, not that the tool is silent about nothing.
 
-The hybrid loses on the install step alone. The coverage argument does not touch the
-install step, since the bundled tool would still reach every language underneath.
+The hybrid is rejected on the install step alone. The coverage argument does not affect
+the install step, since the bundled tool would still reach every language underneath.
 
 The three coupling assertions are *this* skill's realisation of the general rule, not part
 of the rule. They exist because `nz-english` owns a Markdown table. A future skill with no
@@ -182,14 +181,14 @@ the matrix satisfies it.
   `DIALOGUE`. That is over-reporting, the direction the skill prefers. The differential
   run against the nine commands agrees on every other match and diverges here by one,
   deliberately.
-- A consumer's correctness no longer rests on tests they never run, because `--self-check`
-  runs the patterns over the bundled controls. Its reach is narrower than it looks, and
-  the skill says so. `--self-check` bypasses discovery, so it proves the patterns fire and
-  says nothing about whether the sweep reached any files.
+- A consumer's correctness no longer depends on tests they never run, because
+  `--self-check` runs the patterns over the bundled controls. Its reach is narrower than
+  it looks, and the skill says so. `--self-check` bypasses discovery, so it proves the
+  patterns fire but does not say whether the sweep reached any files.
 - **The word list is ours to maintain, permanently.** It holds seventeen rows, thirty
   enumerated `-our` words, thirteen `-og`, eleven `-re`, and a noise list of about sixty.
-  There is no upstream to inherit from, and every addition is an edit in two places that
-  the coupling test enforces. Option 3's dictionary would have avoided this cost.
+  There is no upstream to inherit from, and every addition is an edit in two places,
+  enforced by the coupling test. Option 3's dictionary would have avoided this cost.
 - **`SKILL.md`'s table format is load-bearing.** The coupling test parses the table, so
   reformatting or moving it breaks the suite. `[tool.autohooks]` and the workflow's matrix
   paths were already load-bearing in the same way.
@@ -199,8 +198,8 @@ the matrix satisfies it.
   ten of seven thousand files is not an error, and only the header's file count shows it.
 - **The skill now depends on `python3` being present.** Unlike `rg`, which the harness
   ships, `python3` is not guaranteed on a consumer's machine. `scan.py` states its minimum
-  version and refuses to run below it instead of dying with a syntax error. But a machine
-  with no `python3` at all cannot run this skill.
+  version and refuses to run below it instead of failing with a syntax error. But a
+  machine with no `python3` at all cannot run this skill.
 - [ADR 023][] narrows the "reports rather than edits" clause. A shipped tool may write what
   it wholly owns: a generated index, a field with one right value given the command, its
   own template, and text the agent passed it. It never writes a sentence the agent wrote.
@@ -223,11 +222,11 @@ the matrix satisfies it.
   and the decision stands. Its drift test couples the verdict words the tool prints, its
   limits (the timeout, the memory cap, the Python floor and the caches it handles), its
   recovery flags, and one bullet per exit code. Each is a constant that `SKILL.md` must
-  name, so the test is a substring check per constant. The three per-skill tests still
-  share no shape worth lifting. `nz-english` parses a table, `writing-adrs` parses a fenced
-  template and command lines, and this one looks for words. What they have in common is
-  reading `SKILL.md` from beside the module, which is one line. The condition stays live
-  for the next skill.
+  state, so the test is a substring check per constant. The three per-skill tests still do
+  not share a shape worth lifting. `nz-english` parses a table, `writing-adrs` parses a
+  fenced template and command lines, and this one looks for words. What they have in
+  common is reading `SKILL.md` from beside the module, which is one line. The condition
+  stays live for the next skill.
 
 [#769]: https://github.com/vale-cli/vale/issues/769
 [#884]: https://github.com/vale-cli/vale/issues/884

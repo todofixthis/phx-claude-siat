@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-06-27
 scope: [.claude-plugin/]
-summary: Keep the marketplace and plugin in one repository; the plugin version lives only in plugin.json, never duplicated in the marketplace entry.
+summary: Keep the marketplace and the plugin in one repository, with the plugin version only in `plugin.json` and never duplicated in the marketplace entry.
 revisit-when: A second plugin joins the marketplace, or stable-vs-latest channels are needed, or a supported harness cannot install or update the plugin without its version in a file of its own.
 ---
 
@@ -21,27 +21,28 @@ installed plugin updates, through `/plugin update` or auto-update at startup, on
 that resolved version string changes. If both `plugin.json` and the marketplace entry set
 `version`, `plugin.json` wins and Claude Code ignores the marketplace value without a
 warning. The marketplace file has no top-level version. Only plugin entries carry one.
-Today `plugin.json` and the marketplace entry both declare `1.0.0`, which conflates the
-two lifecycles. With the marketplace `source: "./"` and no ref pin, users track the
-repository's default branch.
+Because `plugin.json` and the marketplace entry both declare `1.0.0` today, the two
+lifecycles are conflated. With the marketplace `source: "./"` and no ref pin, users track
+the repository's default branch.
 
 Our next change is the first non-trivial one since `1.0.0`, and it needs a release model.
-That raises a prior question: should two separate things share one repository? Three
-forces apply. Keep maintenance low while there is one plugin, keep version ownership
+That raises a prior question: should two separate things share one repository? The
+answer must keep maintenance low while there is one plugin, keep version ownership
 unambiguous, and keep the option to split later.
 
 ## Options
 
 ### Option 1: Do nothing
 
-Leave both manifests at `version: 1.0.0` in one repository, with nothing separating the
+Leave both manifests at `version: 1.0.0` in one repository, without separating the
 lifecycles.
 
 **Pros:** No work.
 **Cons:** The marketplace and plugin lifecycles stay conflated, and the duplicated version
 is a latent mistake for whoever next bumps it.
 **Risks:** Bumping the marketplace entry does nothing, because `plugin.json` outranks it.
-A release bumped in the wrong manifest never reaches users, and nothing says so.
+A release bumped in the wrong manifest never reaches users, and the mistake is not
+reported.
 
 ### Option 2: Co-locate, version owned by plugin.json (Accepted)
 
@@ -78,7 +79,7 @@ Co-locate (Option 2). With one first-party plugin and no need for stable and lat
 channels, one repository costs less work than two. A split pays off only when the
 marketplace lists several plugins or pins releases to refs. Its other benefits don't
 apply here. The catalogue lists only this author's plugins, so separate access control
-and a third-party identity are worth nothing, and catalogue churn is negligible because
+and a third-party identity have no value, and catalogue churn is negligible because
 marketplace edits are rare. The separation that matters is logical, not physical.
 `plugin.json` owns the version, the marketplace entry only points at the plugin, and the
 docs describe the two lifecycles as separate. Revisit when a second plugin joins the
@@ -92,20 +93,20 @@ marketplace, or when stable and latest channels are needed.
 > point only. The decision above stands.
 
 > **Amended by [ADR 041][]:** OpenCode and Pi load the plugin through a `package.json`,
-> which carries no version, so `plugin.json` stays the only home for it. Pi's changelog
-> notice, which needs one there, is given up. A harness that cannot install or update
-> the plugin without one reopens this decision, and `revisit-when` says so.
+> which does not carry a version, so `plugin.json` stays the only home for it. Pi's
+> changelog notice, which needs one there, is given up. A harness that cannot install or
+> update the plugin without one reopens this decision, and `revisit-when` says so.
 
 - The marketplace plugin entry loses `version`, which leaves `plugin.json` authoritative.
-  Existing installs are safe. `plugin.json` already outranks the entry, so no resolved
-  version changes and no false update fires. A release is now: bump `plugin.json` and
-  land it on the default branch.
+  Existing installs are safe. `plugin.json` already outranks the entry, so the resolved
+  version does not change and a false update does not fire. A release is now: bump
+  `plugin.json` and land it on the default branch.
 - One catalogue now serves both development and published distribution. The marketplace
   `description` (currently "Development marketplace…") changes to describe the published
   role, so that users who add the marketplace aren't misled.
 - Installed copies update only when the version in `plugin.json` changes. A release
   therefore reaches existing users only when a bumped version lands on the default
-  branch. The version field sets the batched release cadence, not each merge. A fresh
+  branch. The version field, not each merge, sets the batched release cadence. A fresh
   install, however, pulls the default branch's HEAD. A new installer and an existing
   updater can both report `1.0.0` while running different commits. Tag each release
   commit, so that support and bisection can map a version to its commit. A tag needs no
@@ -116,7 +117,7 @@ marketplace, or when stable and latest channels are needed.
 - 2026-12-27: [ADR 045][] met the channel condition, for occasional pre-releases, and found
   co-location still right. A tag carries its own copy of the catalogue, so a pre-release needs no
   second repository.
-- The split trigger is on record, so the bet is reversible and a later migration is
+- The split trigger is on record, so the decision is reversible and a later migration is
   bounded. Create the new repository, move the marketplace manifest, update the install
   docs, and users re-add the marketplace once.
 

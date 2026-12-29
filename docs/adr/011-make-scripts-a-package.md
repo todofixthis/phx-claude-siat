@@ -2,7 +2,7 @@
 status: Superseded
 date: 2026-08-01
 scope: [scripts/]
-summary: Make scripts/ a Python package and run every script as `python3 -m scripts.<area>.<name>`, so the frontmatter parser can be imported once instead of adapted per directory; this amends ADR 007's plain-file invocation and retires its parser-duplication trigger, leaving its stdlib-only constraint intact; run the suite with `python3 -m unittest discover -s scripts -t .`.
+summary: Make `scripts/` a Python package and run every script as `python3 -m scripts.<area>.<name>`, so the frontmatter parser can be imported once instead of adapted per directory; this amends ADR 007's plain-file invocation and retires its parser-duplication trigger, leaving its stdlib-only constraint intact; run the suite with `python3 -m unittest discover -s scripts -t .`.
 superseded-by: 35
 ---
 
@@ -31,7 +31,8 @@ it. That restructuring needs no dependency, so neither option above is what unlo
 
 Apply the three fixes twice, and every future fix twice.
 
-**Pros:** No invocation changes anywhere, and each script stays runnable as a plain file.
+**Pros:** Invocations do not change anywhere, and each script stays runnable as a plain
+file.
 **Cons:** One behaviour has two implementations and two test suites to keep in step.
 **Risks:** The trigger has fired once already. The next divergence is likelier to go
 unnoticed, because the copies now look so alike that a reader assumes they are identical.
@@ -41,7 +42,7 @@ unnoticed, because the copies now look so alike that a reader assumes they are i
 Add `__init__.py` to `scripts/` and each subdirectory, put the parser in
 [`frontmatter.py`][], and invoke every script as `python3 -m scripts.<area>.<name>`.
 
-**Pros:** Scripts use ordinary imports, and give up nothing ADR 007 protects.
+**Pros:** Scripts use ordinary imports, and do not give up anything protected by ADR 007.
 **Risks:** `-m` is easy to forget. A contributor who runs the old path form gets an import
 error, not a subtle failure. That is the right way round, but it still catches anyone
 working from memory.
@@ -58,7 +59,7 @@ Drop the `adr`/`ci` split so sibling import needs no package, and keep plain-fil
 
 Keep the layout, and have each importer insert `scripts/` onto the path first.
 
-**Pros:** Only the two importing scripts change. No caller changes at all.
+**Pros:** Only the two importing scripts change. Callers do not change at all.
 **Cons:** Each script carries two lines of path manipulation ahead of its imports.
 **Risks:** A script's imports then depend on how it was invoked. That is the opposite of
 ADR 007's premise that these scripts run unaided, and the failure shows up as an
@@ -68,10 +69,10 @@ unrelated-looking `ModuleNotFoundError`.
 
 Make it a package.
 
-ADR 007 already settled the substance. It named divergence between the copies as the thing
-that must not happen, so the fix is to remove the second copy, not to keep the two in sync.
-ADR 007 left the mechanism open, on the grounds that restructuring was not yet worth it.
-Three shared fixes at once change that.
+ADR 007 already settled the substance. It identified divergence between the copies as the
+thing that must not happen, so the fix is to remove the second copy, not to keep the two in
+sync. ADR 007 left the mechanism open, on the grounds that restructuring was not yet worth
+it. Three shared fixes at once change that.
 
 Option 4 is the cheap option and the wrong one. A `sys.path` insertion makes a script's
 imports depend on how it was launched, whereas a package makes them work by construction.
@@ -111,8 +112,8 @@ The pull-request path filter now routes any `scripts/` change to both the `adr` 
 the `manifests` job. It used to route the two directories separately, which is wrong once
 a parser change can break either consumer.
 
-`validate_manifests.py`'s own checks have their own suite too, so no script under
-`scripts/` is unexercised.
+`validate_manifests.py`'s own checks have their own suite too, so every script under
+`scripts/` is exercised.
 
 Two shared modules now sit at different levels: `frontmatter.py` at the package root, and
 `versions.py` inside `scripts/ci`. Share a module at the narrowest package that contains

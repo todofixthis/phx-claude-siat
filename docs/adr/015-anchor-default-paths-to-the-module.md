@@ -3,7 +3,7 @@ status: Superseded
 date: 2026-08-11
 superseded-by: 16
 scope: [.agents/rules/testing.md, scripts/]
-summary: Anchor a script's default paths to `__file__` where the paths are injectable parameters, and keep them relative to the working directory where they are module-level constants the tests chdir around — the discriminator is whether a test can inject a fixture path, not which form reads better.
+summary: Anchor a script's default paths to `__file__` where the paths are injectable parameters, and keep them relative to the working directory where they are module-level constants the tests `chdir` around — the discriminator is whether a test can inject a fixture path, not which form reads better.
 revisit-when: A script must deliberately act on whichever checkout the caller is standing in, rather than on the one it ships inside.
 ---
 
@@ -17,12 +17,13 @@ The documented way to run them is `python3 -m scripts.<area>.<name>` from the re
 root ([ADR 011][]). `-m` puts the working directory on `sys.path`, so a wrong directory
 usually fails at import instead of failing silently.
 
-Usually, not always. With the repository root on `PYTHONPATH`, the import succeeds from
-anywhere, and the paths then name whatever sits under the caller's working directory.
-[ADR 013][] raised the stakes. `generate_index` gained a `repo_root`, which it uses to
-check that every `scope` entry still names something on disk. A wrong working directory
-therefore no longer produces a missing-file error. It produces a *plausible* error:
-entries reported as rotten against a tree that was never theirs.
+The import does not always fail. With the repository root on `PYTHONPATH`, the import
+succeeds from anywhere, and the paths then resolve to whatever sits under the caller's
+working directory. [ADR 013][] made the consequence worse. `generate_index` gained a
+`repo_root`, which it uses to check that every `scope` entry still identifies something on
+disk. A wrong working directory therefore no longer produces a missing-file error. It
+produces a *plausible* error: entries reported as rotten against a tree that was never
+theirs.
 
 The two modules that resolve paths do so differently enough that one rule cannot obviously
 cover both. [`adr.py`][] takes its directories as parameters, with defaults so that callers
@@ -33,9 +34,10 @@ anchoring one of the constants to `__file__` would silently break it.
 
 ## Options
 
-Options 2, 3, and 4 all make a script act on the tree it ships inside, not on whatever tree
-the caller is standing in. That is the whole point, so it ranks none of them. They differ
-only in what they cost the tests, and the comparison rests on that cost.
+Options 2, 3, and 4 all make a script act on the tree it ships inside, not on whatever
+tree the caller is standing in. That is the whole point, so it does not rank any of them.
+They differ only in what they cost the tests, and that cost is the basis of the
+comparison.
 
 ### Option 1: Do nothing — every path stays relative to the working directory
 
@@ -59,7 +61,7 @@ module constant, or the reverse, silently moves a module to the wrong side.
 
 ### Option 3: Anchor every path to `__file__`
 
-**Pros:** One form everywhere, and no module can run against the wrong tree.
+**Pros:** One form everywhere, and a module cannot run against the wrong tree.
 **Cons:** `validate_manifests`'s tests redirect five constants with a single `chdir`.
 Anchoring the constants means injecting all five per test, or patching them, and the
 module's docstring already rejects patching as a risk of a half-applied patch.
@@ -74,15 +76,15 @@ Each script takes `--repo-root`, with no default.
 **Cons:** Every call site changes to pass a value that is the same in all of them: the
 hook, two CI jobs, and the release skill.
 **Risks:** The obvious way to supply the value is `$(pwd)`. That reintroduces the
-working-directory dependence this decision removes, now spelled out and looking
+working-directory dependence removed by this decision, now spelled out and looking
 deliberate.
 
 ## Decision
 
 Anchor a default, and leave a constant alone. The discriminator is not which form reads
 better, but **whether a test can inject a fixture path**. Where a test can, the default is
-free to name this repository, because no test relies on it. Where a test cannot, the path
-must stay relative, or the tests lose the only redirection they have.
+free to resolve to this repository, because tests do not rely on it. Where a test cannot,
+the path must stay relative, or the tests lose the only redirection they have.
 
 So `generate_index` is the module to change, and `validate_manifests` is the module to
 leave. The rule also explains why the two modules now look different without either being
@@ -106,9 +108,9 @@ hypothetical.
 - The two forms coexist in `scripts/`, so an author has to read the rule, not infer it from
   a neighbouring file. That is the cost of Option 2, and the cost recurs every time someone
   adds a script.
-- Nothing enforces the distinction. A parameter demoted to a module constant keeps its
+- The distinction is not enforced. A parameter demoted to a module constant keeps its
   `__file__` anchor and quietly breaks the `chdir` that its new tests would expect. This
-  ADR is the only thing in the place where a check would go.
+  ADR is the only substitute for a check.
 
 [ADR 011]: 011-make-scripts-a-package.md
 [ADR 013]: 013-scope-adrs-by-the-paths-they-bind.md

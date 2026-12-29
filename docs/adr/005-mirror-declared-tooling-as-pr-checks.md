@@ -2,31 +2,31 @@
 status: Accepted
 date: 2026-07-16
 scope: [.github/workflows/pr.yml, skills/]
-summary: Gate every pull request in CI with checks mirroring the tooling each skill declares, making CI the authoritative enforcement layer rather than local git hooks or release-time validation — hooks stay welcome as a faster-failing local aid, just no longer the layer enforcement depends on — so a skill that gains tooling gains matching checks in the same change, with branch protection requiring only the aggregate gate job.
+summary: Gate every pull request in CI with checks that mirror the tooling each skill declares, making CI the authoritative enforcement layer rather than local git hooks or release-time validation, with hooks still welcome as a faster-failing local aid that enforcement no longer depends on, so a skill that gains tooling gains matching checks in the same change, with branch protection requiring only the aggregate `gate` job.
 ---
 
 # 005: Mirror each skill's declared tooling as a pull-request check
 
 ## Context
 
-Nothing gated a pull request in this repo. No branch had a `.github/` directory, so every
+Pull requests in this repo were not gated. No branch had a `.github/` directory, so every
 invariant held only if a human or an agent remembered it. Three were already drifting:
 
 - The [pre-commit hook][] regenerates `docs/adr/INDEX.md`, but a clone doesn't install
   hooks. [`AGENTS.md`][] documents the required `git config core.hooksPath .githooks` and
-  the symptom of forgetting it, a stale index. Nothing detected a stale index.
+  the symptom of forgetting it, a stale index. A stale index was not detected.
 - The [`releasing`][] skill checks by hand that both manifests are valid JSON, that the
   marketplace entry has no `version` as [ADR 001][] requires, and that the tests pass.
   Release is the latest possible moment to find any of those faults.
 - `skills/creative-commits/pyproject.toml` declares `black`, `ruff`, and `pytest` in a
   `[tool.autohooks]` block. But [autohooks][] isn't installed, and `core.hooksPath` points
-  at `.githooks`, which never calls it. The block does nothing, so `black` had never run
+  at `.githooks`, which never calls it. The block has no effect, so `black` had never run
   against the code it supposedly governs.
 
-Three forces apply. [Renovate][] opens dependency PRs that no human really reviews, so an
-unchecked lockfile bump is a blind merge. Skills reach users through the marketplace, so a
-broken manifest is a broken install. And a declaration that nothing runs decays without
-anyone noticing. The inert block proves it.
+[Renovate][] opens dependency PRs that humans aren't really reviewing, so an unchecked
+lockfile bump is a blind merge. Skills reach users through the marketplace, so a broken
+manifest is a broken install. And a declaration that is never run decays without anyone
+noticing. The inert block proves it.
 
 ## Options
 
@@ -37,7 +37,7 @@ Keep enforcement in the pre-commit hook and the `releasing` skill.
 **Pros:** No CI to maintain, and nothing new that can fail.
 
 **Cons:** Enforcement is opt-in, because the hook runs only for a contributor who set it
-up. Nothing verifies Renovate PRs.
+up. Renovate PRs are not verified.
 
 **Risks:** A fault reaches `main`, where it costs the most to undo.
 
@@ -53,8 +53,8 @@ the only required status check.
 of step. The path filters are hand-written globs, and each new skill needs a new arm.
 
 **Risks:** Someone keeps the mirror in step by hand, so it drifts from the declaration it
-mirrors. A tool added to a skill the workflow already gates never runs. That is the inert
-block's failure again, one layer up.
+mirrors. A tool added to a skill that is already gated by the workflow never runs. That
+is the inert block's failure again, in a different place.
 
 ### Option 3: Make local hooks the enforcement layer
 
@@ -77,14 +77,14 @@ Adopt Option 2, as a standing strategy and not a one-off workflow: **when a skil
 executable tooling, add the matching PR check in the same change.** The tooling a skill
 declares is the specification, and CI runs it.
 
-CI wins over local hooks because it is the only layer a bot passes through, and Renovate is
-the author whose PRs get the least scrutiny. A hook can't gate the case that most needs
-gating. Option 3 is otherwise cheap and really is faster. So this rejects hooks as the
-*authoritative* layer, not as a local aid. A contributor who sets them up finds faults
-sooner, and nothing depends on anyone doing so.
+This ADR chooses CI over local hooks because CI is the only layer a bot passes through,
+and Renovate is the author whose PRs get the least scrutiny. A hook can't gate the case
+that most needs gating. Option 3 is otherwise cheap and really is faster. So this ADR
+rejects hooks as the *authoritative* layer but not as a local aid. A contributor who sets
+them up finds faults sooner, but enforcement does not depend on anyone doing so.
 
-CI wins over release-time validation because a check is worth most at the moment the fault
-is authored, not at the moment it ships.
+This ADR chooses CI over release-time validation because a check is worth most at the
+moment the fault is authored, not at the moment it ships.
 
 That leaves the standing rule as prose and Option 2's drift risk unanswered. A mirror kept
 in step by hand can drift from what it mirrors, which is the same fault this ADR
@@ -98,9 +98,9 @@ question, with its own options and costs. [ADR 006][] settles it.
 - **Branch protection must require only the `gate` job.** A path-filtered job reports
   `skipped`, not `success`, so requiring one directly blocks every PR that skips it,
   forever.
-- Branch protection is a repo setting, not a file, so nothing in the repo can verify or
-  enforce it. Until a maintainer configures it on `develop` and `main`, every check below
-  is advisory, and this decision delivers none of what it claims.
+- Branch protection is a repo setting, not a file, so it cannot be verified or enforced
+  from inside the repo. Until a maintainer configures it on `develop` and `main`, every
+  check below is advisory, and this decision does not deliver any of what it claims.
 - Manifest rules that the `releasing` skill stated in prose now run in
   [`validate_manifests.py`][], which that skill calls instead of restating them. Each rule
   lives in one place. It runs before the release changes anything, and again on the release

@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-08
 scope: [README.md, hooks/, skills/]
-summary: Skill text has one spelling on every harness — `${CLAUDE_SKILL_DIR}` for the skill's own directory, beside a fixed sentence telling an agent that still sees the name to use the directory its harness reported; `plugin:skill` for another skill, beside a fixed sentence for harnesses with bare names; and no data directory in any command or text, because one resolver in the writing-adrs launcher works it out and any skill's code needing per-user state uses that resolver — never a neutral placeholder, a per-harness copy of a skill, or text an adapter rewrites.
+summary: Skill text has one spelling on every harness — `${CLAUDE_SKILL_DIR}` for the skill's own directory, beside a fixed sentence telling an agent that still sees the name to use the directory its harness reported; `plugin:skill` for another skill, beside a fixed sentence for harnesses with bare names; and no data directory in any command or text, because one resolver in the `writing-adrs` launcher works it out and any skill's code needing per-user state uses that resolver — never a neutral placeholder, a per-harness copy of a skill, or text rewritten by an adapter.
 revisit-when: A supported harness stops telling the agent a loaded skill's directory, or Claude Code moves a plugin's data directory away from the path its cache path implies, or OpenCode or Pi stops setting the variable the resolver knows it by.
 ---
 
@@ -21,27 +21,27 @@ every new use of per-user state until it is made.
 - **`${CLAUDE_PLUGIN_DATA}`** becomes the plugin's data directory. Every `writing-adrs`
   command passes it to the launcher, [`adr.sh`][], so that the skill's commands and the
   hooks run the one environment ([ADR 034][]). Claude Code does not export it to the
-  commands an agent runs, so the substituted text is the launcher's only source for it.
-- **`plugin:skill` names**, such as `phx:nz-english`, name a skill to the Skill tool.
-  Five `SKILL.md` files and the note [`hook.py`][] injects use them.
+  commands run by an agent, so the substituted text is the launcher's only source for it.
+- **`plugin:skill` names**, such as `phx:nz-english`, identify a skill to the Skill tool.
+  Five `SKILL.md` files and the note injected by [`hook.py`][] use them.
 
-OpenCode and Pi ([ADR 041][]) do none of this. A shell there expands either variable to
-nothing, so `sh "${CLAUDE_SKILL_DIR}/adr.sh"` runs `/adr.sh` and fails, and a skill is
-loaded by its bare name. Both do tell the agent where a loaded skill lives, read from
-source at OpenCode `053b2429` and Pi `33a7ca1`: OpenCode's skill tool returns "Base
-directory for this skill:", the phrase Claude Code uses, and Pi lists each skill's
+OpenCode and Pi ([ADR 041][]) do not do any of this. A shell there expands either variable
+to an empty string, so `sh "${CLAUDE_SKILL_DIR}/adr.sh"` runs `/adr.sh` and fails, and a
+skill is loaded by its bare name. Both do tell the agent where a loaded skill lives, read
+from source at OpenCode `053b2429` and Pi `33a7ca1`: OpenCode's skill tool returns "Base
+directory for this skill:", the phrase used by Claude Code, and Pi lists each skill's
 `SKILL.md` path with the instruction to resolve relative paths against its parent.
 
 An adapter could rewrite the text, but not by one route. OpenCode registers a skill's
 content through its plugin API. Pi reads `SKILL.md` from the package itself: a shim would
-patch the result of the read for a skill the agent loads, and transform the input for a
-skill invoked as `/skill:name`, which Pi expands with no tool call.
+patch the result of the read for a skill loaded by the agent, and transform the input for
+a skill invoked as `/skill:name`, which Pi expands with no tool call.
 
 The data directory has a second reader. On OpenCode and Pi, ADR 042 has the shim keep the
-environment in a per-user directory keyed by the plugin's version and `uv.lock`, and
-names no path. A command the agent runs passes through no shim, so the launcher has to
-arrive at the same directory with nothing handed to it. Both harnesses mark the commands
-an agent runs: OpenCode sets `OPENCODE`, and Pi sets `PI_SESSION_ID`.
+environment in a per-user directory keyed by the plugin's version and `uv.lock`, but does
+not identify a path. A command run by the agent does not pass through a shim, so the
+launcher has to arrive at the same directory without being handed anything. Both harnesses
+mark the commands run by an agent: OpenCode sets `OPENCODE`, and Pi sets `PI_SESSION_ID`.
 
 ## Options
 
@@ -61,12 +61,12 @@ Every skill that locates its own files writes `${CLAUDE_SKILL_DIR}`, and carries
 fixed sentence: the directory is `${CLAUDE_SKILL_DIR}`, and an agent that sees a variable
 name there uses the base directory its harness reported for the skill.
 
-**Pros:** Claude Code keeps exact substitution, the stronger guarantee ADR 003 wanted.
+**Pros:** Claude Code keeps exact substitution, the stronger guarantee wanted by ADR 003.
 One spelling, which a test can require.
 **Cons:** On OpenCode and Pi the agent substitutes a path it was told, ADR 003's weaker
-guarantee. The name of a Claude Code variable stays in text other harnesses read.
+guarantee. The name of a Claude Code variable stays in text read by other harnesses.
 **Risks:** An agent runs a command without substituting. The shell then expands the name
-to nothing and the command fails on a path under `/`, loudly.
+to an empty string, and the command fails on a path under `/`, loudly.
 
 ### Option 3: A neutral placeholder the agent always fills
 
@@ -75,7 +75,7 @@ Every skill writes a placeholder, as `creative-commits` does with
 
 **Pros:** No harness's name in the text.
 **Cons:** Claude Code loses exact substitution for the two skills that have it.
-**Risks:** ADR 003's risk returns on the harness most sessions use: a small-model
+**Risks:** ADR 003's risk returns on the harness used by most sessions: a small-model
 subagent substitutes a wrong but real directory.
 
 ### Option 4: Each adapter rewrites the text
@@ -84,13 +84,13 @@ subagent substitutes a wrong but real directory.
 **Cons:** Three routes to keep working, two of them on Pi, each a patch to text in
 flight that ADR 042's shims otherwise never make.
 **Risks:** A skill reads correctly by one route and not by another on the same harness,
-and nothing in the text says which the agent got.
+and the text does not say which route the agent got.
 
 ### Option 5: Keep passing `${CLAUDE_PLUGIN_DATA}`, and treat an empty value as "work it out"
 
 **Pros:** Claude Code is untouched.
-**Cons:** A second Claude Code variable in text other harnesses read, and a command
-whose meaning rests on a variable being unset. Under `set -u`, or a shell with another
+**Cons:** A second Claude Code variable in text read by other harnesses, and a command
+whose meaning depends on a variable being unset. Under `set -u`, or a shell with another
 syntax, it fails.
 **Risks:** An agent on another harness fills the variable in with a guess.
 
@@ -109,7 +109,7 @@ The data directory is the first of these that applies:
 
 1. `CLAUDE_PLUGIN_DATA` from the environment, which Claude Code exports to hooks and a
    shim sets;
-2. under Claude Code's plugin cache, the directory the cache path implies:
+2. under Claude Code's plugin cache, the directory implied by the cache path:
    `…/plugins/cache/<marketplace>/<plugin>/<version>` gives
    `…/plugins/data/<plugin>-<marketplace>`, with every character other than a letter, a
    digit, `_` or `-` replaced by `-`, as Claude Code documents;
@@ -117,27 +117,27 @@ The data directory is the first of these that applies:
    `${XDG_DATA_HOME:-$HOME/.local/share}/phx`;
 4. otherwise none.
 
-A shim sets its harness's variable, and `CLAUDE_PLUGIN_DATA` to the per-user directory,
-in the environment of each process it starts itself, and never in the harness's own, so
-nothing the agent runs inherits either from the shim. A hook and a command on one
-harness then agree: the hook by data rule 1, the command by rule 3. The shim runs
-`sync.sh` once when a session starts and keeps the python path that prints, so no event
-pays for the checksum.
+A shim sets its harness's variable, and `CLAUDE_PLUGIN_DATA` to the per-user directory, in
+the environment of each process it starts itself, but never in the harness's own, so a
+command run by the agent does not inherit either variable from the shim. A hook and a
+command on one harness then agree: the hook by data rule 1, the command by rule 3. The
+shim runs `sync.sh` once when a session starts and keeps the python path that prints, so
+the checksum is never worked out for an event.
 
-OpenCode and Pi share the per-user directory, so a sync never removes an environment
-for having another key. Every run of `sync.sh` under environment rule 2, a reuse
-included, sets the modification time of that environment's marker file, and a run that
-builds or rebuilds one removes each other directory in `venvs/` whose marker is more
-than 30 days old. A directory with no marker is left alone, since another session may
-be building it, and a rebuild removes its own marker first, as a checkout's does.
-Environment rule 1 keeps the pruning `sync.sh` has. `sync.sh` prints the data directory
-on request, which is how a shim learns it.
+OpenCode and Pi share the per-user directory, so a sync never removes an environment for
+having another key. Every run of `sync.sh` under environment rule 2, a reuse included,
+sets the modification time of that environment's marker file, and a run that builds or
+rebuilds one removes each other directory in `venvs/` whose marker is more than 30 days
+old. A directory with no marker is left alone, since another session may be building it,
+and a rebuild removes its own marker first, as a checkout's does. Environment rule 1 keeps
+the existing pruning in `sync.sh`. A shim learns the data directory from `sync.sh`, which
+prints it on request.
 
 **Pros:** No variable in the text. Claude Code's environments stay where they are, and
 the hook gate in `hooks.json` is unchanged.
-**Cons:** The implied directory rests on two layouts Claude Code documents but does not
-promise. Pi documents `PI_SESSION_ID`; OpenCode sets `OPENCODE` without documenting it.
-A command run on Pi or OpenCode with neither set, from a git hook say, builds the
+**Cons:** The implied directory depends on two layouts documented but not promised by
+Claude Code. Pi documents `PI_SESSION_ID`; OpenCode sets `OPENCODE` without documenting
+it. A command run on Pi or OpenCode with neither set, from a git hook say, builds the
 environment inside the installed copy, where Pi removes it on the next update.
 **Risks:** Claude Code moves the data directory, and the commands build a second
 environment beside the hooks'. The session-start hook has the real directory from the
@@ -152,16 +152,16 @@ shell then looks for the environment in two places, and its hooks stay off.
 **Cons:** Claude Code's environments move for no gain there, and it no longer removes
 them on uninstall. A checkout's key needs the lock, which the hook gate would hash on
 every event; [ADR 034][] chose not to.
-**Risks:** A regression on the harness most sessions use, to simplify the two newest.
+**Risks:** A regression on the harness used by most sessions, to simplify the two newest.
 
 ### Option 8: Keep `plugin:skill` names, and say how they read elsewhere (Accepted)
 
-A skill that names another writes `plugin:skill`, and carries one fixed sentence: where
-skills carry no plugin prefix, load the skill by the name after the colon.
+A skill that refers to another writes `plugin:skill`, and carries one fixed sentence:
+where skills do not carry a plugin prefix, load the skill by the name after the colon.
 
 **Pros:** Claude Code's Skill tool needs the prefix, and the name still says which plugin
 a skill comes from. One spelling.
-**Cons:** One more sentence in each skill that names another.
+**Cons:** One more sentence in each skill that refers to another.
 **Risks:** A bare name matches another plugin's skill. [ADR 043][]'s suffix removes the
 two collisions known today.
 
@@ -176,13 +176,13 @@ two collisions known today.
 Take Options 2, 6 and 8. Each keeps Claude Code exactly as it is and adds only what the
 other harnesses lack, which is the order of risk the plugin's users are in.
 
-Option 3 would trade a guarantee Claude Code gives today for uniform text. Option 4 buys
-exact substitution with three patches to text in flight, where a sentence does the job
-visibly. Option 5 leaves a command that works by accident. Option 7 is the tidier design,
-and moves what works in Claude Code to get it. Option 9 loses the plugin from
-the name where the name is resolved by it.
+Option 3 would trade a guarantee given today by Claude Code for uniform text. Option 4
+gains exact substitution at the cost of three patches to text in flight, where a sentence
+does the job visibly. Option 5 leaves a command that works by accident. Option 7 is the
+tidier design, but moves what works in Claude Code to get it. Option 9 loses the plugin
+from the name where the name is resolved by it.
 
-The two fixed sentences, word for word, since a test matches them:
+The two fixed sentences follow word for word, since a test matches them:
 
 > This skill's directory is `${CLAUDE_SKILL_DIR}`. If that shows a variable's name and
 > not a path, your harness has not filled it in: wherever the name appears below, use
@@ -198,16 +198,16 @@ plugin and its small-model subagent gets a substituted path.
 
 Per-user state, which ADR 042 held, follows Option 6. A skill's code that needs it
 resolves the data directory by those four rules and keeps its state beneath it, in a
-directory named for the skill; `hook.py`'s state stays where it is. Where they give
-none, it uses the system's temporary directory, as `hook.py` does. In a Claude Code
-checkout a hook is given a data directory and a command is not, so state that a hook
-and a command must share is not supported in a checkout. The rules live in `sync.sh` alone until
-a second skill needs them, which moves them to a file both use and never copies them. No
-skill text names a state directory.
+directory named for the skill; `hook.py`'s state stays where it is. Where the rules do not
+give a directory, it uses the system's temporary directory, as `hook.py` does. In a Claude
+Code checkout a hook is given a data directory but a command is not, so state that a hook
+and a command must share is not supported in a checkout. The rules live in `sync.sh` alone
+until a second skill needs them. They then move to a file used by both skills, and are
+never copied. Skill text does not identify a state directory.
 
-The note `hook.py` injects names `phx:writing-adrs`. It is not skill text and carries
-neither sentence: a shim tells `hook.py` its harness, and the note uses the bare name
-there.
+The note injected by `hook.py` refers to `phx:writing-adrs`. It is not skill text and does
+not carry either sentence: a shim tells `hook.py` its harness, and the note uses the bare
+name there.
 
 ## Consequences
 
@@ -215,19 +215,18 @@ there.
   directory from its environment, where it is also the check on the implied one. Every `writing-adrs`
   command in `SKILL.md` shortens to `sh "${CLAUDE_SKILL_DIR}/adr.sh" <command>`.
 - ADR 034 carries a note: the skill no longer passes the data directory to its launcher.
-  ADR 042 carries one too: its hold is discharged here, its per-user directory is the
-  one named here, and `sync.sh` works out the key and prunes by age.
-- A test fails on a `SKILL.md` that uses `${CLAUDE_SKILL_DIR}` without the first
-  sentence, names a `plugin:skill` without the second, or contains any other
-  `${CLAUDE_…}` name.
+  ADR 042 carries one too: its hold is discharged here, its per-user directory is the one
+  identified here, and `sync.sh` works out the key and prunes by age.
+- A test fails on a `SKILL.md` that uses `${CLAUDE_SKILL_DIR}` without the first sentence,
+  refers to a `plugin:skill` without the second, or contains any other `${CLAUDE_…}` name.
 - The README's pre-commit recipe keeps `${CLAUDE_SKILL_DIR}`, and its instruction to have
   the skill loaded covers every harness: the agent writes the path it was told.
-- ADR 003 stands. Its mechanism, the base directory the harness reports, is what the
+- ADR 003 stands. Its mechanism, the base directory reported by the harness, is what the
   first sentence falls back to.
-- The same pass gives the skills that dispatch a subagent or name a built-in tool the
-  steps ADR 042's first condition asks for, and renames the two skills ADR 043 names.
-  The [backlog item][neutral] holding this work is deleted on the branch that finishes
-  it.
+- The same pass gives the skills that dispatch a subagent or refer to a built-in tool the
+  steps that ADR 042's first condition asks for, and renames the two skills listed in
+  ADR 043. The [backlog item][neutral] that records this work is deleted on the branch
+  that finishes it.
 
 [ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 022]: 022-ship-the-adr-tooling-and-hooks-with-the-skill.md

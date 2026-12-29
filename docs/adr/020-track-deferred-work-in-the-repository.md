@@ -24,9 +24,9 @@ the step. The note is out of sight at exactly the moment it matters: when a sess
 the file the note concerns.
 
 [ADR 013][] closed that gap for decisions, by keying `scope` to the paths where a breach
-would be authored. [ADR 014][] closed it for the sites those decisions bind, by citing the
-decisions from comments. Both work by pointing from the bound file to the record. Deferred
-work is the one category still outside the tree.
+would be authored. [ADR 014][] closed it for the sites bound by those decisions, by citing
+the decisions from comments. Both work by pointing from the bound file to the record.
+Deferred work is the one category still outside the tree.
 
 The repository has one maintainer and takes no outside contributions. It is, however, where
 users land. [ADR 010][] pins the marketplace entry at this repository's `main`, so the
@@ -36,20 +36,20 @@ dashboard is also an issue, and is worth keeping.
 ## Options
 
 Options 2, 3, and 4 all make deferred work invisible to anyone without a checkout. All three
-also give up the assignment, labels, notifications, and cross-repository references that an
-issue carries. None of that ranks them, because the audience for a deferred note is one
-maintainer and their agents, and both read the working tree.
+also give up an issue's assignment, labels, notifications, and cross-repository references.
+Those costs do not rank them, because the audience for a deferred note is one maintainer and
+their agents, and both read the working tree.
 
 ### Option 1: Do nothing — keep filing deferred work as GitHub issues
 
 **Pros:** It needs no migration and no new convention to hold. The tracker already exists,
 is searchable from any device, and gives each issue its own discussion thread.
 
-**Cons:** The reader who needs a note cannot see it. A backlog that only the maintainer
-polls keeps growing.
+**Cons:** The reader who needs a note cannot see it. A backlog polled only by the maintainer
+keeps growing.
 
-**Risks:** The gap widens and nothing reports it, because each issue filed reads as work
-captured. Capturing a note that nobody retrieves is a failure that looks like success.
+**Risks:** The gap widens and is not reported, because each issue filed reads as work
+captured. Capturing a note that is never retrieved is a failure that looks like success.
 
 ### Option 2: Record deferred work as files under `docs/backlog/` (Accepted)
 
@@ -62,7 +62,7 @@ they describe, so a branch that fixes an item deletes it in the same commit.
 issue number a fix cannot say `Closes #39`, so once the item is deleted, the deleting commit
 is the only trace.
 
-**Risks:** A directory of files with no lifecycle becomes a graveyard, the way a
+**Risks:** A directory of files with no lifecycle fills with stale items, the way a
 `TODO.md` does.
 
 #### Variant: a single `BACKLOG.md`
@@ -80,10 +80,10 @@ ADR's body, or a comment at the site it would change.
 open, not merely somewhere in the tree. It needs no new directory and no new convention.
 
 **Cons:** Only work with a site can be recorded this way. A note that spans several files,
-or names code that does not exist yet, has nowhere to go.
+or refers to code that does not exist yet, has nowhere to go.
 
 **Risks:** Authors feel pressure to attach a note to the nearest plausible file. That is how
-a comment ends up asserting something the code beside it does not support.
+a comment ends up asserting something not supported by the code beside it.
 
 ### Option 4: Record deferred work in files and turn the issue tracker off
 
@@ -108,23 +108,23 @@ skill, and its exit-code contract. So the backlog is the default and Option 3 is
 exception. A note leaves `docs/backlog/` only when it is a condition that would reopen a
 decision, a finding about whether such a condition has fired, or a constraint an editor must
 meet. The reverse default, using the binding site wherever possible, fails on the commonest
-deferral of all. One defect in one file fits no site, and Option 3's Risks would then put it
-in a comment.
+deferral of all. One defect in one file does not fit any site, and Option 3's Risks would
+then put it in a comment.
 
 **The tracker stays enabled, so this is a convention and not a switch.** Option 4 was the
 first plan and is the stronger mechanism. It is rejected because of what it takes with it,
-and Renovate's silent halt is a cost nobody would notice paying. So filing an issue remains
-the path of least resistance, one command against a file to write and link, with nothing but
-`AGENTS.md` in its way. That is this decision's weak point, named here rather than
-discovered later.
+and Renovate's silent halt is a cost that would be paid unnoticed. So filing an issue
+remains the path of least resistance, one command against a file to write and link, with
+nothing but `AGENTS.md` in its way. That is this decision's weak point, stated here rather
+than discovered later.
 
-**Scope names no entry for the breach itself.** Someone files an issue through the GitHub
-API, not by editing a path. `scope` names `AGENTS.md`, because deleting the convention there
-repeals it. It also names `docs/backlog/`, where authors write compliance rather than a
-breach. That entry is there so the pre-commit report reaches a session that already holds an
-item. The entry widens the field's test, and naming either entry keeps this ADR out of ADR
-013's count of decisions that scope `[]`. Both choices are deliberate: `[]` is the purer
-answer, and it reaches nobody.
+**Scope does not list an entry for the breach itself.** Someone files an issue through the
+GitHub API, not by editing a path. `scope` lists `AGENTS.md`, because deleting the
+convention there repeals it. It also lists `docs/backlog/`, where authors write compliance
+rather than a breach. That entry is there so the pre-commit report reaches a session that
+already holds an item. The entry widens the field's test, and listing either entry keeps
+this ADR out of ADR 013's count of decisions that scope `[]`. Both choices are deliberate:
+`[]` is the purer answer, but it does not reach anybody.
 
 The convention's defence is `AGENTS.md`, which an agent meets at session start, before it
 plans any deferral. That is earlier than a code comment, which an agent meets only once the
@@ -134,20 +134,21 @@ by hand.
 ## Consequences
 
 Nothing routes a reader to `docs/backlog/` the way `scope` routes them to an ADR. That is
-this decision's own argument turned on its solution. The tracker failed because nothing sent a
-reader to it. A directory of files is better only because `rg` reaches it, and `rg` reaches
-an item only while the item names in its prose the paths it binds. That too is a convention
-nothing checks. Closing the gap properly means giving an item a scope the pre-commit report
-can read, and that work is recorded in `docs/backlog/` rather than built here.
+this decision's own argument turned on its solution. The tracker failed because readers were
+not sent to it. A directory of files is better only because `rg` reaches it, and `rg`
+reaches an item only while the item names in its prose the paths it binds. That too is a
+convention nothing checks. Closing the gap properly means giving an item a scope the
+pre-commit report can read, and that work is recorded in `docs/backlog/` rather than built
+here.
 
 `docs/backlog/` gets no rot check, whereas [`adr.py`][] verifies `scope` entries against the
-filesystem. Nobody catches an item quietly fixed months ago, and a partly discharged item
+filesystem. An item quietly fixed months ago is not caught, and a partly discharged item
 reads as live. Deleting an item when its work lands is a habit, not an enforced step.
 
 `docs/backlog/README.md` keeps the directory on disk. Git tracks files rather than
 directories, so the intended steady state, with every item deleted as its work lands, would
 otherwise remove `docs/backlog/`. `scope_problems()` fails the build on a scope entry that
-names nothing, so success would break CI.
+does not identify anything, so success would break CI.
 
 **A third home for a note now exists that `phx:writing-adrs` does not describe.** An
 assessment of whether a revisit condition has fired goes in a `## Revisit watch` section in

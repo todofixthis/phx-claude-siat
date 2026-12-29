@@ -2,7 +2,7 @@
 status: Superseded
 date: 2026-07-28
 scope: [scripts/]
-summary: Keep every import under scripts/ stdlib-only, reaching for a root project rather than per-script PEP 723 metadata once a real dependency is needed — the root project ADR 031 later built, without scripts/ importing anything new.
+summary: Keep every import under `scripts/` stdlib-only, and use a root project rather than per-script PEP 723 metadata once a real dependency is needed — the root project later built by ADR 031, without `scripts/` importing anything new.
 revisit-when: The workflow substring-match already under the constraint causes a miss in practice.
 revisit-discharged-by: [31]
 superseded-by: 35
@@ -56,10 +56,10 @@ Every script imports only the standard library and runs as `python3 scripts/<are
 **Pros:** The scripts run unaided in any clone, any CI job, and the git hook, with nothing
 to install, resolve, or keep current.
 **Cons:** Hand-written parsing continues. So does the duplication between `scripts/adr`
-and `scripts/ci`, which no dependency was needed to fix.
+and `scripts/ci`, which did not need a dependency to fix.
 **Risks:** While the constraint stays unwritten, people follow it by accident and abandon
-it by accident. A script then approximates a grammar it should parse, because nobody ever
-weighed reaching for a parser.
+it by accident. A script then approximates a grammar it should parse, because the use of a
+parser was never weighed.
 
 ### Option 2: Declare dependencies per script with PEP 723 inline metadata
 
@@ -71,9 +71,9 @@ repo already brings `uv` in through `creative-commits`.
 comment block, not in the project manifest a developer checks first. Renovate reads inline
 metadata through its separate `pep723` manager, so [`renovate.json`][] would have to add
 that manager to its `enabledManagers` allowlist.
-**Risks:** Each script pins on its own, so nobody coordinates a library two scripts share,
-and its versions drift apart. [`versions.py`][] exists to prevent that failure one level
-down. This option brings it back at the dependency level.
+**Risks:** Each script pins on its own, so a library shared by two scripts is not
+coordinated, and its versions drift apart. [`versions.py`][] exists to prevent that
+failure one level down. This option brings it back at the dependency level.
 
 ### Option 3: Add a Python project at the repo root
 
@@ -98,12 +98,12 @@ recorded on purpose.
 Recording *which* option with dependencies to reach for matters more than it appears,
 because the cheaper-looking option is the wrong one. Both impose the same migration on
 callers, `python3` to `uv run`, and differ only in how much moves at once. At five scripts
-that difference is not worth pricing. Coordination is what separates them. A root manifest
-keeps one version of a shared library, in the place a developer looks first and the place
-this repo's Renovate configuration already reads. Per-file blocks let two scripts drift
-apart on the same dependency. ~~If a trigger below fires, the answer is a root
-project.~~ **Built by ADR 031.** PEP 723 suits a standalone one-off script, not the way
-in.
+that difference is not worth working out. Coordination is what separates them. A root
+manifest keeps one version of a shared library, in the place a developer looks first and
+the place this repo's Renovate configuration already reads. Per-file blocks let two
+scripts drift apart on the same dependency. ~~If a trigger below fires, the answer is a
+root project.~~ **Built by ADR 031.** PEP 723 suits a standalone one-off script, not the
+way in.
 
 This constraint does not limit local feedback, so don't defend it with local feedback. The
 `pre-commit` framework resolves each hook's environment itself, so adopting it would need
@@ -111,7 +111,7 @@ neither a root project nor an import in any script. The real obstacle is unrelat
 `pre-commit install` refuses to run while `core.hooksPath` is set, and this repo sets
 `core.hooksPath` for the ADR-index hook. Whether to resolve that is a live question, and a
 separate one. Likewise, `scripts/` goes unlinted because ADR 005's regime keys enforcement
-off what a skill *declares*, and `scripts/` declares nothing.
+off what a skill *declares*, and `scripts/` does not declare anything.
 
 Duplication is a separate question again. Sharing within a directory is unremarkable.
 `versions.py` holds the version shape that both [`release_notes.py`][] and
@@ -127,8 +127,8 @@ restructuring needs no dependency, so neither option above is what unlocks it.
   hand-written parser approximates someone else's specification, and the failure mode
   changes from "obviously wrong" to "wrong on inputs nobody tried". One half survives.
   `validate_manifests.py` substring-matches `.github/workflows/pr.yml` instead of parsing
-  it, a blindness ADR 006 recorded knowingly. Whether that blindness causes a miss in
-  practice is still the live trigger.
+  it, a loss of precision that ADR 006 recorded knowingly. Whether that loss causes a miss
+  in practice is still the live trigger.
 - ~~The frontmatter parser gains a third copy, or the two copies disagree on input both must
   handle.~~ **Fired and discharged by ADR 011**, which replaced both copies with one shared
   module. The general form survives: a second site that hand-parses the same grammar is the
@@ -137,26 +137,26 @@ restructuring needs no dependency, so neither option above is what unlocks it.
 ## Consequences
 
 `scripts/` sits outside the lint, format, and type-check layer that ADRs 005 and 006
-built. CI runs this code, but nothing checks it, though it is the code that enforces
+built. CI runs this code, but the code is not checked, though it is the code that enforces
 everything else. The only tests are `scripts/ci`'s, and they use `unittest` where the rest
 of the repo uses `pytest`. Their `discover -s scripts/ci -t scripts/ci` invocation exists
 only because there is no package. `scripts/adr` has no tests. Only CI's diff of the index
 it regenerates covers it. That gap is the largest cost here, larger than any duplicated
-parser, and this decision does not stand in the way of closing it.
+parser, and this decision does not prevent closing it.
 
-Each script's docstring names the constraint and cites this ADR, so a developer meets it
+Each script's docstring notes the constraint and cites this ADR, so a developer meets it
 at the point of temptation, not only here.
 
 ## Revisit watch
 
-The constraint still shapes design at one remove, as the Risks above anticipated. When
-ADR 013 needed a `scope` matcher, nobody considered one with a dependency. So at the next
-change under `scripts/`, however small, ask both questions again:
+The constraint still shapes design indirectly, as the Risks above anticipated. When ADR
+013 needed a `scope` matcher, a matcher with a dependency was not considered. So at the
+next change under `scripts/`, however small, ask both questions again:
 
 1. Is anything under `scripts/` approximating a grammar, such as a glob, a semver range, a
    TOML subset, or a path spec, instead of parsing it?
 2. Has the workflow substring-match in `validate_manifests.py` caused a miss in practice?
-   That is the trigger's second clause, and nobody has tested it.
+   That is the trigger's second clause, and it has not been tested.
 
 If either answer is yes, this decision is due a revisit. ADR 011's amendment banner is the
 precedent for recording one.
@@ -168,22 +168,23 @@ precedent for recording one.
   one would mean hand-parsing a grammar the repo does not define. That was false, because
   `fnmatch` is standard library. The draft dropped the justification, and ADR 013 now
   rests on its own reasons.
-- 2026-09-03: question 1 **fired**. Question 2 still answers no. The trigger reads "a second
-  script hand-parses a grammar this repo does not define", and the first such script is
-  `validate_manifests.py`'s substring match. The second is `scripts/frontmatter.py`. The
-  Decision section counts flat frontmatter as a grammar this repo defines, and for ADR
-  frontmatter that was never wholly true. GitHub renders the block through a real YAML
-  parser, as ADR 027's summary found the hard way. [`adr.py`][]'s `yaml_hazard()` now
-  refuses values that parser would misread. That is recognise-and-reject, which the
-  2026-08-10 entry ruled is not parsing. But `scope`'s grammar is this repo's own
-  invention, so rejecting there is definitional. `RE_YAML_INDICATOR`'s character class,
-  by contrast, is a hand-written approximation of someone else's plain-scalar rules, wrong
-  on exactly the inputs nobody tried. The packaged skill could take PyYAML on its own. But
-  `scripts/` reaches the parser by symlink and would import PyYAML too, which this decision
-  forbids. The answer this decision prescribes is a root project, and the monorepo backlog
-  item this repository carried at the time went on to become ADR 031. No amendment banner
-  yet. ADR 011's precedent names the amending ADR, and none exists until that analysis
-  lands, so this decision stays in force as written.
+- 2026-09-03: question 1 **fired**. Question 2 still answers no. The trigger reads "a
+  second script hand-parses a grammar this repo does not define", and the first such
+  script is `validate_manifests.py`'s substring match. The second is
+  `scripts/frontmatter.py`. The Decision section counts flat frontmatter as a grammar this
+  repo defines, and for ADR frontmatter that was never fully true. GitHub renders the
+  block through a real YAML parser, as ADR 027's summary found the hard way.
+  [`adr.py`][]'s `yaml_hazard()` now refuses values that would be misread by that parser.
+  That is recognise-and-reject, which the 2026-08-10 entry ruled is not parsing. But
+  `scope`'s grammar is this repo's own invention, so rejecting there is definitional.
+  `RE_YAML_INDICATOR`'s character class, by contrast, is a hand-written approximation of
+  someone else's plain-scalar rules, wrong on exactly the inputs nobody tried. The
+  packaged skill could take PyYAML on its own. But `scripts/` reaches the parser by
+  symlink and would import PyYAML too, which this decision forbids. The answer prescribed
+  by this decision is a root project, and the monorepo backlog item this repository
+  carried at the time went on to become ADR 031. No amendment banner yet. ADR 011's
+  precedent identifies the amending ADR, and none exists until that analysis lands, so
+  this decision stays in force as written.
 - 2026-09-05: discharged by ADR 031, which built the root project this decision reserved
   for the trigger above. `scripts/` is now a uv workspace member, resolved against a shared
   root `uv.lock`. ADR 031 leaves `scripts/frontmatter.py` itself untouched. It answers only

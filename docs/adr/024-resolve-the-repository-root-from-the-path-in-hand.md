@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-09-02
 scope: [.agents/rules/testing.md, skills/writing-adrs/]
-summary: A script that acts on the caller's tree resolves its root from the path in hand — an explicit --repo-root, else the nearest ancestor of the touched file or the hook's cwd holding a managed docs/adr/INDEX.md, else the nearest .git — never from the tree it ships in, with the launch directory read only by the hook's cheap gate.
+summary: A script that acts on the caller's tree resolves its root from the path in hand — an explicit `--repo-root`, else the nearest ancestor of the touched file or the hook's `cwd` holding a managed `docs/adr/INDEX.md`, else the nearest `.git` — never from the tree it ships in, with the launch directory read only by the hook's cheap gate.
 revisit-when: A consumer needs the ADR directory somewhere other than docs/adr/, or silence for a path under no managed root stops being acceptable.
 ---
 
@@ -11,10 +11,10 @@ revisit-when: A consumer needs the ADR directory somewhere other than docs/adr/,
 ## Context
 
 [ADR 016][] anchors every script under `scripts/` to `__file__`, so a script given no path
-acts on the tree it ships in. ADR 016's revisit trigger is "a script must resolve a path it
-was given no argument for against whichever checkout the caller is standing in". The tool
-[ADR 022][] ships is exactly that script. It lives in a plugin cache and acts on a
-consumer's repository, so the tree it ships in is never the one it should touch.
+acts on the tree it ships in. ADR 016's revisit trigger is "a script must resolve a path
+it was given no argument for against whichever checkout the caller is standing in". The
+tool that [ADR 022][] ships is exactly that script. It lives in a plugin cache and acts on
+a consumer's repository, so the tree it ships in is never its target.
 
 The obvious anchor for a hook is `CLAUDE_PROJECT_DIR`, the directory the session launched
 in. A worktree is never that directory, wherever the worktree lives. The
@@ -48,19 +48,20 @@ The tool picks the root in this order:
    creates the corpus at the repository root, not beside the caller.
 4. The working directory.
 
-The innermost managed corpus wins. The walk stops at the first `.git`, so a submodule is
-its own root. A path under no managed root binds nothing, and the tool says nothing.
+The tool uses the innermost managed corpus. The walk stops at the first `.git`, so a
+submodule is its own root. A path under no managed root has no binding decisions, and the
+tool stays silent.
 
 **Pros:** The resolution is right in a worktree, in the launch directory, and from a
 shell. The managed header also works as the gate, so the tool never touches an unmanaged
 `docs/adr/`. **Cons:** Each event costs a few `stat` calls, bounded by depth. Where a
 `Bash` command names paths under two managed roots, [ADR 025][]'s injection covers each
-root. [ADR 026][]'s check runs for every root that a file tool wrote an ADR under, and for
-the root of `cwd`. **Risks:** The `cwd` fallback is the working-directory dependence that
-[ADR 015][] and 016 rejected. `--repo-root` is the explicit argument that 016 reaffirmed
-rejecting, because its obvious value is `$(pwd)`. This ADR accepts both because the tree
-the tool ships in is never the target. The tool reaches the fallback only where no managed
-corpus and no `.git` lie above the path.
+root. [ADR 026][]'s check runs for every root under which a file tool wrote an ADR, and
+for the root of `cwd`. **Risks:** The `cwd` fallback is the working-directory dependence
+rejected by [ADR 015][] and 016. `--repo-root` is the explicit argument that 016
+reaffirmed rejecting, because its obvious value is `$(pwd)`. This ADR accepts both because
+the tree the tool ships in is never the target. The tool reaches the fallback only where
+no managed corpus and no `.git` lie above the path.
 
 ### Option 3: Anchor to `CLAUDE_PROJECT_DIR`
 
@@ -77,10 +78,10 @@ anchor has nothing to anchor. The caller's tree is the only candidate, and the p
 says most precisely which caller. `CLAUDE_PROJECT_DIR` stays in the hook's shell gate as a
 cheap first test beside `cwd`. Per-path resolution applies once the gate passes.
 
-This ADR answers the condition ADR 016's trigger waited on, with a rule for scripts outside
-`scripts/`. It also reverses 016's claim that every script anchors to `__file__`. [ADR 027][]
-therefore restates 016 by the tree a script acts on and supersedes it. This ADR is the
-caller's-tree half of that rule.
+This ADR answers the condition of ADR 016's trigger, with a rule for scripts outside
+`scripts/`. It also reverses 016's claim that every script anchors to `__file__`.
+[ADR 027][] therefore restates 016 by the tree a script acts on and supersedes it. This
+ADR is the caller's-tree half of that rule.
 
 ## Consequences
 
@@ -90,7 +91,7 @@ caller's-tree half of that rule.
   `cd` into it. The shell gate cannot see the touched path, because that path arrives on
   stdin.
 - `testing.md` gains the third shape in prose. A module that resolves from the caller's
-  path owes tests that resolution follows the path given and never the module's location.
+  path needs tests that resolution follows the path given and never the module's location.
   These replace the anchor tests. The change also lifts into the rule the
   ships-with-the-module form that `nz-english` already uses, and closes the backlog item
   that asked for it.

@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-09-03
 scope: [.agents/rules/testing.md, scripts/, skills/]
-summary: Anchor each path a script resolves to the tree that path acts on — a file the script ships with resolves from __file__, a target in the caller's tree from the path in hand or the working directory; no anchor is the rule for every path, which is what ADR 016 claimed.
+summary: Anchor each path that a script resolves to the tree that path acts on — a file the script ships with resolves from `__file__`, and a target in the caller's tree resolves from the path in hand or the working directory; no anchor is the rule for every path, which is what ADR 016 claimed.
 revisit-when: A script needs a default path into a tree that is neither the one it ships in nor the caller's, so neither anchor names it.
 ---
 
@@ -11,24 +11,25 @@ revisit-when: A script needs a default path into a tree that is neither the one 
 ## Context
 
 [ADR 016][] anchored every script's default paths to `__file__`, "with no exception", so a
-script given no path acts on the tree it ships in. ADR 016 set one revisit trigger: a script
-that must resolve a path it was given no argument for against the caller's checkout.
-[ADR 024][] met that condition. The `writing-adrs` tool ships in a plugin cache and acts on
-a consumer's tree, so it resolves its root from the path in hand. ADR 024 recorded this as
-a discharge and left 016 in force.
+script given no path acts on the tree it ships in. ADR 016 set one revisit trigger: a
+script that must resolve, against the caller's checkout, a path for which it was given no
+argument. [ADR 024][] met that condition. The `writing-adrs` tool ships in a plugin cache
+and acts on a consumer's tree, so it resolves its root from the path in hand. ADR 024
+recorded this as a discharge and left 016 in force.
 
 Review of the pull request that carried both ADRs ([#53][]) found the result
 contradictory. Two decisions were in force: one said every script anchors to `__file__`,
-and the other said a class of script must not. [`writing-adrs`][] already draws the line
-that this classification crossed. A decision that *answers* a condition discharges the
-trigger, and a decision that *reverses* the older decision supersedes it. 024 reverses
-016's universal claim for one class of script.
+and the other said a class of script must not. This classification contradicted a
+distinction already made by [`writing-adrs`][]. A decision that *answers* a condition
+discharges the trigger, and a decision that *reverses* the older decision supersedes it.
+024 reverses 016's universal claim for one class of script.
 
-Two scripts already resolve paths of both kinds. [`scan.py`][] anchors its bundled fixtures
-to `__file__`, as [ADR 003][] requires of every file a skill ships with. It sweeps the
-paths it is given, and defaults to the working directory the person typed in.
+Two scripts already resolve paths of both kinds. [`scan.py`][] anchors its bundled
+fixtures to `__file__`, as [ADR 003][] requires of every file shipped with a skill. It
+sweeps the paths it is given, and defaults to the working directory the person typed in.
 [`mutate.py`][] takes its target file as a required argument, and runs its test command in
-the working directory, which 016 named as deliberate. Neither is a script of one kind.
+the working directory, which 016 identified as deliberate. Neither is a script of one
+kind.
 
 ## Options
 
@@ -49,8 +50,8 @@ cannot tell which rule binds a script they are about to write.
 
 One rule applies per path rather than per script:
 
-- A file the script ships with, such as a fixture, a table, or a sibling module, resolves
-  from `__file__`. ADR 003 already settles this for skills.
+- A file shipped with the script, such as a fixture, a table, or a sibling module,
+  resolves from `__file__`. ADR 003 already settles this for skills.
 - A target in the caller's tree resolves from the path in hand. Where a person ran the tool
   with no path, it resolves from the working directory. 024 sets this out.
 
@@ -59,13 +60,13 @@ are of the first kind, and 016's mechanics stand for them unchanged. `mutate.py`
 test command runs in the working directory by design, which is the second kind. That
 command is why the rule applies per path.
 
-**Pros:** The rule names the question a script's author answers for each default path,
-and each answer keeps the mechanics its ADR already argued. It fits the two scripts that
-mix kinds.
+**Pros:** The rule states the question that a script's author answers for each default
+path, and each answer keeps the mechanics already argued by its ADR. It fits the two
+scripts that mix kinds.
 **Cons:** Location becomes a heuristic rather than the rule: `scripts/` is where own-tree
 scripts live today. A reader has to ask the question instead of reading the directory.
-**Risks:** A path into a third tree, such as a repository the caller names, has no anchor
-here and stays an argument. A script that needs a default for one is the revisit
+**Risks:** A path into a third tree, such as a repository named by the caller, has no
+anchor here and stays an argument. A script that needs a default for one is the revisit
 condition.
 
 ### Option 3: Widen 024 to cover `scripts/` and supersede 016 with it
@@ -91,8 +92,8 @@ than leaving them in a superseded file:
 - Every function below the anchor in the call chain, entry points included, requires the root
   rather than defaulting it. A test therefore injects a fixture root, and cannot reach the
   real repository by omitting one.
-- Path constants stay repo-relative and are joined to the root where they are read, so
-  messages name a path a reader can act on.
+- Path constants stay repo-relative and are joined to the root where they are read, so a
+  reader can act on the path in a message.
 
 The discharge that 024 recorded on 016 was the wrong classification, and this ADR
 withdraws it. A reversal supersedes, and a discharge on a superseded ADR is dead metadata.
@@ -101,10 +102,10 @@ contradicts a claim in the older ADR is then recognised as a partial supersessio
 
 ## Consequences
 
-- 016 is `Superseded` by this ADR and loses its `revisit-discharged-by`. The struck-through
-  trigger in its body names this ADR.
-- 024's Decision no longer claims to discharge 016. It answers the condition 016 waited
-  on, and this ADR carries the supersession.
+- 016 is `Superseded` by this ADR and loses its `revisit-discharged-by`. The
+  struck-through trigger in its body cites this ADR.
+- 024's Decision no longer claims to discharge 016. It answers the condition of 016's
+  trigger, and this ADR carries the supersession.
 - Code and rule citations of ADR 016 now cite this ADR. They sit in `scripts/ci/` and in
   `.agents/rules/testing.md`, which already states both stances. A citation left pointing
   at 016 still resolves through its `superseded-by`.

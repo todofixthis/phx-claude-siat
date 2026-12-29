@@ -10,19 +10,19 @@ revisit-when: A second plugin joins the marketplace.
 
 ## Context
 
-`.claude-plugin/marketplace.json` is the catalogue a user adds before installing.
-[ADR 001][] keeps it beside the plugin manifest, and already records the trigger
-"revisit when a second plugin joins the marketplace". [ADR 010][] pins every entry's
-`source` to this repository at `main`. [`validate_manifests.py`][] enforces both. It
-checks that each entry is versionless and correctly pinned, and that some entry names
-what `plugin.json` declares. But nothing limited how many entries there were.
+`.claude-plugin/marketplace.json` is the catalogue a user adds before installing. [ADR
+001][] keeps it beside the plugin manifest, and already records the trigger "revisit
+when a second plugin joins the marketplace". [ADR 010][] pins every entry's `source` to
+this repository at `main`. [`validate_manifests.py`][] enforces both. It checks that
+each entry is versionless and correctly pinned, and that some entry identifies what
+`plugin.json` declares. But the number of entries was not limited.
 
 Because of ADR 010's pin, a second entry cannot come from anywhere else. It is either
 another plugin released from this repository, or a duplicate of the one already there.
 The rest of the repo assumes neither exists. `plugin.json` carries the single version
-the release flow bumps, `CHANGELOG.md` holds one entry per release, and a tag names one
-version. A second entry passes every check and leaves all of that ambiguous, because
-nothing would say which plugin a release was of.
+bumped by the release flow, `CHANGELOG.md` holds one entry per release, and a tag
+identifies one version. A second entry passes every check and leaves all of that
+ambiguous, because nothing would say which plugin a release was of.
 
 ## Options
 
@@ -30,16 +30,16 @@ nothing would say which plugin a release was of.
 
 **Pros:** No code to write, and tooling written before anyone meant to add a plugin
 does not stop a maintainer who adds one.
-**Cons:** A catalogue the release flow cannot serve passes the gate. The mismatch then
-surfaces at the next release, not at the edit that caused it.
+**Cons:** A catalogue that cannot be served by the release flow passes the gate. The
+mismatch then surfaces at the next release, not at the edit that caused it.
 **Risks:** ADR 001's revisit trigger stays a sentence someone has to remember, in an
-ADR that the breaking edit gives no reason to open. [ADR 006][] named the same gap for
-skill tooling, and here it sits in the file ADR 010 pinned.
+ADR that the breaking edit gives no reason to open. [ADR 006][] identified the same gap
+for skill tooling, and here it sits in the file pinned by ADR 010.
 
 ### Option 2: Reject a catalogue holding more than one entry (Accepted)
 
 **Pros:** The check that already reads the catalogue asserts what the release flow
-assumes about it, and the failure names the ADR to reopen.
+assumes about it, and the failure identifies the ADR to reopen.
 **Cons:** Adding a second plugin means editing this check as well as the manifest.
 **Risks:** Someone may read the check as a ban, not a checkpoint, and work around it.
 The error message reduces that risk by saying which change the failure asks for.
@@ -48,8 +48,8 @@ The error message reduces that risk by saying which change the failure asks for.
 
 **Pros:** A second plugin needs no decision, because versioning, the changelog, and
 tagging already carry one per plugin.
-**Cons:** It rebuilds the release flow, the changelog format, and the tag scheme for
-a plugin nobody has proposed.
+**Cons:** It rebuilds the release flow, the changelog format, and the tag scheme for a
+plugin that has not been proposed.
 **Risks:** Designers would build the generalised flow against a guess at the second
 plugin, so it is likelier to be wrong than to be missing.
 
@@ -61,8 +61,8 @@ every existing install is offered. ADR 001 already asks for that decision. What 
 missing was anything that stops the edit landing without it. ADR 006 applied the same
 reasoning to skill tooling, and ADR 010 to the `source` pin.
 
-Option 3 builds ahead for a plugin nobody has proposed. Whatever it guessed would still
-need this decision, only earlier and with less to go on.
+Option 3 builds ahead for a plugin that has not been proposed. Whatever it guessed
+would still need this decision, only earlier and with less to go on.
 
 The check counts entries, not distinct plugin names. Under ADR 010's pin, the two
 counts differ only when the catalogue duplicates an entry, and a duplicate is a fault

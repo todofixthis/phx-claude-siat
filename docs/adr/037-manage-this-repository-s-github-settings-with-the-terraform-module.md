@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-12-12
 scope: [.agents/skills/releasing/SKILL.md, .github/workflows/release.yml, .gitignore, AGENTS.md, docs/release-automation.md, infra/, renovate.json]
-summary: Provision this repository's GitHub settings, its rulesets and the release App's develop bypass included, through the todofixthis Terraform module from infra/github/, planned and applied by hand from the maintainer's machine with local state, and never changed outside Terraform (the UI, gh or the API); CI neither plans nor validates infra/, rather than running a credentialed plan or a validate job.
+summary: Provision this repository's GitHub settings, its rulesets and the release App's develop bypass included, through the todofixthis Terraform module from `infra/github/`, planned and applied by hand from the maintainer's machine with local state, and never changed outside Terraform (the UI, `gh` or the API); CI neither plans nor validates `infra/`, rather than running a credentialed plan or a validate job.
 revisit-when: A second person or machine needs to plan or apply; a change to infra/github/, a Renovate module or provider update included, merges without a plan; the module can no longer express a setting this repository's release automation needs.
 ---
 
@@ -11,14 +11,15 @@ revisit-when: A second person or machine needs to plan or apply; a change to inf
 ## Context
 
 Until this decision, this repository's GitHub settings were hand-made. The maintainer built
-its three rulesets from [`release-automation.md`][]: `trunk-develop`, which the Admin role
-and the release App bypass, `trunk-main` with no bypass, and a tag ruleset. [ADR 009][]
-records that nothing verified the develop bypass was still in force, so the runbook and the
-live ruleset could drift, and the symptom would be a push refused mid-release.
+its three rulesets from [`release-automation.md`][]: `trunk-develop` with a bypass for the
+Admin role and the release App, `trunk-main` with no bypass, and a tag ruleset.
+[ADR 009][] records that the develop bypass was not verified to be still in force, so the
+runbook and the live ruleset could drift, and the symptom would be a push refused
+mid-release.
 
 The other todofixthis public repositories take their settings from the
 [todofixthis Terraform module][module]. Until v1.3.0 the module could not express the
-release App's bypass, and adopting it would have removed that bypass. v1.3.0 added
+release App's bypass, so adopting the module would have removed that bypass. v1.3.0 added
 `develop_bypass_app_ids` for this case ([module ADR 009][]).
 
 On 2026-12-12, a plan of the module against the live repository differed in two places.
@@ -36,8 +37,8 @@ They differ in what CI does with it.
 Keep configuring the repository by hand from `release-automation.md`.
 
 **Pros:** No Terraform state to keep.
-**Cons:** Nothing detects drift, and a change made in the UI leaves no record.
-**Risks:** The develop bypass disappears unseen and the next release's back-merge fails.
+**Cons:** Drift is not detected, and a change made in the UI does not leave a record.
+**Risks:** The develop bypass disappears unseen, so the next release's back-merge fails.
 
 ### Option 2: Plan and apply by hand, with no CI check (Accepted)
 
@@ -46,8 +47,8 @@ release App's ID in `develop_bypass_app_ids`. State lives on the maintainer's ma
 maintainer plans an infra PR before it merges, and applies from `develop` after.
 
 **Pros:** No credential or state outside the maintainer's machine.
-**Cons:** An infra-only PR runs no infra check, so `gate` passes it. That departs from
-[ADR 005][], which makes CI the enforcement layer, for one directory.
+**Cons:** An infra-only PR does not run an infra check, so `gate` passes it. This option
+departs from [ADR 005][], which makes CI the enforcement layer, for one directory.
 **Risks:** A plan skipped before a merge lets the next apply change more than its PR
 showed.
 
@@ -79,13 +80,13 @@ Option 2. The plan the maintainer runs before each merge already runs `init` and
 syntax and not the change. Option 4 enforces the plan, but at the cost of state and a
 credential outside the maintainer's machine, to protect a repository with one maintainer.
 The module repository's own CI-matched plan comment would enforce it without a credential,
-but [module ADR 007][] keeps that script to the module repository. Every repository the
-module manages plans by hand.
+but [module ADR 007][] keeps that script to the module repository. Every repository managed
+by the module plans by hand.
 
-This bends ADR 005 further than ADR 009 did. ADR 009 kept a CI check before release, where
-nothing in CI checks `infra/`. The bend is acceptable because a change under `infra/`
-alters nothing a user installs, and a person reviews every plan. If plans start being
-skipped, Option 3 is the first remedy.
+This decision departs from ADR 005 further than ADR 009 did. ADR 009 kept a CI check
+before release, where CI does not check `infra/`. The departure is acceptable because a
+change under `infra/` does not alter anything installed by a user, and a person reviews
+every plan. If plans start being skipped, Option 3 is the first remedy.
 
 ## Consequences
 

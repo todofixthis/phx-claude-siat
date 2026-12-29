@@ -2,7 +2,7 @@
 status: Superseded
 date: 2026-08-15
 scope: [.agents/rules/testing.md, scripts/]
-summary: Anchor every script's default paths to `__file__`, read that anchor only on the `__main__` line, and require a `repo_root` everywhere below it — so tests inject a fixture root and never chdir, and a script given no path acts on the tree it ships in.
+summary: Anchor every script's default paths to `__file__`, read that anchor only on the `__main__` line, and require a `repo_root` everywhere below it — so tests inject a fixture root and never `chdir`, and a script given no path acts on the tree it ships in.
 revisit-when: A script must resolve a path it was given no argument for against whichever checkout the caller is standing in, rather than against the one it ships inside.
 superseded-by: 27
 ---
@@ -14,7 +14,7 @@ superseded-by: 27
 [ADR 015][] anchored a script's default paths to `__file__` where those paths are
 injectable parameters. Where they are module-level constants that the tests `chdir`
 around, it left them relative to the working directory. Its discriminator was **whether a
-test can inject a fixture path**. Three things ADR 015 did not weigh make that
+test can inject a fixture path**. Three things that ADR 015 did not weigh make that
 discriminator unsound.
 
 Its two categories do not partition the modules. [`release_notes.py`][] holds two
@@ -29,19 +29,20 @@ ADR 015 rejected its Option 3, anchor everything, on a cost it never checked: th
 them, because a single `chdir` currently redirects all five. That cost is avoidable, so
 ADR 015 ranked the option last against an obstacle that need not exist.
 
-What is left separates the modules by no property they have, only by which test shape each
-acquired first. That describes the repository at one moment. It is not a rule a later
-author can apply, because their tests do not exist yet.
+What is left does not separate the modules by any property they have, only by which test
+shape each acquired first. That describes the repository at one moment. A later author
+cannot apply it as a rule, because their tests do not exist yet.
 
 ## Options
 
 Every option below agrees that a script should act on the tree it ships inside, not on
-whichever tree the caller is standing in. That is ADR 015's finding, and none of the
-options reopens it. They differ over whether the rule carries an exception.
+whichever tree the caller is standing in. That is ADR 015's finding, and the options do
+not reopen it. They differ over whether the rule has an exception.
 
 ### Option 1: Do nothing
 
-ADR 015 stands as written, `release_notes` goes on breaching it, and nobody notices.
+ADR 015 stands as written, `release_notes` goes on breaching it, and the breach goes
+unnoticed.
 
 **Pros:** No change to three modules and their tests, and every test can still `chdir`
 into a fixture.
@@ -56,15 +57,15 @@ Each module defines `REPO_ROOT` from `__file__` and reads it on the `__main__` l
 Every function below that line requires a `repo_root`, holds its path constants
 repo-relative, and joins the two at the call that touches the filesystem.
 
-**Pros:** One form, so an author has nothing to read before placing a new script. Nothing
-has a default, entry points included, so a test that omits its fixture root raises
-`TypeError` instead of passing while it reads the real repository. `validate_manifests`
-gains one parameter per check, not five per test.
+**Pros:** One form, so an author has nothing to read before placing a new script. Every
+function requires its `repo_root`, entry points included, so a test that omits its fixture
+root raises `TypeError` instead of passing while it reads the real repository.
+`validate_manifests` gains one parameter per check, not five per test.
 **Cons:** Three modules and their tests change together. Keeping constants repo-relative
 and joining them at use is a second convention, and it exists only to keep error messages
 readable.
 **Risks:** A check that builds a `Path` inline instead of joining it to `repo_root`
-reintroduces the working-directory dependence, and nothing reports it.
+reintroduces the working-directory dependence, and the dependence is not reported.
 
 ### Option 3: Keep ADR 015's discriminator and exempt `release_notes`
 
@@ -92,28 +93,29 @@ now gives those tests the property they used to get from a `chdir`, so nobody ha
 remember anything.
 
 Path constants stay repo-relative, and the code joins them where it reads them, so every
-message names a path a reader can act on. Absolute paths would leak a temporary directory
-into test failures and a container path into CI. And `check_skill_tooling` matches a skill
-directory against the workflow's text, where only the repo-relative form appears.
+message identifies a path a reader can act on. Absolute paths would leak a temporary
+directory into test failures and a container path into CI. And `check_skill_tooling`
+matches a skill directory against the workflow's text, where only the repo-relative form
+appears.
 
-[`mutate.py`][] is not an exception to any of this. It resolves no default path. It takes
-its target as a required `--file`, and it runs its test command in the caller's tree
-deliberately, because the two must name the same checkout. An argument the caller must
-supply is not the failure this decision prevents, ~~which is why the revisit trigger names a
-path *no* argument was given for~~. [ADR 024][] met that trigger: the shipped ADR tool is
-the script it describes, and resolves its root from the caller's path, not from the tree it
-ships in. [ADR 027][] restates this decision by the tree a script acts on, and supersedes
-it.
+[`mutate.py`][] is not an exception to any of this. It does not resolve a default path. It
+takes its target as a required `--file`, and it runs its test command in the caller's tree
+deliberately, because the two must refer to the same checkout. An argument the caller must
+supply is not the failure prevented by this decision, ~~which is why the revisit trigger
+names a path *no* argument was given for~~. [ADR 024][] met that trigger: the shipped ADR
+tool is the script it describes, and resolves its root from the caller's path, not from
+the tree it ships in. [ADR 027][] restates this decision by the tree a script acts on, and
+supersedes it.
 
 ADR 015 rejected an explicit `--repo-root` on every script. This correction leaves that
-option untouched, and it stays rejected for the reason ADR 015 gave: the obvious way to
-supply the value is `$(pwd)`, which restores the working-directory dependence and makes it
-look deliberate.
+option untouched, and it stays rejected for the reason given by ADR 015: the obvious way
+to supply the value is `$(pwd)`, which restores the working-directory dependence and makes
+it look deliberate.
 
 Keep `Path(__file__).resolve()`. ADR 015 justified it by this repository's `CLAUDE.md` and
-`.claude` symlinks, and that justification is wrong twice over. The surviving links all
-point inside the tree and change nothing about where the root resolves, and `.claude` is
-no longer a symlink at all. `resolve()` is worth keeping for a checkout reached through a
+`.claude` symlinks, and that justification is wrong in two ways. The surviving links all
+point inside the tree and do not change where the root resolves, and `.claude` is no
+longer a symlink at all. `resolve()` is worth keeping for a checkout reached through a
 symlinked parent, where an unresolved anchor and a caller's resolved path compare unequal.
 
 ## Consequences
@@ -124,17 +126,17 @@ symlinked parent, where an unresolved anchor and a caller's resolved path compar
   assertion existed because a lost `chdir` let a positive test pass against the real
   repository. `test_release_notes.py` loses two more. Each test module gains a fixture
   root instead.
-- [`adr.py`][] was already anchored, but it defaulted its root in every signature that took
-  one and held its `docs/adr` constant pre-joined. It now defaults in none, and that
-  constant is repo-relative like the rest.
-- No call site changes. The hook, three CI jobs, and the release skill all invoke these
-  modules as `python3 -m scripts.<area>.<name>` and pass no paths. That invocation is the
-  one whose behaviour this decision fixes.
-- Nothing enforces the anchoring, exactly as ADR 015 recorded. ADR 015 left two things
+- [`adr.py`][] was already anchored, but it defaulted its root in every signature that
+  took one and held its `docs/adr` constant pre-joined. It no longer defaults its root in
+  any signature, and that constant is repo-relative like the rest.
+- Call sites do not change. The hook, three CI jobs, and the release skill all invoke
+  these modules as `python3 -m scripts.<area>.<name>` and do not pass paths. This decision
+  fixes the behaviour of that invocation.
+- The anchoring is not enforced, exactly as ADR 015 recorded. ADR 015 left two things
   unenforced. This decision removes the second, which side a module sits on, and leaves
   the first.
-- A script that must read the caller's tree now needs an argument saying so, not a default
-  nobody declared.
+- A script that must read the caller's tree now needs an argument saying so, not an
+  undeclared default.
 
 [ADR 015]: 015-anchor-default-paths-to-the-module.md
 [`.agents/rules/testing.md`]: ../../.agents/rules/testing.md

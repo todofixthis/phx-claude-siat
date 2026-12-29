@@ -2,7 +2,7 @@
 status: Superseded
 date: 2026-09-02
 scope: [.claude-plugin/, .githooks/pre-commit, .github/workflows/pr.yml, hooks/, skills/writing-adrs/]
-summary: Ship the ADR generator, index and scope checks as a stdlib tool beside the writing-adrs skill, wired to sessions by hooks the phx plugin declares — not a standalone plugin, and not hooks declared in the skill's frontmatter alone.
+summary: Ship the ADR generator, index and scope checks as a stdlib tool beside the writing-adrs skill, wired to sessions through hooks declared by the phx plugin — not a standalone plugin, and not hooks declared in the skill's frontmatter alone.
 revisit-when: A consumer needs the skills without the hooks and Claude Code offers no per-hook opt-out, or a hook needs more than a POSIX shell and python3 to run, or a hook event's median cost is measured above 100 ms on this repository's corpus.
 superseded-by: 34
 ---
@@ -15,11 +15,11 @@ superseded-by: 34
 reverse lookup from a path to the decisions binding it. It tells a consumer to port the
 reference implementation, [`adr.py`][] with its parser and tests, and to strip the
 [`pre-commit`][] wiring that runs it here. Every consumer that wants the checks builds them
-again. A consumer that does not gets a skill whose rules nothing enforces. The reverse
-lookup, the half of [ADR 013][] that reaches a reader who did not go looking, runs on no
-consumer at all.
+again. A consumer that does not gets a skill whose rules are not enforced. The reverse
+lookup, the half of [ADR 013][] that reaches a reader who did not go looking, does not run
+on any consumer at all.
 
-ADR 013 accepted two tensions on that basis, and named the remedy for both as a system
+ADR 013 accepted two tensions on that basis, and identified the remedy for both as a system
 "with its own hooks, tools and state" rather than a different keying. [ADR 021][] weighed
 converting the skill into a standalone plugin with session hooks, and deferred it because
 there was "no hook infrastructure to build on" and no use case beyond one. The maintainer
@@ -76,17 +76,17 @@ version pin between them and this repository's `main`.
 
 #### Sub-question: how a consumer's CI reaches the tool
 
-The plugin cache is on no CI runner. The skill gains a `pyproject.toml` for its dev
-toolchain, as `nz-english` has, with a `phx-adr` entry point and a build backend. A
-consumer then runs this command:
+The plugin cache is not on any CI runner. The skill gains a `pyproject.toml` for its dev
+toolchain, as `nz-english` has, with a `phx-adr` entry point and a build backend. A consumer
+then runs this command:
 
 `uvx --from
 'git+https://github.com/todofixthis/phx-claude-siat@<tag>#subdirectory=skills/writing-adrs'
 phx-adr check`
 
-The tool itself stays standard library. The backend packages it and installs nothing into
-it. A session tracks `main` ([ADR 010][]) while CI pins a tag, so the two can run different
-versions of the tool until the consumer bumps the tag.
+The tool itself stays standard library. The backend packages it but does not install
+anything into it. A session tracks `main` ([ADR 010][]) while CI pins a tag, so the two can
+run different versions of the tool until the consumer bumps the tag.
 
 ### Option 3: A standalone plugin
 
@@ -108,11 +108,11 @@ for the session.
 skill has been used in the session.
 **Cons:** An agent editing a bound file in a session that never invoked the skill receives
 nothing. That agent is the whole point.
-**Risks:** Delivery that depends on the skill having fired looks like delivery, and is not.
+**Risks:** Delivery that depends on the skill having fired looks like delivery, but is not.
 
 ## Decision
 
-Option 2. For consumers, the gap is reach, and only hooks that the plugin declares reach an
+Option 2. For consumers, the gap is reach, and only hooks declared by the plugin reach an
 agent that has not invoked the skill. ADR 012 rules out Option 3, and the shell gate answers
 Option 3's cost argument. What the gate cannot answer is choice, and that is why the lack of
 a per-hook opt-out is the revisit condition. Option 4 fails the reader the system exists to
@@ -132,7 +132,7 @@ this reading.
 
 - `pr.yml`'s `python` matrix gains `skills/writing-adrs`, the check that [ADR 005][]
   requires of a skill that gains tooling. The `changes` job's `case` arm that selects the
-  matrix names it too, because a matrix leg alone never runs, and the manifest check's
+  matrix lists it too, because a matrix leg alone never runs, and the manifest check's
   substring test would not notice. One step runs the `uvx` recipe against the checkout so
   the recipe cannot rot unnoticed.
 - `hooks/` at the plugin root is a new kind of shipped artefact.
@@ -147,11 +147,10 @@ this reading.
   nag.
 - `AGENTS.md`'s test-run line gains the skill's pytest leg, and the README replaces its
   generator instructions with the tool's instructions and the CI recipe.
-- The skill carries no `allowed-tools` grant. Headless sessions measured on 2026-09-03
-  showed two failures. A skill that carries a grant is denied at invocation. With the
-  invocation allowed, the grant still did not pre-approve the `adr.py` command under either
-  rule form. Each command prompts, as `nz-english`'s commands do, and a backlog item holds
-  the retry.
+- The skill has no `allowed-tools` grant. Headless sessions measured on 2026-09-03 showed
+  two failures. A skill that carries a grant is denied at invocation. With the invocation
+  allowed, the grant still did not pre-approve the `adr.py` command under either rule form.
+  Each command prompts, as `nz-english`'s commands do, and a backlog item holds the retry.
 
 [ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 005]: 005-mirror-declared-tooling-as-pr-checks.md

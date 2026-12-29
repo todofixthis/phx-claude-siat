@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-09-05
 scope: [skills/writing-adrs/adr.py]
-summary: The `for` reverse lookup (`binding()`) also reports a shared ADR number and a heading/filename mismatch, compared by value like `index` does, and never turns either into a refusal.
+summary: The `for` reverse lookup of `adr.py` (`binding()`) also reports a shared ADR number and a mismatch between heading and filename, compared by value as the `index` command does, and never turns either into a refusal.
 revisit-when: The reverse lookup's exit code needs to gate rather than merely advise, or hook.py's per-touch warnings from binding() are measured as noise worth deduping like ADR 026's other findings.
 ---
 
@@ -12,23 +12,24 @@ revisit-when: The reverse lookup's exit code needs to gate rather than merely ad
 
 [ADR 013][]'s `index` command renders the output of [`inspect()`][] into `INDEX.md`.
 `inspect()` checks two number-integrity faults: two ADRs that share a number, and an ADR
-whose heading number disagrees with its filename. `binding()` checks neither, and throws
-away the heading number. `binding()` is the reverse lookup that `for` runs, and that
-[`.githooks/pre-commit`][] runs as an advisory on every staged path. While either fault
-sits on disk, `for` renders it wrongly instead of saying nothing:
+whose heading number disagrees with its filename. `binding()` does not check either fault,
+and discards the heading number. `binding()` is the reverse lookup that `for` runs, and
+that [`.githooks/pre-commit`][] runs as an advisory on every staged path. While either
+fault sits on disk, `for` renders it wrongly instead of staying silent:
 
-- Two ADRs that share a number appear as two decisions, each printed with the number its
-  own filename spells. They do not appear as the one shared decision with a fault to fix.
+- Two ADRs that share a number appear as two decisions, each printed with the number from
+  its own filename. They do not appear as the one shared decision with a fault to fix.
 - An ADR whose heading disagrees with its filename appears with the number from one and
-  the title from the other, naming a decision that does not exist.
+  the title from the other, so the row identifies a decision that does not exist.
 
 `index` fails as soon as any ADR is staged. `pr.yml`'s `adr` job runs on every pull
 request, whatever it touches ([ADR 021][]). Neither fault therefore survives a commit that
 stages an ADR, or a pull request. What goes undetected is the window before either check
 fires: an ADR staged alongside unrelated work, or committed straight to `develop` through
-the bypass ([ADR 009][]). Per ADR 013, `binding()`'s advisory is the one place a reader
-meets a bound decision without going looking. A row that is secretly one decision, or that
-names a decision that does not exist, is the reading that place is least able to give.
+the bypass ([ADR 009][]). According to ADR 013, `binding()`'s advisory is the one place a
+reader meets a bound decision without going looking. A row that is secretly one decision,
+or that names a decision that does not exist, is the reading that place is least able to
+give.
 
 [ADR 025][] has `hook.py`'s `PreToolUse` handler call `binding()` directly, once per agent
 per touched path. Where the fix lives therefore decides whether that live session hook
@@ -41,7 +42,7 @@ gets it too.
 Leave `binding()` checking scope alone, as it does today.
 
 **Pros:** No change to a function that three other callers already depend on.
-**Cons:** The advisory keeps rendering both faults wrongly instead of naming them or
+**Cons:** The advisory keeps rendering both faults wrongly instead of reporting them or
 staying silent.
 **Risks:** A later change to the checks in `inspect()` has no reason to touch `binding()`.
 The two stay divergent by default rather than by decision, as they already were.
@@ -57,8 +58,8 @@ The exit code of `command_for()` is untouched. It returns 0 by convention, becau
 advisory rather than a gate.
 
 **Pros:** The cost is two small helper functions shared with `inspect()`.
-**Cons:** `hook.py`'s `PreToolUse` handler inherits the same stderr warnings, which
-[ADR 026][]'s per-session dedup does not filter.
+**Cons:** `hook.py`'s `PreToolUse` handler inherits the same stderr warnings, and
+[ADR 026][]'s per-session dedup does not filter them.
 
 ### Option 3: Check only in `command_for()`, leaving `binding()` and `hook.py` blind
 
@@ -84,12 +85,13 @@ uninformed, and the point is to fix this once rather than in each caller.
 
 `binding()` reuses the comparison from `inspect()` rather than writing its own. The bug
 this ADR closes is that the two had already diverged once. Writing "by value" a second
-time in a second place would only give the next divergence somewhere new to hide.
+time in a second place would only add a place where the next divergence could go
+unnoticed.
 
 Both faults stay warnings, and `command_for()` keeps exiting 0 whatever it reported. A
-reverse lookup that names a fault and refuses the commit over it would be a gate posing as
-an advisory, and nothing here calls for one. ADR 021's pull-request gate already
-refuses a build over these two faults as soon as an ADR is staged.
+reverse lookup that reports a fault and refuses the commit over it would be a gate
+presented as an advisory, and nothing here calls for one. ADR 021's pull-request gate
+already refuses a build over these two faults as soon as an ADR is staged.
 
 Option 2's Cons raise the noise for `hook.py`, but that noise is not new. The hook already
 prints the existing "could not be read" warning, unfiltered, on every touch of an

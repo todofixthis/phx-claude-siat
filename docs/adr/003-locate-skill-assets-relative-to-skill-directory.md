@@ -21,12 +21,12 @@ skill read it back at run time.
 
 The hook writes the pointer once per session, but the served version can change within a
 session. Installing or bumping the plugin and running `/reload-plugins` registers a new
-version without firing `SessionStart` again. The pointer then names a version that is no
-longer served. We saw this happen. With the plugin bumped to 1.1.1 mid-session,
+version without firing `SessionStart` again. The pointer then identifies a version that
+is no longer served. We saw this happen. With the plugin bumped to 1.1.1 mid-session,
 `phx.root` still read `.../phx/1.1.0`, so the skill text came from 1.1.1 while
-`emoji-seed` ran 1.1.0's code. Nothing reports the failure: both versions run and exit 0.
-Nobody has noticed only because `seed.py` is byte-identical in every version released so
-far.
+`emoji-seed` ran 1.1.0's code. The failure is not reported, because both versions run and
+exit 0. The failure has gone unnoticed only because `seed.py` is byte-identical in every
+version released so far.
 
 ## Options
 
@@ -35,8 +35,8 @@ far.
 **Pros:** No work, and no change to a mechanism that hasn't yet visibly broken.
 **Cons:** Skill text and skill code can come from different versions.
 **Risks:** The first change to `seed.py` makes the drift visible: an old seed script runs
-against new skill instructions. The symptom is output nobody can explain, not a missing
-file, and nothing in it points to the hook that caused it.
+against new skill instructions. The symptom is output that cannot be explained, not a
+missing file, and the output does not point to the hook that caused it.
 
 ### Option 2: Resolve relative to the skill's own directory (Accepted)
 
@@ -45,7 +45,7 @@ Reference bundled files against the base directory Claude reports when the skill
 **Pros:** The base directory is always the served copy, so text and assets can't
 disagree.
 **Cons:** Resolution depends on the agent substituting a path it was told, not reading
-one from a file. That is a weaker guarantee.
+one from a file. A substituted path is a weaker guarantee.
 **Risks:** `creative-commits` runs in a small-model subagent, which learns the base
 directory only by loading the skill itself. Copies of the skill sit at several guessable
 paths, so a wrong substitution can still land on a real directory.
@@ -56,8 +56,8 @@ Write `phx.root` again from more hook events, so that it tracks the served versi
 closely.
 
 **Pros:** Keeps a file-based mechanism that doesn't depend on the agent handling a path.
-**Cons:** No hook event means "the plugin version changed", so any refresh only
-approximates it.
+**Cons:** There is no hook event that means "the plugin version changed", so any refresh
+only approximates it.
 **Risks:** The drift that remains is rarer, and so harder to trace to its cause.
 
 ### Option 4: Publish the seed tool and invoke it by name
@@ -81,10 +81,10 @@ fact is a chance for the copies to disagree, and that is how this failed. Refres
 pointer more often only shrinks the window.
 
 Publishing the tool closes the gap at least as firmly, and arguably more so, because a
-diff shows a version pin but not a base directory. We rejected it on cost, not
-correctness. It needs a second release lifecycle and a public identity for a forty-line
-internal script. That is the maintenance burden [001][] declined while there is one
-plugin, and it is a high price for a fault that hasn't yet caused harm.
+diff shows a version pin but not a base directory. We rejected it because of its cost.
+Its correctness was not the reason. It needs a second release lifecycle and a public
+identity for a forty-line internal script. That is the maintenance burden [001][] declined
+while there is one plugin, and it is a high price for a fault that hasn't yet caused harm.
 
 Option 2's cost is real, and we accept it for two reasons. First, [superpowers][] uses
 the same mechanism wherever its skills bundle runnable assets. Second, a wrong or
@@ -94,10 +94,10 @@ and ran the wrong code to a successful exit. "Usually" leaves a residual risk op
 ## Consequences
 
 - `hooks/hooks.json` is deleted. It existed only to write the pointer and was the
-  plugin's only hook, so the plugin now ships no hooks. Adding one back means recreating
-  the hooks file and its wiring.
-- Nothing writes or reads `~/.claude/plugins/data/phx.root` any more. Stale copies remain
-  on machines that ran earlier versions, and nothing reads them.
+  plugin's only hook, so the plugin no longer ships any hooks. Adding one back means
+  recreating the hooks file and its wiring.
+- `~/.claude/plugins/data/phx.root` is no longer written or read. Stale copies remain on
+  machines that ran earlier versions, but they are not read.
 - `uv run --project` resolves dependencies into the directory it targets, so the first
   `emoji-seed` after each version bump now resolves dependencies from scratch. The stale
   pointer had, by accident, reused a warm virtualenv. Under `--plugin-dir ./`, the

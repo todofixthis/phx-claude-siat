@@ -2,7 +2,7 @@
 status: Accepted
 date: 2026-08-01
 scope: []
-summary: Keep the Admin bypass on the develop ruleset permanently, for release preparation and mid-release corrections only — ordinary work still goes by pull request — rather than removing it after rollout or routing preparation through release/X.Y.Z branches.
+summary: Keep the Admin bypass on the `develop` ruleset permanently, for release preparation and mid-release corrections only — ordinary work still goes by pull request — rather than removing it after rollout or routing preparation through `release/X.Y.Z` branches.
 revisit-when: A second person gains write access, or a human stops needing to write to develop.
 ---
 
@@ -56,13 +56,13 @@ Drop the "temporary" framing and treat the Admin exemption as part of the design
 per release.
 **Cons:** The exemption follows the Admin *role*, not a person, so it widens silently to
 anyone later granted Admin.
-**Risks:** A mistaken push lands as quietly as an intended one, and nothing catches it until
+**Risks:** A mistaken push lands as quietly as an intended one, and it is not caught until
 the release pull request.
 
 ### Option 3: Route release preparation through `release/X.Y.Z` branches
 
-Cut a release branch from `develop`, commit the preparation there, and merge it back by
-pull request, so no *human* writes to `develop` directly.
+Cut a release branch from `develop`, commit the preparation there, and merge it back by pull
+request, so *humans* do not write to `develop` directly.
 
 **Pros:** The gate checks every human commit that reaches `develop` as it is written, and
 the mechanism holds however many people have write access.
@@ -82,8 +82,8 @@ so no human needs to write to `develop` at all.
 **Pros:** It removes the human bypass without adding pull requests, using access the App
 already holds.
 **Cons:** Preparation needs a human. `releasing` step 3 requires the maintainer to confirm
-the computed version *and* that the notes carry nothing embargoed, before anything is
-written. A job would have to either drop both confirmations or turn them into inputs
+the computed version *and* that the notes do not carry anything embargoed, before anything
+is written. A job would have to either drop both confirmations or turn them into inputs
 guessed in advance.
 **Risks:** Automating the commit moves the human check earlier than the material it checks.
 A skill drafts the notes, and the maintainer reviews that skill's output.
@@ -117,25 +117,25 @@ rejected design.
 
 ## Consequences
 
-**Nothing checks a direct push to `develop` until a release pull request exists**, which may
+**A direct push to `develop` is not checked until a release pull request exists**, which may
 take weeks. No workflow runs on push to `develop`, because `pr.yml` triggers on
 `pull_request` only. The fault then sits unnoticed until some pull request happens to touch
 the same paths, and that pull request goes red for a fault its author did not introduce. An
 unrelated change never runs the check at all, because `pr.yml` selects jobs from the pull
 request's own diff.
 
-The ADR-index backstop has the same gap. `pr.yml` runs an `adr` job because cloning does
-not install [`.githooks/pre-commit`][]. Activating the hook needs the `core.hooksPath`
-setting that [`AGENTS.md`][] describes. If you push directly from a clone or worktree that
-lacks it, a stale `INDEX.md` goes in, and nothing catches it until the release pull request
-goes red. That is mid-release, the failure mode charged against Option 1.
+The ADR-index backstop has the same gap. `pr.yml` runs an `adr` job because cloning does not
+install [`.githooks/pre-commit`][]. Activating the hook needs the `core.hooksPath` setting
+that [`AGENTS.md`][] describes. If you push directly from a clone or worktree that lacks it,
+a stale `INDEX.md` goes in, and it is not caught until the release pull request goes red.
+That is mid-release, the failure mode charged against Option 1.
 
 The release pull request does not cover the marketplace catalogue at all. ADR 010 records
 why. The marketplace reads `marketplace.json` from the default branch, so a bypassed push
 that breaks it reaches users, ungated, at their next refresh.
 
-No bypass mode prompts before a push. Each mode grants or withholds the exemption and does
-nothing more, so the discipline rests entirely with the maintainer.
+Bypass modes do not prompt before a push. Each mode only grants or withholds the exemption,
+so the discipline rests entirely with the maintainer.
 
 Nothing here can verify that the exemption is still in force, as ADR 005 recorded of branch
 protection generally. So `release-automation.md` and the live ruleset can drift in either
