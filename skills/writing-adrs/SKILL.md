@@ -35,8 +35,9 @@ prefix, and by the part after the colon where they do not.
 `new` writes the frontmatter complete and the body as the Format template below, for you
 to fill. The tool refuses a `scope` entry naming nothing on disk, so name paths that exist.
 Never write the index or the fields the tool sets (`status`, `superseded-by`,
-`revisit-discharged-by`) by hand, even where the tool cannot run; `scope`, `summary` and
-`revisit-when` stay yours to edit. The launcher's exit code says what went wrong:
+`revisit-discharged-by`) by hand, even where the tool cannot run. Two exceptions: an edit that a
+migration playbook names, and an edit that a `check` finding on that field tells you
+to make. `scope`, `summary` and `revisit-when` stay yours to edit. The launcher's exit code says what went wrong:
 
 - **1, with `Error:` on stderr** — a refusal. It names what is wrong, an ADR or the arguments
   you passed (a title that yields an empty slug, a `--scope` path naming nothing, an ADR number
@@ -51,13 +52,18 @@ write nothing, so an unrelated ADR's dangling `scope` entry blocks `new` and `re
 moving away from (ADR 033). `for` is the exception: an ADR it cannot read draws a warning
 naming it, and the lookup still exits 0.
 
-Adopting a corpus somebody wrote by hand takes one pass. Those commands refuse while any ADR
-under `docs/adr/` fails its rules — a lowercase `status: accepted`, a `tags` field where
-`scope` belongs, no `scope` at all — and the hooks stay silent until `docs/adr/INDEX.md` opens
-with the tool's generated header line. Bring each ADR's frontmatter to the Format below —
-title-case `status`, and `tags` replaced by `scope`, or `scope: []` where the decision binds no
-path — then run `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` once: it writes that header and
-switches the hooks on.
+Adopting a corpus written by hand, or under an earlier release of this skill, takes one
+pass. Those commands refuse while any ADR under `docs/adr/` fails its rules, and the hooks
+stay silent until `docs/adr/INDEX.md` opens with the tool's generated header line. Run
+`check`. A finding on a shape that an earlier release accepted ends with the path of a
+migration playbook, a file in `${CLAUDE_SKILL_DIR}/migrations/`: follow that playbook for
+every ADR the finding names. A path printed by CI is on the CI machine, so open the file of
+the same name in that directory. Where the ADR is one you are drafting now, do the
+playbook's step that fits and skip its Review and Finish. An edit that only clears the
+finding, such as `scope: []` in place of `tags`, passes `check` and leaves the decision
+binding nothing. Any other finding, such as a lowercase `status: accepted`, says what to
+fix. The playbook says when to run `index`, which writes the header and switches the hooks
+on.
 
 With the phx plugin's hooks active, the decisions binding a file arrive in your context the
 first time you touch it, the index is regenerated after you edit an ADR, and a `scope` entry
@@ -414,7 +420,7 @@ lazy registration.
 
 After drafting an ADR — and before committing it — run two review passes, in order. Both apply to new ADRs and to any ADR you substantially edit.
 
-**Exception — a frontmatter migration across the whole corpus.** Renaming or rekeying a field in every ADR is one change, not N substantial edits, so the ADR recording the migration carries both passes on the corpus's behalf. Where the migration *authors* a value per ADR rather than rewriting one mechanically, that judgement is still worth checking somewhere: have Pass 1 on the migration ADR review the authored values as a set, and say in the prompt that it is doing so.
+**Exception — a frontmatter migration across the whole corpus.** Renaming or rekeying a field in every ADR is one change, not N substantial edits, so the ADR recording the migration carries both passes on the corpus's behalf. Where the migration *authors* a value per ADR rather than rewriting one mechanically, that judgement is still worth checking somewhere: have Pass 1 on the migration ADR review the authored values as a set, and say in the prompt that it is doing so. A migration that follows a playbook under `${CLAUDE_SKILL_DIR}/migrations/` owes what that playbook's Review section says and no ADR of its own.
 
 ### Pass 1: Principal-engineer review (subagent)
 
@@ -523,8 +529,11 @@ which this never edits either. The search covers the `ADR NNN` and `NNN-<slug>` 
 path form such as `docs/adr/NNN` matches neither, and the renumbered ADR's own `summary`,
 `revisit-when` or body naming its number is yours too. Searching by hand, anchor the number at both ends and allow any padding (`rg '\bADR 0*100\b'`): a bare `ADR 100` also matches `ADR 1000`. Miss one and it still resolves — to
 whichever decision kept the number — which is the silent failure the numbering rule exists to
-prevent. Say in its Context that it was renumbered and from what, so a citation you could not
-reach — a review comment, a link from outside the repository — still leads somewhere.
+prevent. Where the ADR had already merged to a shared branch under its old number, say in its
+Context that it was renumbered and from what, so a citation you could not reach — a review
+comment, a link from outside the repository — still leads somewhere. A shared branch is the
+trunk or any branch others build on. An ADR renumbered before it first merges takes no such
+note: nothing that outlives its own pull request cites the old number.
 
 Give `NEW` yourself only to land on a specific, already-gap-free number for a reason unrelated
 to the collision — grouping related decisions adjacently, say. The tool refuses either way, an

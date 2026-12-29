@@ -84,6 +84,20 @@ broken.
    `version` rather than guessing. Now evaluate the gate's version check (greater than
    `origin/main`'s, not already tagged) against this chosen number — still before any
    mutation.
+   **Then check for an ADR format break (ADR 046).** Run
+   `git diff --name-only --diff-filter=A origin/main...HEAD -- skills/writing-adrs/migrations skills/writing-adrs/tests/fixtures/corpora`.
+   Take each `migrations/<v>.md` and each `corpora/before-<v>/` it lists, and run
+   `git tag -l <v>`. A `<v>` that is already a tag is a playbook written after its
+   release: ignore it. A `<v>` that is no tag means this release makes `adr.py check`
+   reject an ADR the previous release accepted, and it must equal the version just
+   computed. Such a release needs all three of
+   `skills/writing-adrs/migrations/<version>.md`,
+   `skills/writing-adrs/tests/fixtures/corpora/before-<version>/` and that corpus's entry
+   in `EXPECTED` in `skills/writing-adrs/tests/test_migrations.py`. If one is missing, or
+   `<v>` is another version, stop: the release is not ready. Otherwise make the notes'
+   breaking-change entry link the playbook at the release tag and carry no migration
+   steps of its own. Where the diff lists no untagged `<v>`, the release is no format
+   break and this check asks nothing.
    Confirm with the maintainer **both** the version **and** that the notes contain
    nothing embargoed or security-sensitive that `writing-release-notes` flagged — before
    anything is placed or published.

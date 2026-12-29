@@ -13,7 +13,9 @@ At project level it:
 - writes the line telling an agent to read `docs/adr/INDEX.md` into the consumer's
   `AGENTS.md`, which ADR 042 leaves undecided;
 - directs the agent to add the index pre-commit hook and the `check` CI job, following
-  that project's own conventions.
+  that project's own conventions;
+- sends a project whose `docs/adr/` holds a retired ADR shape to the migration playbooks
+  that [ADR 046][] puts under `skills/writing-adrs/migrations/`.
 
 At user level it offers the opt-in preferences, written to the harness's global
 instructions file: always commit with `creative-commits`, and chain each superpowers
@@ -44,4 +46,5 @@ The command would live under `commands/`, with its deterministic half beside
 [ADR 041]: ../adr/041-hand-write-the-harness-adapters-and-validate-them.md
 [ADR 042]: ../adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 043]: ../adr/043-extend-another-plugin-s-skill-without-requiring-it.md
+[ADR 046]: ../adr/046-detect-a-retired-adr-format-by-its-shape-and-ship-a-playbook-for-each-break.md
 [`skills/writing-adrs/`]: ../../skills/writing-adrs/

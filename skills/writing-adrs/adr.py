@@ -82,6 +82,36 @@ SUPERSEDED_BY_FIELD = "superseded-by"
 # Replaced by `scope`. Named so a stale field fails rather than being ignored.
 TAGS_FIELD = "tags"
 
+# The playbooks the skill ships, one per release that retired an ADR shape, resolved from
+# the tool's own location. ADR 046: a rule that recognises a retired shape names its
+# playbook and is never removed, and a release that retires a shape adds both.
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+PLAYBOOK_3_0_0 = "3.0.0.md"
+PLAYBOOK_4_0_0 = "4.0.0.md"
+PLAYBOOK_6_0_0 = "6.0.0.md"
+PLAYBOOK_8_0_0 = "8.0.0.md"
+PLAYBOOK_9_0_0 = "9.0.0.md"
+PLAYBOOKS = (PLAYBOOK_3_0_0, PLAYBOOK_4_0_0, PLAYBOOK_6_0_0, PLAYBOOK_8_0_0, PLAYBOOK_9_0_0)
+
+# The playbook for a shared number, which 5.1.0 began to reject.
+RENUMBERING_SECTION = 'the "Renumbering an ADR" section of the writing-adrs skill'
+
+# Removed by 3.0.0. ADR 046: named so the status draws its playbook, not the message for
+# a status nobody ever offered.
+RETIRED_STATUSES = {"Deprecated": ("3.0.0", PLAYBOOK_3_0_0)}
+
+# Problems the frontmatter parser words, by the playbook of the latest release that
+# retired a shape each one catches. ADR 046: each also fires on an ordinary fault, and
+# names the playbook all the same.
+PARSER_PLAYBOOKS = {
+    frontmatter.BLOCK_SCALAR: PLAYBOOK_3_0_0,
+    frontmatter.CONTINUED: PLAYBOOK_3_0_0,
+    frontmatter.NOT_TEXT: PLAYBOOK_9_0_0,
+    frontmatter.NOT_VALID_YAML: PLAYBOOK_9_0_0,
+    frontmatter.WRAPPED_KEY: PLAYBOOK_3_0_0,
+    frontmatter.YAML_DROPS: PLAYBOOK_9_0_0,
+}
+
 # A minimum width: numbers past 999 take four digits, and every listing sorts by number.
 NUMBER_WIDTH = 3
 
@@ -197,6 +227,21 @@ def read_document(path: Path) -> str:
     return path.read_text(encoding="utf-8").removeprefix(BOM)
 
 
+def migrate_by(playbook: str) -> str:
+    """The clause that ends a retired shape's problem: where its migration steps are."""
+    return f" (to migrate, follow {MIGRATIONS_DIR / playbook})"
+
+
+def name_playbook(problem: str) -> str:
+    """Add the playbook to a problem the frontmatter parser worded, where one covers it."""
+    # The text after the first ": " echoes the document, which may hold a wording itself.
+    said = problem.partition(": ")[0]
+    for wording, playbook in PARSER_PLAYBOOKS.items():
+        if wording in said:
+            return problem + migrate_by(playbook)
+    return problem
+
+
 def parse_adr(content: str) -> tuple[dict, str, str | None, list[str]]:
     """Return (frontmatter, title, heading number, problems) for one ADR document.
 
@@ -210,6 +255,7 @@ def parse_adr(content: str) -> tuple[dict, str, str | None, list[str]]:
         return {}, "", None, ["has no frontmatter block"]
 
     fields, problems, rejected = parse_fields(match.group(1))
+    problems = [name_playbook(problem) for problem in problems]
 
     title_match = RE_H1_TITLE.search(match.group(2))
     heading_number = None
@@ -226,7 +272,13 @@ def parse_adr(content: str) -> tuple[dict, str, str | None, list[str]]:
     # A field whose value was rejected already has its problem; judging it, or what it
     # governs, as absent would add a second verdict that contradicts the first.
     status = fields.get("status")
-    if "status" not in rejected and status not in STATUSES:
+    if "status" not in rejected and isinstance(status, str) and status in RETIRED_STATUSES:
+        release, playbook = RETIRED_STATUSES[status]
+        problems.append(
+            f"has status {status!r}, which {release} retired; the decision takes one of "
+            f"{', '.join(STATUSES)}" + migrate_by(playbook)
+        )
+    elif "status" not in rejected and status not in STATUSES:
         problems.append(f"has status {status!r}; expected one of {', '.join(STATUSES)}")
     for owner, field in STATUS_FIELDS.items():
         if "status" in rejected or field in rejected:
@@ -243,6 +295,7 @@ def parse_adr(content: str) -> tuple[dict, str, str | None, list[str]]:
         problems.append(
             f"declares `{REVISIT_DISCHARGED_BY_FIELD}` as a scalar; write it as an inline "
             f"list of the ADRs that spent a condition, e.g. `{REVISIT_DISCHARGED_BY_FIELD}: [12]`"
+            + migrate_by(PLAYBOOK_6_0_0)
         )
     elif spent is not None and not spent:
         problems.append(
@@ -260,6 +313,7 @@ def parse_adr(content: str) -> tuple[dict, str, str | None, list[str]]:
         problems.append(
             f"declares `{TAGS_FIELD}`, which `{SCOPE_FIELD}` replaced; name the paths the "
             "decision binds instead of the words someone might search for"
+            + migrate_by(PLAYBOOK_4_0_0)
         )
 
     # Absent and empty are different answers, so the field is required and `[]` says the
@@ -268,6 +322,7 @@ def parse_adr(content: str) -> tuple[dict, str, str | None, list[str]]:
         if SCOPE_FIELD not in rejected:
             problems.append(
                 f"declares no `{SCOPE_FIELD}`; list the paths it binds, or `[]` where it binds none"
+                + migrate_by(PLAYBOOK_4_0_0)
             )
     elif not isinstance(fields[SCOPE_FIELD], list):
         problems.append(
@@ -473,7 +528,8 @@ def inspect(root: Path) -> tuple[list[Row], list[Finding]]:
                     str(int(number)),
                     number,
                     f"{path.name} shares its number with {prior_claimant}; renumber whichever "
-                    "number nothing cites yet, since a number already cited cannot move",
+                    "number nothing cites yet, since a number already cited cannot move "
+                    f"(see {RENUMBERING_SECTION})",
                 )
             )
         for kind, entry, message in scoped:
@@ -508,7 +564,8 @@ def inspect(root: Path) -> tuple[list[Row], list[Finding]]:
             "gap",
             str(missing),
             None,
-            f"no ADR claims number {missing}, between {min(claimed)} and {max(claimed)}",
+            f"no ADR claims number {missing}, between {min(claimed)} and {max(claimed)}"
+            + migrate_by(PLAYBOOK_8_0_0),
         )
         for missing in find_gaps(set(claimed))
     )
@@ -544,12 +601,19 @@ def reconcile(root: Path, write: bool) -> list[Finding]:
         index_file.write_text(rendered, encoding="utf-8")
         return []
     index_path = (ADR_DIR / INDEX_FILENAME).as_posix()
+    message = f"{index_path} is stale; run `adr.py index` to regenerate it"
+    # ADR 046: an index written by hand is a shape 6.0.0 retired, so it names its playbook.
+    if current is not None and not current.startswith(INDEX_HEADER_LINE):
+        message = (
+            f"{index_path} was not generated by this tool; `adr.py index` replaces the "
+            "whole file" + migrate_by(PLAYBOOK_6_0_0)
+        )
     return [
         Finding(
             "stale-index",
             index_path,
             None,
-            f"{index_path} is stale; run `adr.py index` to regenerate it",
+            message,
         )
     ]
 
