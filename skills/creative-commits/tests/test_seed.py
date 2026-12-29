@@ -78,7 +78,7 @@ class EmojiSelectionTests(unittest.TestCase):
 
     def test_multi_code_point_emoji_stay_whole(self):
         """Each emoji built from several code points is off-limits whole, never in parts."""
-        # In turn: joined with a skin tone, joined pair, flag, keycap, skin tone alone
+        # In turn: joined with a skin tone, joined pair, flag, keycap, skin tone unjoined
         used = ["🤽🏿‍♂️", "👩🏻‍🤝‍👩🏾", "🇳🇿", "1️⃣", "👋🏽"]
         log = "".join(f"abc Fix bug {emoji}\n" for emoji in used)
         out = io.StringIO()
