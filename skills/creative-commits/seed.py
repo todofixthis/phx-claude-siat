@@ -26,8 +26,11 @@ def main() -> None:
         print(f"git log failed: {result.stderr.strip()}", file=sys.stderr)
         sys.exit(1)
 
+    # Match whole grapheme clusters: an emoji can span several code points (joined emoji,
+    # flags, keycaps, skin tones), and in pieces it would never equal a pick
+    clusters = regex.findall(r"\X", result.stdout)
     # Preserve first-appearance order so output is deterministic
-    off_limits = list(dict.fromkeys(_EMOJI_RE.findall(result.stdout)))
+    off_limits = list(dict.fromkeys(c for c in clusters if _EMOJI_RE.search(c)))
     all_emoji = list(emoji.EMOJI_DATA)
 
     pick = None
