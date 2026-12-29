@@ -104,7 +104,7 @@ These patterns mark text as machine-written. Scan for each one, then rewrite. Ke
 
 ### Language
 
-- **AI vocabulary.** Additionally, crucial, delve, enduring, enhance, fostering, garner, interplay, intricate, landscape (abstract), leverage, name (as a verb for what a document or a thing does: write "lists" for several things, so "every item names the paths it binds" becomes "every item lists the paths it binds", and "gives" or "identifies" for one thing, as in "the error message gives the missing flag"; a person still names a source or a file), pivotal, showcase, tapestry (abstract), testament, underscore, vibrant, wholly. Replace with plain words.
+- **AI vocabulary.** Additionally, crucial, delve, enduring, enhance, fostering, garner, interplay, intricate, landscape (abstract), leverage, name (as a verb for what a document or a thing does: write "lists" for several things, so "every item names the paths it binds" becomes "every item lists the paths it binds", and "identifies" or "notes" for one thing, as in "the error message identifies the missing flag"; a person still names a source or a file), pivotal, showcase, tapestry (abstract), testament, underscore, vibrant, wholly. Replace with plain words.
 - **Fancy ways to say "is".** "serves as", "stands as", "boasts", "features". Say "is" or "has".
 - **"Not just X, but Y."** State the point directly.
 - **Rule of three.** Don't force ideas into groups of three. Use the natural number.
