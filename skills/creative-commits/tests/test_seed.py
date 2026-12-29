@@ -115,17 +115,44 @@ class EmojiSelectionTests(unittest.TestCase):
 
         self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🏿\n")
 
-    def test_text_symbols_are_not_off_limits(self):
-        """Digits, `#` and a text-style © are not emoji, so none is reported as used."""
+    def test_every_spelling_rules_out_the_full_one(self):
+        """An emoji used without U+FE0F is listed once, in the full spelling a pick has."""
+        # In turn: bare, joined with no U+FE0F, joined with one of two, bare keycap, repeat
+        used = ["🗺", "🤽🏿‍♂", "👁️‍🗨", "1⃣", "🗺️"]
+        log = "".join(f"abc Fix bug {char}\n" for char in used)
         out = io.StringIO()
         with (
-            patch("subprocess.run", return_value=_git_result("abc Fix © in #150 🧱\n")),
+            patch("subprocess.run", return_value=_git_result(log)),
+            patch("random.choice", side_effect=["🗺️", "👁️‍🗨️", "🌊"]),
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🗺️ 🤽🏿‍♂️ 👁️‍🗨️ 1️⃣\n")
+
+    def test_plain_text_is_not_off_limits(self):
+        """Letters, digits and `#` are not emoji, so none is reported as used."""
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result("abc Fix bug in #150 🧱\n")),
             patch("random.choice", return_value="🌊"),
             contextlib.redirect_stdout(out),
         ):
             main()
 
         self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: 🧱\n")
+
+    def test_text_symbol_rules_out_its_emoji(self):
+        """A text-style © is spelled as a bare ©️ is, so it counts as that emoji."""
+        out = io.StringIO()
+        with (
+            patch("subprocess.run", return_value=_git_result("abc Update © year\n")),
+            patch("random.choice", return_value="🌊"),
+            contextlib.redirect_stdout(out),
+        ):
+            main()
+
+        self.assertEqual(out.getvalue(), "seed: 🌊  off-limits: ©️\n")
 
     def test_draws_only_fully_qualified_emoji(self):
         """Only the full spelling of an emoji can be the seed, never a bare or partial one."""
