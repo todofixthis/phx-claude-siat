@@ -26,6 +26,15 @@ RE_LINE_ENDING = re.compile(r"[\n\r]")
 
 RE_WHITESPACE = re.compile(r"\s")
 
+# The wording of the problems a caller may need to recognise. The ADR tool matches these
+# to name a migration playbook (ADR 046), so each is written once and imported.
+BLOCK_SCALAR = "uses a block scalar"
+CONTINUED = "continued onto another line"
+NOT_TEXT = "not text or a list of text"
+NOT_VALID_YAML = "is not valid YAML"
+WRAPPED_KEY = "has a key containing whitespace, so it reads as a wrapped line"
+YAML_DROPS = "which YAML drops"
+
 # libyaml's loader where PyYAML was built with it, the pure-Python one otherwise.
 # Neither resolves types, so every scalar loads as a string.
 LOADER = yaml.CBaseLoader if yaml.__with_libyaml__ else yaml.BaseLoader
@@ -74,7 +83,7 @@ def _load_field(key: str, lines: list[str]) -> tuple[str | list[str] | None, str
         decorated = _undecorated_problem(text)
     except yaml.YAMLError as exc:
         reason = getattr(exc, "problem", None) or str(exc)
-        return None, f"field {key} is not valid YAML; quote the value: {reason}"
+        return None, f"field {key} {NOT_VALID_YAML}; quote the value: {reason}"
     # YAML strips quotes from a key, so a quoted key loads under a different name; a line
     # separator YAML breaks on inside the value loads as a second key.
     if isinstance(document, dict) and len(document) > 1:
@@ -87,7 +96,7 @@ def _load_field(key: str, lines: list[str]) -> tuple[str | list[str] | None, str
     value = document[key]
     if decorated:
         return None, (
-            f"field {key} holds a {decorated}, which YAML drops; "
+            f"field {key} holds a {decorated}, {YAML_DROPS}; "
             f"quote the whole value or delete the {decorated}"
         )
     if isinstance(value, str) or (
@@ -104,7 +113,7 @@ def _load_field(key: str, lines: list[str]) -> tuple[str | list[str] | None, str
             )
         return value, None
     kind = "mapping" if isinstance(value, dict) else "list holding a non-text item"
-    return None, f"field {key} holds a {kind}, not text or a list of text; quote it"
+    return None, f"field {key} holds a {kind}, {NOT_TEXT}; quote it"
 
 
 def _unquoted(key: str) -> str:
@@ -148,7 +157,7 @@ def parse_fields(block: str) -> tuple[dict[str, str | list[str]], list[str], set
             if sequence_key is not None and stripped.startswith("- "):
                 raw[sequence_key].append(line)
             else:
-                problems.append(f"continued onto another line; wrap it onto one: {stripped!r}")
+                problems.append(f"{CONTINUED}; wrap it onto one: {stripped!r}")
             continue
         sequence_key = None
         if ":" not in line:
@@ -160,12 +169,10 @@ def parse_fields(block: str) -> tuple[dict[str, str | list[str]], list[str], set
         # Every key in use is a single word, so whitespace means this line is
         # really an unindented continuation whose prose contained a colon.
         if RE_WHITESPACE.search(key):
-            problems.append(
-                f"has a key containing whitespace, so it reads as a wrapped line: {key!r}"
-            )
+            problems.append(f"{WRAPPED_KEY}: {key!r}")
             continue
         if RE_BLOCK_SCALAR.match(value):
-            problems.append(f"field {key} uses a block scalar; put it on one line")
+            problems.append(f"field {key} {BLOCK_SCALAR}; put it on one line")
             rejected.add(_unquoted(key))
             continue
         if key in raw:

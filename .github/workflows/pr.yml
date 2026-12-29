@@ -2,7 +2,10 @@ name: PR
 
 on:
   pull_request:
-    branches: [develop, main]
+    # Temporary: feature/** is here only while feature/10.0.0 holds work staged for the
+    # release after 9.5.0. Remove it, and the guard step in `changes` that fails a pull
+    # request into develop or main while it is here, before that branch merges back.
+    branches: [develop, "feature/**", main]
 
 # Least privilege: nothing here writes to the repo.
 permissions:
@@ -25,6 +28,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # Temporary, with the feature/** target above: delete both together.
+      - name: Refuse the temporary feature target outside a feature branch
+        if: github.base_ref == 'develop' || github.base_ref == 'main'
+        run: |
+          if grep -Eq '^ +branches: .*feature/' .github/workflows/pr.yml; then
+            echo "❌ pr.yml still targets feature/**: remove that target and this step before merging"
+            exit 1
+          fi
+          echo "✅ pr.yml has no feature target"
 
       - id: filter
         env:
@@ -107,6 +120,22 @@ jobs:
       # The recipe consumers' CI runs, against this checkout, so it cannot rot unnoticed.
       - name: Check the consumer recipe still resolves
         run: uvx --from ./skills/writing-adrs phx-adr check
+
+      # ADR 046: a finding on a retired shape prints its playbook's path, so the wheel
+      # that consumers' CI runs must ship the playbook at that path.
+      - name: Check the wheel ships the playbook a finding names
+        run: |
+          corpus=skills/writing-adrs/tests/fixtures/corpora/before-4.0.0
+          if out=$(uvx --from ./skills/writing-adrs phx-adr --repo-root "$corpus" check 2>&1); then
+            echo "❌ check passed a corpus that holds a retired shape"
+            exit 1
+          fi
+          playbook=$(printf '%s\n' "$out" | grep -o '(to migrate, follow [^)]*)' | head -n 1 | sed 's/^(to migrate, follow //; s/)$//')
+          if [ -z "$playbook" ] || [ ! -f "$playbook" ]; then
+            echo "❌ no playbook at the path the finding prints: '$playbook'"
+            exit 1
+          fi
+          echo "✅ the wheel ships $playbook"
 
   manifests:
     needs: changes
