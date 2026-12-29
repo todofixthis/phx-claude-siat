@@ -179,5 +179,5 @@ intuition that produced 1.1.0, reopens this decision.
 [`README.md`]: ../../README.md
 [`seed.py`]: ../../skills/creative-commits/seed.py
 [`writing-adrs`]: ../../skills/writing-adrs/SKILL.md
-[`writing-plans`]: ../../skills/writing-plans/SKILL.md
+[`writing-plans`]: ../../skills/writing-plans-conventions/SKILL.md
 [`writing-release-notes`]: ../../skills/writing-release-notes/SKILL.md

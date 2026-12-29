@@ -120,6 +120,6 @@ package's by accident on Pi, and nothing here prevents that.
 [init]: ../backlog/give-the-plugin-an-init-command.md
 [neutral]: ../backlog/write-skill-text-that-reads-the-same-on-every-harness.md
 [Pi's skills documentation]: https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md
-[`receiving-code-review`]: ../../skills/receiving-code-review/SKILL.md
+[`receiving-code-review`]: ../../skills/receiving-code-review-conventions/SKILL.md
 [superpowers]: https://github.com/obra/superpowers-marketplace
-[`writing-plans`]: ../../skills/writing-plans/SKILL.md
+[`writing-plans`]: ../../skills/writing-plans-conventions/SKILL.md

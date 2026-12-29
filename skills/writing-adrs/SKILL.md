@@ -26,7 +26,7 @@ prefix, and by the part after the colon where they do not.
 |---|---|
 | Scaffold the next ADR, creating `docs/adr/` and the index on first use | `sh "${CLAUDE_SKILL_DIR}/adr.sh" new "Title in imperative mood" --summary "What was decided." --scope path/ --scope file.py` — or `--no-scope` for a decision that binds no path; add `--revisit-when "Condition."` where one would reopen it |
 | See which decisions bind a path before changing it | `sh "${CLAUDE_SKILL_DIR}/adr.sh" for path/to/file` |
-| Regenerate the index by hand (the hooks do it after an Edit or Write to an ADR; an edit through the shell leaves it for you) | `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` |
+| Regenerate the index by hand (where the hooks run, they do it after an Edit or Write to an ADR; an edit through the shell, or a session with no hooks, leaves it for you) | `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` |
 | Validate without writing; exits 1 on any finding — what a CI job would run | `sh "${CLAUDE_SKILL_DIR}/adr.sh" check` |
 | Mark an ADR superseded | `sh "${CLAUDE_SKILL_DIR}/adr.sh" supersede OLD --by NEW` |
 | Record a discharged revisit trigger | `sh "${CLAUDE_SKILL_DIR}/adr.sh" discharge OLD --by NEW --leaving "Conditions still live."` — `--leaving` is for a trigger NEW spent only part of; omit it where NEW spent the whole |
@@ -69,7 +69,14 @@ title-case `status`, and `tags` replaced by `scope`, or `scope: []` where the de
 path — then run `sh "${CLAUDE_SKILL_DIR}/adr.sh" index` once: it writes that header and
 switches the hooks on.
 
-With the phx plugin's hooks active, the decisions binding a file arrive in your context the
+The phx plugin's hooks do part of this work, where they run. They are running if a note
+arrived when your session started saying this repository records architectural decisions in
+`docs/adr/`. If none did, no hook is running — the harness has none, or they failed to start —
+so do their work yourself: read `docs/adr/INDEX.md` before proposing an architectural or tooling change, run `for` on a file before you change it, `index` after you edit an
+ADR, and `check` before you finish. That loses what makes the hooks a defence: nothing prompts
+you, and a session that never loads this skill gets no decision at all.
+
+With the hooks active, the decisions binding a file arrive in your context the
 first time you touch it, the index is regenerated after you edit an ADR, and a `scope` entry
 left dangling by a move or delete is reported to you once, and once more before you finish.
 That report means: update `scope` if the code moved; if it is gone, ask whether the decision
@@ -332,8 +339,8 @@ that an agent lacking ambient project instructions also lacks any route to
 `docs/adr/INDEX.md`, since reading the index is itself an ambient-instructions rule — so
 the defence would cover a superset of what archiving removes. It does not: the plugin's
 `SessionStart`/`SubagentStart` hook (`hooks/hooks.json`, running
-`skills/writing-adrs/hook.py`) injects a note telling every session and subagent,
-unconditionally, to read `docs/adr/INDEX.md` before proposing an architectural change — an
+`skills/writing-adrs/hook.py`) injects a note telling every session and subagent, wherever
+the hooks run and unconditionally there, to read `docs/adr/INDEX.md` before proposing an architectural change — an
 agent missing `AGENTS.md` reaches the index the same way one that has it does. That one
 counterexample is all the refutation needs. `README.md` is not a second: it describes what
 the hook regenerates without sending anyone to the index.
@@ -428,6 +435,9 @@ After drafting an ADR — and before committing it — run two review passes, in
 
 ### Pass 1: Principal-engineer review (subagent)
 
+This pass needs a tool that starts a subagent. If you have none, run it yourself, as set out
+after the list below.
+
 Dispatch a subagent to review the draft as a senior engineer would. Give it the ADR file path; the codebase and prior ADRs (`docs/adr/`) are available to it. Prompt it to assess:
 
 - **Soundness** — does the accepted option make sense for _this_ project, given prior ADRs and the constraints that survive Framing, below? Would a principal engineer choose differently?
@@ -440,6 +450,13 @@ Dispatch a subagent to review the draft as a senior engineer would. Give it the 
 - **Frontmatter sufficiency** — would an agent that reads _only_ the frontmatter (`summary`, `scope`, `status`, `revisit-when`) avoid breaching this decision? If the decision constrains future work, the `summary` must make that constraint discoverable and `scope` must name the paths where a breach would be authored — an ADR scoped narrower than it binds is unreachable from the files it governs. This holds for `Archived` ADRs too, even though nothing reads their frontmatter by default: archiving is reversible, and one restored later — perhaps because it was archived in error — carries whatever it was written with.
 
 Ask for specific, actionable findings — not a rewrite. Incorporate the feedback, then **re-dispatch a fresh subagent** with the revised draft to verify each finding was addressed and no new issue was introduced. Repeat until the review returns no material findings.
+
+**With no tool that starts a subagent**, review the draft yourself: re-read the ADR from disk
+against each point above, opening the config, workflow and files each claim rests on, and
+repeat after each revision until a pass finds nothing material. This review is not
+independent. You framed the decision, so Framing and Soundness are the points you are least
+able to check. Say the ADR was self-reviewed when you hand it over, and ask the person to
+read it for those two.
 
 ### Pass 2: Conciseness pass
 
