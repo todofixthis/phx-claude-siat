@@ -2,17 +2,16 @@
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) finishes each
 release as a GitHub App: it tags, publishes the GitHub Release, and back-merges to
-`develop`. Running as the App stops the branch protection that the back-merge push must
-satisfy from blocking that push. The App, its secrets, and its bypass must be in place
+`develop`. Branch protection applies to the back-merge push. Running as the App stops the
+protection from blocking that push. The App, its secrets, and its bypass must be in place
 first. When either this file or the workflow changes, update the other to match.
 
 ## Setup
 
 1. Create a GitHub App with the repository permission **Contents: write** and no others.
-   Install it on `todofixthis/phx-claude-siat`. Note its **Client ID**, which step 2
-   needs, and its numeric **App ID**, which step 3 needs: the action's `client-id` input
-   takes the Client ID, not the App ID its deprecated `app-id` input wanted. Generate a
-   private key.
+   Install it on `todofixthis/phx-claude-siat`. Note its **Client ID** for step 2 and its
+   numeric **App ID** for step 3. The action's `client-id` input takes the Client ID. Its
+   deprecated `app-id` input took the App ID instead. Generate a private key.
 2. Add the repository Actions secrets `RELEASE_APP_CLIENT_ID` and
    `RELEASE_APP_PRIVATE_KEY`, from the values in step 1.
 3. In [`infra/github/main.tf`](../infra/github/main.tf), set `develop_bypass_app_ids` to
@@ -40,10 +39,10 @@ first. When either this file or the workflow changes, update the other to match.
       ```
 
    The apply leaves three rulesets:
-   - **trunk-develop** on `develop`, which the App and the Admin role bypass, mode
+   - **trunk-develop** on `develop`, bypassed by the App and by the Admin role, mode
      `always` ([ADR 009](adr/009-keep-a-standing-develop-bypass.md)).
    - **trunk-main** on `main`, with no bypass actor.
-   - **tags-release** on every tag, blocking deletion, force-pushes and moves. It doesn't
+   - **tags-release** on every tag, blocking deletion, force-pushes, and moves. It doesn't
      require signatures, because release tags are unsigned.
 
    Both trunk rulesets require a pull request merged by merge commit, with resolved
@@ -60,7 +59,7 @@ before that release merges.
 The Admin bypass on `develop` is the only part of this setup that assumes a solo
 maintainer. The releasing skill commits the CHANGELOG entry and the version bump straight
 to `develop`, and mid-release corrections go the same way. Everything else ports
-unchanged, apart from step 3: the project needs its own Terraform root calling the module,
+unchanged, apart from step 3. The project needs its own Terraform root calling the module,
 from the module README's
 [Usage](https://github.com/todofixthis/terraform-github-repository#usage) section, or
 its adoption procedure for a repository that already exists.

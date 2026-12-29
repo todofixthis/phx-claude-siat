@@ -56,13 +56,14 @@ Python package that generates a random emoji seed, which needs
 
 `dependency-supply-chain-check` ships a tool that runs five checks on a dependency
 update: that each pinned GitHub Action digest is the commit its tag points at, that an
-npm or PyPI release's provenance names the expected repository and workflow, and what
+npm or PyPI release's provenance identifies the expected repository and workflow, and what
 changed between two published npm or PyPI releases, flagging install-time code that is
-new or changed. It covers GitHub Actions, npm and PyPI and nothing else, and names each
-command for its ecosystem, so a clean run never stands in for an ecosystem it doesn't
-speak. The tool needs **`python3` (3.10 or newer) and
-`git`** on your `PATH`, and network access to `registry.npmjs.org`, `pypi.org` and
-`github.com`. It uses only the standard library, so you install nothing else.
+new or changed. It covers only GitHub Actions, npm, and PyPI. Each command is named for
+its ecosystem, so a clean run is never taken as a check of an ecosystem outside those
+three. The tool needs **`python3` (3.10 or newer) and
+`git`** on your `PATH`, and network access to `registry.npmjs.org`, `pypi.org`, and
+`github.com`. It uses only the standard library, so you don't need to install anything
+else.
 
 The tool reads provenance but doesn't verify its signature. Run `npm audit signatures` in
 the project for npm, or the `pypi-attestations` tool for PyPI.
@@ -74,22 +75,22 @@ is for Python code tested with `python -m unittest`. The tool refuses a suite th
 only under pytest.
 
 The skill ships a tool, so it needs **`python3` (3.12 or newer) and `git`** on your
-`PATH`, on Linux or macOS. You install nothing else, because the tool uses only the
-standard library. The tool is tested on Linux, and on macOS with Python 3.13 to 3.15.
-Python 3.12 on macOS is untested. The tool runs your test command twice, and stops each
-run of the test command at 300 seconds. It caps each run of the test command at 600
+`PATH`, on Linux or macOS. You don't need to install anything else, because the tool uses
+only the standard library. The tool is tested on Linux, and on macOS with Python 3.13 to
+3.15. Python 3.12 on macOS is untested. The tool runs your test command twice, and stops
+each run of the test command at 300 seconds. It caps each run of the test command at 600
 seconds of CPU time on every platform, and at 2 GiB of address space where the system
 accepts that cap. macOS was measured to reject the address-space cap. Where a system
-rejects it, the tool runs the test command without it and says so on stderr. The file the
-tool edits must be tracked by Git, in a repository with at least one commit, and owned by
-the user who runs the tool, because the tool sets the file's modification time.
+rejects it, the tool runs the test command without it and says so on stderr. The file
+edited by the tool must be tracked by Git, in a repository with at least one commit, and
+owned by the user who runs the tool, because the tool sets the file's modification time.
 
-The tool edits the file in place and keeps the edit until it exits, so nothing else
-should write to that file meanwhile. Before the edit, the tool commits a snapshot of the
+The tool edits the file in place and keeps the edit until it exits, so don't let anything
+else write to that file meanwhile. Before the edit, the tool commits a snapshot of the
 file and points a ref under `refs/mutation-testing/` at it. The snapshot does not change
-your work tree or your index, and the tool keeps no state outside the repository. The
-tool puts the file back and deletes the ref when it exits. While the ref exists,
-`git push --mirror` sends it, and with it the snapshot of that one file.
+your work tree or your index, and the tool does not keep any state outside the
+repository. The tool puts the file back and deletes the ref when it exits. While the ref
+exists, `git push --mirror` sends it, and with it the snapshot of that one file.
 
 The tool runs one mutation at a time in each work tree. While one run of the tool is in
 progress, it refuses a second run in the same work tree. If something kills the tool
@@ -97,15 +98,15 @@ before it puts the file back, the ref stays, and the tool refuses every run in t
 tree until you recover. Run the tool again with the same arguments. If the killed run is
 in fact still going, the refusal says to wait for it. Otherwise the refusal prints three
 Git commands that show the change, put the file back from the snapshot, and delete the
-ref. Read the diff first: if it shows more than the mutation, restoring would lose your
+ref. Read the diff first. If it shows more than the mutation, restoring would lose your
 later edits. Don't recover with a plain `git restore`. It restores the file from the
 index, and the check under test is usually not staged, so it is lost with the edit.
 
 #### nz-english
 
 `nz-english` ships a tool that runs the sweep, so the skill needs **`python3`
-(3.10 or newer) and `git`** on your `PATH`. You install nothing beyond those two. The
-tool uses only the standard library and builds no virtualenv.
+(3.10 or newer) and `git`** on your `PATH`. You don't need to install anything beyond
+those two. The tool uses only the standard library and does not build a virtualenv.
 
 The tool needs `git` even for a tree that is not a repository, because it runs `git` to
 find that out. Without `git`, the sweep stops before it reaches the non-repository path.
@@ -142,34 +143,34 @@ If either program is missing, the skill says so and stops.
 This skill merges `technical-writing` and `unslop` from the `pstack` plugin by
 [poteto](https://x.com/poteto), in
 [`cursor/plugins`](https://github.com/cursor/plugins/tree/bf0c7cd80abdbf7fe47b634978a7d1b4071f71a7/pstack/skills)
-at `bf0c7cd`, vendored under the MIT licence that the skill directory carries. We
-maintain it here as our own, and it does not track upstream. It covers prose a person
-reads. Text that only a model reads favours fewer tokens over the readability these
-rules buy.
+at `bf0c7cd`, vendored under the MIT licence in the skill directory. We maintain it here
+as our own, and it does not track upstream. It covers prose a person reads. Text read
+only by a model favours fewer tokens over the readability gained from these rules.
 
 #### writing-adrs
 
 `writing-adrs` ships a tool and session hooks, so the skill needs **`uv`** on your `PATH`.
-You install nothing else, because uv fetches an interpreter that meets the tool's 3.12
-floor.
+You don't need to install anything else, because uv fetches an interpreter that meets the
+tool's 3.12 floor.
 
 At session start, the plugin syncs the tool's virtual environment (with PyYAML) for the
 plugin version, under the plugin's data directory. It also drops the environments of
-versions that are no longer installed. Syncing an environment that is already current does
-nothing. The first session after an update therefore needs network access. If the sync
+versions that are no longer installed. Syncing an environment that is already current has
+no effect. The first session after an update therefore needs network access. If the sync
 fails, the session says so, and the checks are off for that session. If uv is
-missing, an environment that an earlier session synced still runs every hook. With no such
+missing, an environment synced by an earlier session still runs every hook. With no such
 environment, the session says the checks are off until uv is installed.
 
-The first ADR the agent records creates `docs/adr/` and a generated `INDEX.md`. From then
-on, the plugin's hooks do three things:
+The first ADR recorded by the agent creates `docs/adr/` and a generated `INDEX.md`. From
+then on, the plugin's hooks do three things:
 
 - Regenerate the index after the agent edits an ADR. An edit made through the shell is
   reported, not fixed.
 - Inject the decisions binding a file the first time a session touches it.
 - Report a `scope` entry that a move or delete left dangling.
 
-The hooks do nothing in a repository whose `docs/adr/INDEX.md` the tool did not generate.
+The hooks have no effect in a repository whose `docs/adr/INDEX.md` was not generated by
+the tool.
 [How the writing-adrs hooks shape a session](docs/writing-adrs-hooks.md) walks through each
 hook and shows what the agent sees at every step.
 
@@ -183,14 +184,14 @@ uvx --from 'git+https://github.com/todofixthis/phx-claude-siat@<tag>#subdirector
 
 These skills wrap the same-named skills from the
 [superpowers marketplace](https://github.com/obra/superpowers-marketplace) and add
-conventions the base skills leave out:
+conventions missing from the base skills:
 
 - **`receiving-code-review`** handles a few edge cases when fetching feedback, replies to
   reviewer comments, adds a cleanup step, and requires an ADR for any major decision that
   comes up during the review itself.
 - **`writing-plans`** creates the worktree and branch, and commits coding-agent
   documentation up front. It also makes plans more durable when execution spans several
-  sessions, and strengthens the plan quality review loop.
+  sessions, and strengthens the review loop for plan quality.
 
 > [!IMPORTANT]
 > To make sure your coding agent loads the right skills, add the following to
@@ -214,7 +215,7 @@ Install once, and the skills are available in every project.
 Then restart Claude Code.
 
 > [!IMPORTANT]
-> Some skills need an instruction before an agent reaches for them. Put those
+> Some skills need an instruction before an agent uses them. Put those
 > instructions in `~/.claude/CLAUDE.md`, so a user-level install behaves the same in every
 > project. Other skills need a program on your `PATH`. The
 > [notes on specific skills](#notes-on-specific-skills) above cover both.
@@ -259,7 +260,7 @@ cache clearing.
 Under `--plugin-dir`, the `writing-adrs` hooks use the checkout's own virtual environment,
 `${UV_PROJECT_ENVIRONMENT:-.venv}`. The sync removes nothing else in it. Leave
 `UV_PROJECT_ENVIRONMENT` unset, or set it to a path inside the checkout that has no `..`
-component and is not the checkout itself. The sync refuses any other path, and the hooks
+component and is not the checkout itself. The sync refuses any other path, so the hooks
 stay off.
 
 > [!WARNING]
@@ -293,22 +294,22 @@ git config core.hooksPath .githooks
 The `pre-commit` hook does two things. Whenever an ADR is staged, it regenerates
 `docs/adr/INDEX.md` from ADR frontmatter and **refuses the commit if that fails**, so a
 malformed ADR stops you there. It then reports any decision whose `scope` covers a staged
-path. That report is advisory and never blocks:
+path. That report is advisory, so it never blocks:
 
 ```
 Decisions binding these paths:
 007 (Accepted): Keep repo scripts stdlib-only — docs/adr/007-keep-repo-scripts-stdlib-only.md
 ```
 
-The report comes from `adr.py for`, the same lookup the session hooks make. It is also
+The report comes from `adr.py for`, the same lookup made by the session hooks. It is also
 where `Archived` decisions appear, because they are still in force but kept out of
 `INDEX.md`.
 
 Skipping the hook moves the failure to CI. On every pull request, `pr.yml` runs the tool's
-`check`, which fails the build on a stale index or on a `scope` entry that names a path
-that no longer exists. It then runs the consumer recipe above against the checkout, so the
-recipe can't break unnoticed. A missing hook shows up as a failing check rather than a
-stale file.
+`check`, which fails the build on a stale index or on a `scope` entry whose path no
+longer exists. It then runs the consumer recipe above against the checkout, so the recipe
+can't break unnoticed. A missing hook shows up as a failing check rather than a stale
+file.
 
 The setting lives in the clone's shared config and the path is relative, so one activation
 covers every worktree too. To regenerate the index by hand:
@@ -323,8 +324,8 @@ To check which decisions bind a file before you change it, run this from the rep
 uv run python skills/writing-adrs/adr.py for scripts/ci/versions.py
 ```
 
-Paths can be repo-relative or absolute. A path outside the repository binds nothing and
-prints nothing.
+Paths can be repo-relative or absolute. Decisions do not bind a path outside the
+repository, and the command does not print anything for it.
 
 ### Contributing
 

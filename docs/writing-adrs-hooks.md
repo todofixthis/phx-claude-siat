@@ -10,20 +10,20 @@ do two jobs:
 - **Report faults in the decision records once**, rather than on every turn until they're
   fixed ([ADR 026](adr/026-report-findings-by-delta-from-a-session-baseline.md)).
 
-This page assumes you know Claude Code hooks and their events. It assumes nothing about
-the plugin.
+This page assumes you know Claude Code hooks and their events. It does not assume that
+you know the plugin.
 
 ## Terms
 
-- **Scope.** The paths an ADR's frontmatter says it governs. Each entry is an exact file,
-  or a directory ending in `/` that covers everything beneath it.
+- **Scope.** The paths governed by an ADR, according to its frontmatter. Each entry is an
+  exact file, or a directory ending in `/` that covers everything beneath it.
 - **Binding.** A decision binds a path when its scope covers that path.
 - **Managed root.** A directory whose `docs/adr/INDEX.md` opens with the tool's generated
-  header. Everywhere else, the hooks do nothing.
-- **Fault.** Something wrong in the corpus. Examples include a scope entry that names a
-  path that no longer exists, a malformed ADR, two ADRs that share a number, a gap in the
-  numbering, a heading whose number disagrees with its filename, a stray file in
-  `docs/adr/`, and a stale index.
+  header. Everywhere else, the hooks have no effect.
+- **Fault.** Something wrong in the corpus. Examples include a scope entry whose path no
+  longer exists, a malformed ADR, two ADRs that share a number, a gap in the numbering, a
+  heading whose number disagrees with its filename, a stray file in `docs/adr/`, and a
+  stale index.
 - **Baseline.** The faults already present when the session started.
 - **Session state.** One small JSON file per session, under the plugin's data directory.
   It holds the baseline, the faults already reported, and the decisions already shown to
@@ -90,17 +90,18 @@ flowchart LR
     class E1,E2,E3,E4 ctx
 ```
 
-**Subagents** get the ① standing note at `SubagentStart` and nothing else from that stage,
-because they share the session's baseline. ② tracks deliveries per agent, so a subagent
+**Subagents** get only the standing note from stage ①, at `SubagentStart`, because they
+share the session's baseline. ② tracks deliveries per agent, so a subagent
 receives a decision on its own first touch even when the main thread already has it.
 `SubagentStop` runs the ④ check for the subagent.
 
 ## What the agent sees, step by step
 
 These steps come from a recorded session in this repository, with 29 decisions in force.
-Each block is the `additionalContext` the hook returned, verbatim except for two changes.
-Elisions are marked `[…]`, and the checkout path shows as `/work/phx-claude-siat`. Claude
-Code wraps each block in a system reminder, and none appears as a chat message.
+Each block is the `additionalContext` returned by the hook, verbatim except for two
+changes. Elisions are marked `[…]`, and the checkout path shows as
+`/work/phx-claude-siat`. Claude Code wraps each block in a system reminder, and the blocks
+do not appear as chat messages.
 
 ### 1. The session starts
 
@@ -113,11 +114,12 @@ decision is not relitigated. The decisions binding a file arrive in context the 
 time you touch it. Record a new decision with the phx:writing-adrs skill.
 ```
 
-The corpus has no faults, so the hook says nothing else and the human sees nothing.
+The corpus has no faults, so the hook does not say anything else and the human does not
+see anything.
 
 ### 2. The agent reads `skills/writing-adrs/hook.py`
 
-Fourteen decisions bind this file, more than the ten that one touch shows. This arrives
+Fourteen decisions bind this file, more than the ten shown on one touch. This arrives
 next to the `Read` result:
 
 ```text
@@ -138,7 +140,7 @@ only the ten rows shown in full as delivered.
 
 ### 3. The agent reads the same file again
 
-This arrives next to the second `Read` result. The four decisions named only by number now
+This arrives next to the second `Read` result. The four decisions listed only by number now
 arrive in full:
 
 ```text
@@ -150,18 +152,18 @@ docs/adr/INDEX.md before proposing an architectural or tooling change:
 - 031 (Accepted): Adopt a uv workspace at the repository root — […]
 ```
 
-From here on, none of these fourteen arrive again for the main thread, whatever path it
-touches:
+From here on, the main thread does not receive any of these fourteen again, whatever path
+it touches:
 
 - `Read pyproject.toml` (bound only by 031, already delivered): no context.
-- `Bash: uv run --directory skills/writing-adrs pytest -q`: no context. A path named in a
+- `Bash: uv run --directory skills/writing-adrs pytest -q`: no context. A path in a
   shell command counts as touched, but everything that binds `skills/writing-adrs/` has
   already arrived.
 
 ### 4. A subagent starts and reads `pyproject.toml`
 
-The subagent receives the standing note from step 1, then its own copy of 031, which the
-main thread already holds:
+The subagent receives the standing note from step 1, then its own copy of 031, even though
+the main thread already holds 031:
 
 ```text
 Decisions binding pyproject.toml — these paths, not the whole corpus; read
@@ -185,7 +187,7 @@ phx:writing-adrs found problems in /work/phx-claude-siat:
   decision still binds anything, and revisit it
 ```
 
-Later batches say nothing more about the fault, because the hook has already reported it.
+Later batches do not mention the fault again, because the hook has already reported it.
 
 ### 6. The agent tries to end its turn with the fault still open
 
@@ -200,8 +202,8 @@ introduced this session:
   which nothing matches. […]
 ```
 
-This happens once. If the agent stops again with the fault unfixed, the hook says nothing
-more and the turn ends.
+This happens once. If the agent stops again with the fault unfixed, the hook stays silent
+and the turn ends.
 
 ### 7. A new session starts with that fault in place
 
@@ -219,15 +221,15 @@ phx:writing-adrs found problems in /work/phx-claude-siat:
 
 The count drops to 28 because a decision with a fault is left out of the count and out of
 `INDEX.md` until it's fixed. A scope fault like this one still lets the decision bind its
-other paths, so the decision still arrives on first touch. A malformed ADR binds nothing
-until it's fixed. Of two ADRs that share a number, the one whose filename sorts second
-binds nothing.
+other paths, so the decision still arrives on first touch. A malformed ADR does not bind
+any path until it's fixed. Of two ADRs that share a number, the one whose filename sorts
+second does not bind any path.
 
 ## Edge cases
 
-- **Resuming** (`resume`) continues the same session, so nothing is delivered or reported
-  twice. **Forking** (`fork`) runs `SessionStart` again, but whether the fork carries its
-  parent's session id, and with it the parent's deliveries, is unverified
+- **Resuming** (`resume`) continues the same session, so the hooks do not deliver or
+  report anything twice. **Forking** (`fork`) runs `SessionStart` again, but whether the
+  fork carries its parent's session id, and with it the parent's deliveries, is unverified
   ([backlog item: verify the ADR hook on a forked session](backlog/verify-the-adr-hook-on-a-forked-session.md)).
 - **Compaction** (`SessionStart` with `compact`) forgets which decisions were delivered,
   because the compacted context may no longer hold them. Each decision arrives again on its
@@ -235,15 +237,16 @@ binds nothing.
   everything.
 - **Size.** One touch carries at most ten decisions in full and stays under 9,000
   characters, inside Claude Code's 10,000-character cap. A decision that doesn't fit is
-  named by number and path, and delivered in full on a later touch.
+  listed by number and path, and is delivered in full on a later touch.
 - **What counts as a touch.** `Read`, `Edit`, `Write`, and `NotebookEdit` touch their file
-  path. `Bash` touches every token in the command that names an existing path, and any file
-  a redirect is about to create. `Grep`, `Glob`, and `@`-mentioned files deliver nothing.
-- **Shell edits to an ADR** don't count as the agent's own ADR edit, so `INDEX.md` isn't
-  regenerated. The hook reports the stale index as a fault instead.
-- **The hooks never refuse anything.** Every hook exits 0 and returns context only, so no
-  tool call or prompt is ever denied. Step 6's one continuation is the only time the hooks
-  change what the agent does next.
+  path. `Bash` touches every token in the command that is an existing path, and any file
+  about to be created by a redirect. `Grep`, `Glob`, and `@`-mentioned files do not
+  deliver anything.
+- **Shell edits to an ADR** don't count as the agent's own ADR edit, so the hook doesn't
+  regenerate `INDEX.md`. The hook reports the stale index as a fault instead.
+- **The hooks never refuse anything.** Every hook exits 0 and returns context only, so the
+  hooks never deny a tool call or a prompt. Step 6's one continuation is the only time the
+  hooks change what the agent does next.
 - **A crashing hook** reports the error once per session as context, then stays silent.
 - **No `uv`.** If an earlier session already synced this plugin version's environment,
   every hook runs from it as usual, `SessionStart` included. Only a plugin update needs uv
@@ -252,22 +255,22 @@ binds nothing.
 - **Offline first session.** The first session after a plugin update syncs the tool's
   environment, which needs network access. If the sync fails, `SessionStart` says once
   that it could not build the environment, and every other event stays silent. The next
-  session with network access syncs it. The same note, which names these causes as
-  examples, appears in two other cases. The first is a Claude Code that sets no
-  `CLAUDE_PLUGIN_DATA`, which leaves the sync nowhere to build. The second is a checkout
-  loaded with `--plugin-dir` whose `UV_PROJECT_ENVIRONMENT` names a path with a `..`
+  session with network access syncs it. The same note, which lists these causes as
+  examples, appears in two other cases. The first is a Claude Code that does not set
+  `CLAUDE_PLUGIN_DATA`, so the sync has nowhere to build. The second is a checkout
+  loaded with `--plugin-dir` whose `UV_PROJECT_ENVIRONMENT` is a path with a `..`
   component, the checkout itself, or a place outside the checkout. The sync refuses that
   path, as the README's local development section explains.
-- **Interrupted sync.** The environment is marked complete only after a successful sync.
-  A first build cut short therefore leaves no marker, and every event stays silent, with
-  no note. The likeliest causes are a kill, or the 120 s `SessionStart` timeout on a slow
-  first build. Each plugin version has one environment that every session shares, so an
-  interrupted build silences every open session that uses it. A later `SessionStart`
+- **Interrupted sync.** The environment is marked complete only after a successful sync. A
+  first build cut short therefore does not leave a marker, so every event stays silent,
+  with no note. The likeliest causes are a kill, or the 120 s `SessionStart` timeout on a
+  slow first build. Each plugin version has one environment that every session shares, so
+  an interrupted build silences every open session that uses it. A later `SessionStart`
   re-syncs with the marker left in place, because a version's lock never changes, and a
   failed sync removes the marker. A checkout's lock can change, so a checkout's own venv
   is unmarked for the whole re-sync instead. The next `SessionStart` completes an
   unfinished build. So does any of the skill's own `adr.sh` commands, which rebuild the
   environment where the marker is missing.
 - **Parallel calls** share the state file under a lock. A call that can't get the lock
-  within about a second says nothing rather than delay the tool.
+  within about a second stays silent rather than delay the tool.
 - **Old state files** are pruned after 30 days, at session start.
