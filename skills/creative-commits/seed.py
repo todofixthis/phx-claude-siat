@@ -32,11 +32,16 @@ def main() -> None:
     # Preserve first-appearance order so output is deterministic, and strip the space that
     # a skin tone on its own forms a cluster with
     off_limits = list(dict.fromkeys(c.strip() for c in clusters if _EMOJI_RE.search(c)))
-    all_emoji = list(emoji.EMOJI_DATA)
+    # Other statuses are bare or partial spellings, which the off-limits list can miss
+    pool = [
+        char
+        for char, data in emoji.EMOJI_DATA.items()
+        if data["status"] == emoji.STATUS["fully_qualified"]
+    ]
 
     pick = None
     for _ in range(3):
-        pick = random.choice(all_emoji)
+        pick = random.choice(pool)
         if pick not in off_limits:
             break
 
