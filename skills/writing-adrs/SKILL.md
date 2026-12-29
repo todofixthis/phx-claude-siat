@@ -42,9 +42,9 @@ Every quoted argument in these commands sits in double quotes, where the shell s
 expands a backtick and a `$`, and a double quote ends the argument. In any argument to
 `adr.sh`, put a backslash before each backtick, `$`, double quote, and backslash:
 `--summary "Run \`adr.py check\` from \$HOME, not \"ty\"."`. Unescaped, the
-shell runs the backticked text as a command, so a summary naming `git push` would push,
-and it replaces a `$` name with a value or with nothing. The file shows no error either
-way.
+shell runs the backticked text as a command, so a summary that contains `git push`
+would push, and it replaces a `$` name with a value or with nothing. The file shows no
+error either way.
 
 The launcher's exit code says what went wrong:
 
