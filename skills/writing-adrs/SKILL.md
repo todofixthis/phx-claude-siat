@@ -36,7 +36,7 @@ prefix, and by the part after the colon where they do not.
 to fill. The tool refuses a `scope` entry naming nothing on disk, so name paths that exist.
 Never write the index or the fields the tool sets (`status`, `superseded-by`,
 `revisit-discharged-by`) by hand, even where the tool cannot run. Two exceptions: an edit that a
-migration playbook names, below, and an edit that a `check` finding on that field tells you
+migration playbook names, and an edit that a `check` finding on that field tells you
 to make. `scope`, `summary` and `revisit-when` stay yours to edit. The launcher's exit code says what went wrong:
 
 - **1, with `Error:` on stderr** — a refusal. It names what is wrong, an ADR or the arguments
@@ -56,22 +56,14 @@ Adopting a corpus written by hand, or under an earlier release of this skill, ta
 pass. Those commands refuse while any ADR under `docs/adr/` fails its rules, and the hooks
 stay silent until `docs/adr/INDEX.md` opens with the tool's generated header line. Run
 `check`. A finding on a shape that an earlier release accepted ends with the path of a
-migration playbook: follow that playbook for every ADR the finding names. Where the ADR is
-one you are drafting now, do the playbook's step that fits and skip its Review and Finish. A path printed by
-CI is on the CI machine, so open the file of the same name in
-`${CLAUDE_SKILL_DIR}/migrations/`. An edit that only clears the finding, such as `scope: []`
-in place of `tags`, passes `check` and leaves the decision binding nothing. Any other
-finding, such as a lowercase `status: accepted`, says what to fix. The playbook says when to
-run `index`, which writes the header and switches the hooks on.
-
-| Finding | Playbook |
-|---|---|
-| `status: Deprecated`; a value wrapped onto a second line, or written as a block scalar | `${CLAUDE_SKILL_DIR}/migrations/3.0.0.md` |
-| `tags`, or no `scope` | `${CLAUDE_SKILL_DIR}/migrations/4.0.0.md` |
-| A scalar `revisit-discharged-by`; an index this tool did not generate | `${CLAUDE_SKILL_DIR}/migrations/6.0.0.md` |
-| A number no ADR claims | `${CLAUDE_SKILL_DIR}/migrations/8.0.0.md` |
-| A value that is not valid YAML, or that holds something YAML drops | `${CLAUDE_SKILL_DIR}/migrations/9.0.0.md` |
-| Two ADRs that share a number | **Renumbering an ADR**, below |
+migration playbook, a file in `${CLAUDE_SKILL_DIR}/migrations/`: follow that playbook for
+every ADR the finding names. A path printed by CI is on the CI machine, so open the file of
+the same name in that directory. Where the ADR is one you are drafting now, do the
+playbook's step that fits and skip its Review and Finish. An edit that only clears the
+finding, such as `scope: []` in place of `tags`, passes `check` and leaves the decision
+binding nothing. Any other finding, such as a lowercase `status: accepted`, says what to
+fix. The playbook says when to run `index`, which writes the header and switches the hooks
+on.
 
 With the phx plugin's hooks active, the decisions binding a file arrive in your context the
 first time you touch it, the index is regenerated after you edit an ADR, and a `scope` entry

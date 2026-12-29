@@ -88,8 +88,8 @@ a format break ships four things:
 - A validator rule that recognises each shape the break retires. Its message gives the
   path of the playbook. The rule is never removed.
 - The playbook, one file for the break under `skills/writing-adrs/migrations/`, which
-  `SKILL.md` links to and the tool's wheel ships. It gives the steps for each retired
-  shape and says which the agent authors.
+  the tool's wheel ships and whose directory `SKILL.md` names. It gives the steps for each
+  retired shape and says which the agent authors.
 - A test that holds a corpus valid at the previous release and fails where `check` reports
   a finding on it that names no playbook.
 - Release notes that link the playbook and carry no steps of their own.
@@ -201,8 +201,8 @@ Six questions sit under that choice.
 ## Consequences
 
 - `skills/writing-adrs/` gains a `migrations/` directory, and the wheel's `only-include`
-  gains it too. `SKILL.md` links each playbook directly, and its adoption paragraph points
-  to them and no longer names two of the shapes itself.
+  gains it too. `SKILL.md` lists no playbook: its adoption paragraph names the directory
+  and leaves each finding to give its playbook's path.
 - The validator grows by one rule for each retired shape and never shrinks. Each rule
   cites this ADR in a comment.
 - The project-local `releasing` skill tells the author of a break's notes to link the

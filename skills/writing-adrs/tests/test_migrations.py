@@ -439,14 +439,12 @@ class CurrentCorpusTests(unittest.TestCase):
 
 
 class ShippedPlaybookTests(unittest.TestCase):
-    """Drift tests: each playbook is linked from the skill and shipped in the wheel."""
+    """Drift tests: the skill names the playbooks' directory, and the wheel ships it."""
 
-    def test_the_skill_links_every_playbook(self):
-        """`SKILL.md` names each playbook by its path under the skill's directory."""
+    def test_the_skill_names_the_playbook_directory(self):
+        """`SKILL.md` says where the playbooks are, for a path printed on another machine."""
         text = SKILL.read_text(encoding="utf-8")
-        for name in PLAYBOOKS:
-            with self.subTest(playbook=name):
-                self.assertIn(f"${{CLAUDE_SKILL_DIR}}/{MIGRATIONS_DIR.name}/{name}", text)
+        self.assertIn(f"${{CLAUDE_SKILL_DIR}}/{MIGRATIONS_DIR.name}/", text)
 
     def test_the_skill_has_the_section_findings_name(self):
         """The section a shared-number or gap finding names is a heading in `SKILL.md`."""
