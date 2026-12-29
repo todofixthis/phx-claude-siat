@@ -32,7 +32,7 @@ running, so the state files below belong to these sessions alone. Note the outpu
    Confirm **A** against the id Claude Code itself shows (`/status`, or the filename of the
    newest transcript under `~/.claude/projects/`).
 2. In the parent session, ask the agent to read `hooks/hooks.json`. Rows 022, 025, and 026
-   should arrive. Ask again, and nothing should arrive.
+   should arrive. Ask again, and the rows should not arrive a second time.
 3. Fork the session with either `claude --resume <A> --fork-session` or the in-session
    `/fork` or `/branch`, whichever your version has. On the command form, pass
    `--plugin-dir ./` again, or the fork has no hook at all. Before any tool call, read the
@@ -42,7 +42,7 @@ running, so the state files below belong to these sessions alone. Note the outpu
      populated `roots` entry shows that `SessionStart` ran for the fork. No new file means
      it did not run. Possible causes include a version that reports `fork` as `resume`, or a
      fork that uses another plugin data directory.
-   - If **B** equals **A**, the id is shared and there is no redundancy. You can stop here.
+   - If **B** equals **A**, the id is shared, so there is no redundancy. You can stop here.
 4. In the fork, with no tool call, ask the agent to quote verbatim the first line of the
    decisions block it received for `hooks/hooks.json`. A verbatim quote ("Decisions binding
    hooks/hooks.json — these paths, not the whole corpus …") means the transcript carried
@@ -66,8 +66,8 @@ correct.
 
 ## Why it is still worth doing
 
-Each repeated row costs context in a session the user forked precisely because it already
-holds useful context. ADR 025 also promises that each row lands once.
+Each repeated row costs context in a session the user forked because it already holds
+useful context. ADR 025 also promises that each row is delivered once.
 
 ## Acceptance
 

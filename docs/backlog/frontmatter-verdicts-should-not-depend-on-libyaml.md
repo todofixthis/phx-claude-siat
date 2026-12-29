@@ -18,8 +18,8 @@ in [`test_frontmatter.py`][] pins today's behaviour:
   (`a<BOM>b`), leading (`<BOM>a`), or inside double quotes (`"a<BOM>b"`). Only the escaped
   form, `"a\ufeffb"`, loads under both.
 
-So a hand-written ADR that holds either input passes `check` on a machine with libyaml and
-fails it on one without. Make the verdict the same under both loaders.
+So a hand-written ADR that holds either input passes `check` on a machine with libyaml
+and fails it on one without. Make the verdict the same under both loaders.
 
 **By default, report both inputs under both loaders**, in `_load_field`:
 
@@ -37,8 +37,8 @@ back to the pure-Python `BaseLoader`"), so if you take it, add a note to that AD
 
 The tool's own writer is already safe. `yaml_value` writes a value plain only when it reads
 back under both loaders, so it quotes a tab and escapes a BOM. Only hand-written values are
-exposed, and they're rare. But a corpus whose `check` passes in one CI and fails in another
-is the kind of disagreement ADR 034 set out to remove, and the person who meets it can't
+exposed, and they're rare. But ADR 034 set out to remove the kind of disagreement where a
+corpus's `check` passes in one CI and fails in another, and the person who meets it can't
 see the cause.
 
 ## Acceptance

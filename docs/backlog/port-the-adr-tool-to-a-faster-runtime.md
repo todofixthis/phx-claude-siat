@@ -21,21 +21,21 @@ keeps three things:
   strings.
 - The line-level rules stand: one field per line, no block scalar, and no duplicate key.
 - The turn budget and the 1 s p95 ceiling stand. [ADR 025][] cites them, and they must
-  keep a home.
+  stay recorded somewhere.
 
 ADR 034's two `uv`-only revisit conditions lapse with `uv` and are not carried over. They
 are a consumer without `uv`, and Claude Code installing Python dependencies itself.
 
 ## Why it is still worth doing
 
-Each hook event pays mostly for Python itself. ADR 022 split its 74 ms median into 2 ms for
-the shell gate, 15 ms of interpreter start, 24 ms of imports, 5 ms of handler work over 24
-decisions, and 28 ms of process spawning and jitter. ADR 034 projects about 21 ms more for
-the venv's start and the PyYAML import. A compiled binary drops interpreter start and
+Most of each hook event's cost is Python itself. ADR 022 split its 74 ms median into 2 ms
+for the shell gate, 15 ms of interpreter start, 24 ms of imports, 5 ms of handler work over
+24 decisions, and 28 ms of process spawning and jitter. ADR 034 projects about 21 ms more
+for the venv's start and the PyYAML import. A compiled binary drops interpreter start and
 imports entirely. The cost compounds. In a repository with a managed `docs/adr/INDEX.md`,
 every tool-calling turn fires about 1.7 events. Elsewhere, the shell gate exits in 2 ms.
 
-It is not urgent. ADR 034's estimate sits inside both its bounds, and its named first
+It is not urgent. ADR 034's estimate is inside both its bounds, and its named first
 lever, caching the parsed corpus by file modification time, is far cheaper. Weigh the two
 against each other before choosing this port.
 
@@ -50,7 +50,7 @@ against each other before choosing this port.
   into the skill (ADRs 023 and 035). [`scripts/backlog.py`][] imports `adr`, and
   [`scripts/ci/validate_manifests.py`][] imports the parser. After a port, `scripts/`
   either calls the binary or keeps Python copies beside it, which is the duplication
-  ADR 011 removed.
+  removed by ADR 011.
 - **Every caller changes.** [`hooks/hooks.json`][], [`.githooks/pre-commit`][], and
   [`.github/workflows/pr.yml`][] run the tool, and `pr.yml` will hold ADR 034's p95 check.
 - **The spec already exists.** The skill's `tests/`, including its drift test against

@@ -6,8 +6,8 @@
 ## What
 
 `parse_fields()` in [`frontmatter.py`] keeps the first line for a key and reports any later
-line as "sets field scope twice; the first value stands". If that first value then fails
-to load, nothing stands:
+line as "sets field scope twice; the first value stands". If that first value then fails to
+load, the tool does not keep either value:
 
 ```text
 scope: [{{x}}/]

@@ -6,8 +6,8 @@
 ## What
 
 Give [`skills/writing-adrs/SKILL.md`][] frontmatter that pre-approves
-`sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}"`, so the commands the skill tells
-the agent to run cost no permission prompt. Then restore the assertion in
+`sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}"`, so that the commands the skill
+tells the agent to run do not cost a permission prompt. Then restore the assertion in
 [`skills/writing-adrs/tests/test_skill_drift.py`][] that couples the grant to those
 command lines.
 
@@ -16,7 +16,7 @@ The grant was removed on 2026-09-03, because measurement showed it did not work.
 `allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/adr.py:*)` was denied permission at
 invocation, on the `Skill` tool itself, so the skill never loaded. With the invocation
 pre-approved, the skill loaded, but the `adr.py` command was still denied under both the
-`:*` and the ` *` rule forms. So the grant cost a prompt and bought nothing.
+`:*` and the ` *` rule forms. So the grant added a prompt without removing any.
 
 ## Why it is still worth doing
 
@@ -32,8 +32,8 @@ harness that honours a skill's `allowed-tools` for a bundled tool.
 - That session runs `sh "${CLAUDE_SKILL_DIR}/adr.sh" "${CLAUDE_PLUGIN_DATA}" check`
   without a permission denial.
 - `skills/writing-adrs/tests/test_skill_drift.py` asserts the grant's rule text against the
-  command lines the skill gives, in place of today's assertion that the frontmatter carries
-  no grant.
+  command lines the skill gives, in place of today's assertion that the frontmatter has no
+  grant.
 
 [`skills/writing-adrs/SKILL.md`]: ../../skills/writing-adrs/SKILL.md
 [`skills/writing-adrs/tests/test_skill_drift.py`]: ../../skills/writing-adrs/tests/test_skill_drift.py

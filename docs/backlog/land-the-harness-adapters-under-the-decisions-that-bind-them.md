@@ -14,12 +14,12 @@ The change that adds each adapter file also does the following. The files are
 - Add the files to the `manifests` path filter in [`pr.yml`][]. Without that, a pull
   request touching only an adapter skips [`validate_manifests.py`][].
 - Extend `validate_manifests.py` as ADR 041's Consequences list: both modules exist,
-  `package.json` names the plugin as `plugin.json` does and carries no version, and the
-  install commands in [`README.md`][] name `main`.
+  `package.json` has the plugin name that `plugin.json` has and has no version, and the
+  install commands in [`README.md`][] give `main` as the ref.
 
-Keep `package.json` free of `dependencies`, and name Pi's own packages as peer
-dependencies: Pi installs a package's dependencies on every user's machine at each install
-and update.
+Keep `package.json` free of `dependencies`, and declare Pi's own packages as peer
+dependencies, because Pi installs a package's dependencies on every user's machine at each
+install and update.
 
 Settle the smoke test for each adapter at the same time. ADR 041 leaves two questions
 open: whether seeing a hook deliver needs a model turn, and so a key or a fake provider,
@@ -31,7 +31,7 @@ and what schedule the test runs on besides pull requests.
 - A pull request that changes only an adapter file runs the `manifests` job.
 - `adr.py for package.json` lists ADR 001.
 - Each of these fixtures fails `validate_manifests.py`: a README install command with no
-  ref, a `package.json` with a `version`, and a `package.json` naming another plugin.
+  ref, a `package.json` with a `version`, and a `package.json` with another plugin's name.
 - Each adapter has a smoke test against the real harness, and its schedule is recorded.
 
 [ADR 001]: ../adr/001-co-locate-marketplace-and-plugin.md

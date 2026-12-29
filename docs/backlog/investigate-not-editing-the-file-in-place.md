@@ -55,11 +55,11 @@ because the tool edits the real file:
 
 - two runs under different state directories left one file mutated with no copy;
 - `--restore` during a live run gave that run a wrong verdict;
-- a file the user could not write was found out only after the baseline, and left a
-  copy that refused every later run;
+- the tool found out only after the baseline that the user could not write the file, and
+  it left a copy that refused every later run;
 - a relative `XDG_STATE_HOME` put the copy inside the consumer's tree.
 
-The fix wave that followed closed all four, and the move to Git removed the state
+The fixes that followed closed all four, and the move to Git removed the state
 directory that the first and last depended on. Its own design left new cases open: a work
 tree moved after a kill is not refused, and an editor's rename-style save moves the file
 off the locked inode. `docs/backlog/generalise-the-mutation-tool.md` lists both.
@@ -67,10 +67,11 @@ off the locked inode. `docs/backlog/generalise-the-mutation-tool.md` lists both.
 The final reviewer wrote an overlay prototype of about 20 lines. It ran the mutated code
 although a valid, stale `.pyc` for the original existed. The file's checksum did not
 change. The prototype worked through `uv run`. When the test command ran `python -I`,
-which ignores `PYTHONPATH`, the overlay did not load, and the prototype could tell.
+which ignores `PYTHONPATH`, the overlay did not load, and the prototype could tell that
+it had not loaded.
 
-In a control run, an agent without the skill was asked the same question the skill
-answers. It answered correctly, and it did so by mutating copies of the files in a
+In a control run, an agent without the skill was asked the same question answered by
+the skill. It answered correctly, and it did so by mutating copies of the files in a
 scratch directory.
 
 ## What the overlay spike found
@@ -94,7 +95,7 @@ which the marker showed that the mutation was never served was reported as UNKNO
   audit hook on the `cpython.run_file` event runs the mutated code as `__main__` and
   raises `SystemExit` with its exit code. For any other exception, the hook prints the
   traceback without its own frame and raises `SystemExit(1)`. Exit codes, `atexit`
-  handlers and tracebacks came through unchanged.
+  handlers, and tracebacks came through unchanged.
 - **A project's own `sitecustomize`.** The overlay's module shadows it, so the module
   walks `sys.path` past its own directory and runs the first `sitecustomize.py` it
   finds.
@@ -109,14 +110,14 @@ The results:
 - One matching CAUGHT hid the same fault. A test in `skills/writing-adrs/tests/` copies
   the plugin tree and runs the copy, so 12 tests failed under the overlay and 13 in
   place.
-- The overlay errs in one direction only. Code it does not reach runs the original, so
-  it can report a false MISSED but not a false CAUGHT.
+- The overlay errs in one direction only. Where the overlay does not reach code, the
+  original runs, so the overlay can report a false MISSED but not a false CAUGHT.
 - An audit hook on the `open` event can count reads of the target's bytes. It counted
   them in 11 of the 15 runs, and in four of the six runs that ended MISSED. A tool that
   flagged every such MISSED as uncertain would flag most of them in this repository.
 - The overlay must not set `sys.dont_write_bytecode`. It needs no bytecode measure at
-  all, and the setting leaked into every Python process the suite started, which failed
-  three of the mutation tool's own tests for any mutation.
+  all, and the setting leaked into every Python process the suite started. The leaked
+  setting failed three of the mutation tool's own tests for any mutation.
 - A project's own `sitecustomize` module still ran when the overlay chained to it.
 
 Each mutation ran from the working directory shown, with the test command
@@ -141,13 +142,13 @@ Each mutation ran from the working directory shown, with the test command
 | `skills/mutation-testing` | `mutate.py` | `EXIT_REFUSED = 2` | `EXIT_REFUSED = 5` | CAUGHT | CAUGHT |
 | `skills/mutation-testing` | `mutate.py` | `OUTPUT_TAIL_LINES = 40` | `OUTPUT_TAIL_LINES = 41` | CAUGHT | CAUGHT |
 
-The sources were at commit `46b9101`. An anchor may no longer match once its file
-changes; pick a mutation that gives the same in-place verdict.
+The sources were at commit `46b9101`. If an anchor no longer matches because its file
+changed, pick a mutation that gives the same in-place verdict.
 
-The spike did not decide the question. The overlay removes every state that the
-in-place design guards, but in this repository it gives a wrong or uncertain answer
-wherever a test copies the source file. A copy of the tree does not have that fault,
-because the copied file is a real file.
+The spike did not decide the question. The overlay removes every state guarded by the
+in-place design, but in this repository it gives a wrong or uncertain answer wherever a
+test copies the source file. A copy of the tree does not have that fault, because the
+copied file is a real file.
 
 ## Complications
 
@@ -160,8 +161,8 @@ interpreter loads it through the overlay:
   runs the original. A test command that runs `python -I` loses it too, though the tool
   can tell, because the overlay then never loads.
 
-The tree copy has the costs ADR 038 lists under Option 3: what Git ignores must be
-copied or rebuilt, and a test command that names an absolute path runs against the
+The tree copy has the costs ADR 038 lists under Option 3: anything ignored by Git must
+be copied or rebuilt, and a test command that uses an absolute path runs against the
 original. In this repository the ignored `.venv` is 75 MB.
 
 ## Acceptance

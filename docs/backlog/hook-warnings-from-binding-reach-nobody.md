@@ -12,11 +12,11 @@ only to the debug log. `hook.py` always exits 0, so the agent never sees that li
 the hook. In a fixture corpus with two files numbered 003, three `hook.py` runs on one path
 printed the warning to stderr three times and put none of it in stdout.
 
-The fault itself is not silent. `inspect()` reports it as a finding. `SessionStart`
-reports that finding at baseline, with a `systemMessage` to the human. `PostToolBatch`
-reports it when it appears mid-session, and `Stop` raises it once more (ADR 026). A
-fixture run confirmed the baseline and mid-session cases. What is lost is which paths are
-affected. An agent that edits a file the colliding ADR scopes gets no sign that the file's
+The fault itself is not silent. `inspect()` reports it as a finding. `SessionStart` reports
+that finding at baseline, with a `systemMessage` to the human. `PostToolBatch` reports it
+when it appears mid-session, and `Stop` raises it once more (ADR 026). A fixture run
+confirmed the baseline and mid-session cases. What is lost is which paths are affected. An
+agent that edits a file scoped by the colliding ADR does not get any sign that the file's
 decisions are not loaded.
 
 If it starts to matter, return the warnings from `binding()`, keeping the stderr print for
@@ -25,9 +25,9 @@ If it starts to matter, return the warnings from `binding()`, keeping the stderr
 
 ## Complications
 
-- `on_pre_tool_use` returns `None` when no row is new. A colliding ADR binds nothing, so
-  the case that warrants a warning is usually the one with no rows. That early return has
-  to change.
+- `on_pre_tool_use` returns `None` when no row is new. A colliding ADR does not bind
+  anything, so the case that warrants a warning is usually the one with no rows. That early
+  return has to change.
 - Once-per-session delivery needs state keyed by the warning text. `State.root()` records
   `reported` by `Finding.id`, and these warnings are strings.
 - Changing what `binding()` returns changes its callers and their tests.
@@ -37,9 +37,9 @@ If it starts to matter, return the warnings from `binding()`, keeping the stderr
 ## Acceptance
 
 - A test in [`skills/writing-adrs/tests/test_hook.py`][] builds a corpus with a shared
-  number. It asserts that the first `PreToolUse` on a path the colliding ADR scopes carries
-  the "binds nothing here" line in `additionalContext`, and that a second `PreToolUse` does
-  not.
+  number. It asserts that the first `PreToolUse` on a path scoped by the colliding ADR
+  carries the "binds nothing here" line in `additionalContext`, and that a second
+  `PreToolUse` does not.
 - `adr.py for` still prints the warning to stderr and exits 0.
 - ADR 029's Consequences match.
 

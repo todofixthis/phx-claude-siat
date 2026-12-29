@@ -8,8 +8,8 @@
 
 `on_pre_tool_use` in [`skills/writing-adrs/hook.py`][`hook.py`] records a row as injected
 when it returns the row's text. If the harness then denies the tool call and drops that
-call's `additionalContext`, the row is recorded but never seen, and no later touch
-delivers it.
+call's `additionalContext`, the row is recorded but never seen, and a later touch does
+not deliver it.
 
 ## Measuring it
 
@@ -23,8 +23,8 @@ evidence.
 Run an allowed call first as the positive control. If its token is not in the transcript,
 hook context is not written there, and the method cannot tell lost from delivered. Give
 each case, the control included, a fresh session. The hook records rows per decision, not
-per path, so any later touch that binds an already-delivered decision returns nothing, and
-that silent repeat reads as lost.
+per path, so a later touch that binds an already-delivered decision does not return
+anything, and that silent repeat reads as lost.
 
 Test each denial separately, because they can differ:
 
@@ -32,17 +32,17 @@ Test each denial separately, because they can differ:
 - another `PreToolUse` hook that returns a deny
 - an auto-mode classifier denial
 - a settings `deny` rule, which may stop the call before `PreToolUse` runs at all. In that
-  case nothing is recorded and nothing is lost.
+  case the rows are neither recorded nor lost.
 
 If every case either delivers the token or never runs the hook, delete this item. If any
 case loses it, design the fix. [`hooks/hooks.json`][] registers `PostToolBatch`, not
 `PostToolUse`. Before deferring the record to either event, check whether that event lists
-the denied call. If it does, moving the record there fixes nothing.
+the denied call. If it does, moving the record there does not fix anything.
 
 ## Acceptance
 
 - The outcome for each denial case, with the Claude Code version, goes in a
-  `## Revisit watch` entry on ADR 025, which owns the once-per-row delivery promise.
+  `## Revisit watch` entry on ADR 025, which promises to deliver each row once.
 - If rows are lost, a test in [`skills/writing-adrs/tests/test_hook.py`][`test_hook.py`]
   simulates a denial as a `PreToolUse` with no later post event. It then asserts that a
   second touch of the same path delivers the row in full.

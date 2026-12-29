@@ -5,8 +5,8 @@
 
 ## What
 
-Add a command that sets the plugin up, on every harness [ADR 041][] supports. Decide its
-design in an ADR first, because it writes into files the plugin does not own.
+Add a command that sets the plugin up, on every harness supported by [ADR 041][]. Decide
+its design in an ADR first, because it writes into files not owned by the plugin.
 
 At project level it:
 
@@ -21,14 +21,14 @@ skill to its `-conventions` skill (ADR 043).
 
 Three things shape the design:
 
-- [ADR 023][] lets a shipped tool write a fixed template of its own, and nothing an
-  agent wrote. The `AGENTS.md` line fits. Wiring a hook to a project's conventions does
-  not, so that part is the agent's.
+- [ADR 023][] lets a shipped tool write a fixed template of its own, but not anything
+  written by an agent. The `AGENTS.md` line fits. Wiring a hook to a project's conventions
+  does not, so that part is the agent's.
 - The name differs by harness. Claude Code namespaces a command as `/phx:init`. OpenCode
   has a built-in `init`, and Pi does not namespace commands.
-- It must skip what something else owns: a project generated from a template that
-  already supplies the line and the job, and a global instructions file that is a
-  symlink or is generated.
+- It must skip anything owned by something else: a project generated from a template that
+  already supplies the line and the job, and a global instructions file that is a symlink
+  or is generated.
 
 The command would live under `commands/`, with its deterministic half beside
 [`skills/writing-adrs/`][].
@@ -36,8 +36,9 @@ The command would live under `commands/`, with its deterministic half beside
 ## Acceptance
 
 - An ADR records what the command writes, where, and what it refuses to touch.
-- Running it twice changes nothing the second time.
-- Run against a global instructions file that is a symlink, it writes nothing there.
+- Running it twice does not change anything the second time.
+- Run against a global instructions file that is a symlink, it does not write anything
+  there.
 - It runs under its harness's name on Claude Code, OpenCode, and Pi.
 
 [ADR 023]: ../adr/023-let-a-shipped-tool-write-what-it-wholly-owns.md

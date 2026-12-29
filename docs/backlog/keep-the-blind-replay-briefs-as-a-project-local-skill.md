@@ -11,32 +11,35 @@ five briefs, copied below as that session wrote them, with its scratch directory
 
 The replay ran in this order:
 
-1. Clone repositories whose ADRs the author of the change has not read. The five the
-   selector brief names are spent, as are the repositories in ADR 040's tables: the skill
-   takes the pool as an input.
+1. Clone repositories whose ADRs the author of the change has not read. The five listed
+   in the selector brief can't be reused, nor can the repositories in ADR 040's tables,
+   so the skill takes the pool as an input.
 2. A selector subagent, which must not read the changed skill, picks the samples and writes
    `problems/`, `record/`, `fixtures.tsv` and a sealed answers file.
 3. For each sample, export the fixture commit twice with
    `git archive <sha> | tar -x -C <dir>`, then `git init` and one commit, so that no later
-   history is visible, and delete any line `fixtures.tsv`'s fourth column names. The two
-   skill texts are the released `SKILL.md` (`git show origin/main:skills/writing-adrs/SKILL.md`)
-   and the working-tree one, each copied to the scratch directory. Assign them to labels X
-   and Y at random per sample, in a key file the judge is told not to open.
-4. One drafter subagent per fixture, prompted with the drafter brief's path, its fixture
-   directory, its skill text's path and its `problems/` file. Where a drafter ends with questions, a stand-in
-   maintainer subagent answers them from that sample's record file, and the answers go back
-   to the drafter and into `questions.md` in the fixture.
+   history is visible, and delete any line identified in `fixtures.tsv`'s fourth column.
+   The two skill texts are the released `SKILL.md`
+   (`git show origin/main:skills/writing-adrs/SKILL.md`) and the working-tree one, each
+   copied to the scratch directory. Assign them to labels X and Y at random per sample, in
+   a key file the judge is told not to open.
+4. Run one drafter subagent per fixture, prompted with the drafter brief's path, its
+   fixture directory, its skill text's path, and its `problems/` file. Where a drafter ends
+   with questions, a stand-in maintainer subagent answers them from that sample's record
+   file, and the answers go back to the drafter and into `questions.md` in the fixture.
 5. A judge subagent scores each pair against the sealed answers without the label key.
 6. Optionally, a reviewer subagent per skill text runs Pass 1 on the same draft.
 
 ## What the skill must add to the briefs
 
-- The briefs name one scratch directory, shown as `<scratch>`: the skill needs a variable
-  for it. They also name `/home/user` paths, which fence a subagent off the live checkouts
-  that hold the answers: the skill needs a variable for those too, not their removal.
-- The selector brief points at two files that no longer exist. For `survey/BRIEF.md`, give
+- The briefs use one scratch directory, shown as `<scratch>`, so the skill needs a
+  variable for it. They also use `/home/user` paths, which keep a subagent out of the live
+  checkouts that hold the answers. The skill needs a variable for those paths too, and must
+  not remove them.
+- The selector brief refers to two files that no longer exist. For `survey/BRIEF.md`, give
   the selector the three definitions under "Sample classes" below. For `survey/SAMPLES.md`,
-  give it the decisions ADR 040's two tables name, to exclude them and their template twins.
+  give it the decisions listed in ADR 040's two tables, so that it excludes them and their
+  template twins.
 - Fixtures leaked across samples: one sample's fixture tree held another sample's landed
   ADR. Have the selector list every such overlap, and delete the other sample's ADR file
   from the fixture before the single commit.
@@ -45,9 +48,10 @@ The replay ran in this order:
   subagents a replay needs before it starts: two drafters per sample, a stand-in maintainer
   per drafter that asks, the selector, the judge, and two reviewers per Pass 1 comparison.
 - Run the two Pass 1 reviewers on a draft from each skill text, not one draft. ADR 040's
-  comparison used only the new-text draft, which already named the premise, so it could not
-  show what the released Pass 1 finds unaided.
-- Run more than one draft per text where the budget allows. One run per text gives no rate.
+  comparison used only the new-text draft, which already identified the premise, so it
+  could not show what the released Pass 1 finds unaided.
+- Run more than one draft per text where the budget allows. One run per text does not
+  give a rate.
 
 ## Sample classes
 
@@ -56,25 +60,26 @@ The replay ran in this order:
   removed the constraint, a decision reversed soon after, a chain of patches to one design,
   or machinery later deleted. An ADR superseded because the world changed is not a negative.
 - **Positive (reframing):** an ADR that questioned or removed a constraint, or whose landed
-  version stepped out of the frame its first draft sat in.
+  version left the frame of its first draft.
 - **Control:** an ADR that accepted its frame where that was plainly right, because the
   premise was external, cheap to accept, or settled by a prior ADR.
 
 ## Why it is still worth doing
 
 The briefs existed only in a session's scratch directory. The harness was built twice in
-that session, and the first build was flawed in ways the second fixed: samples that had
-shaped the change, and replies written with hindsight. A later change to what
-`writing-adrs` decides would otherwise start from the flawed design. The return is
-uncertain, since such changes are rare and each replay costs a dozen or more subagents; if
-no such change is planned, deleting this item loses only the briefs.
+that session, and the second build fixed the first build's flaws: samples that had shaped
+the change, and replies written with hindsight. A later change to what `writing-adrs`
+decides would otherwise start from the flawed design. The benefit is uncertain, since such
+changes are rare and each replay costs a dozen or more subagents. If no such change is
+planned, deleting this item loses only the briefs.
 
 ## Acceptance
 
-- A project-local skill holds the briefs with every scratch and checkout path a variable.
+- A project-local skill holds the briefs, with every scratch path and checkout path as a
+  variable.
 - The skill states the subagent count before any subagent starts.
 - A dry run on one sample produces two drafts, a `questions.md` where a drafter asked, and
-  a judge's score that names neither skill text.
+  a judge's score that does not identify either skill text.
 
 ## The briefs
 
