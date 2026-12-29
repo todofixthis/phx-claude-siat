@@ -222,6 +222,10 @@ there.
   `${CLAUDE_…}` name.
 - The README's pre-commit recipe keeps `${CLAUDE_SKILL_DIR}`, and its instruction to have
   the skill loaded covers every harness: the agent writes the path it was told.
+- **Note, 2026-12-30:** OpenCode reports the directory after the skill's text, and versions
+  before 2.6.4 cut that line off `writing-adrs`, which was too long. [ADR 046][] limits a
+  published `SKILL.md` so the line arrives. That closes one way the first revisit condition
+  could come about; the condition itself is still live.
 - ADR 003 stands. Its mechanism, the base directory the harness reports, is what the
   first sentence falls back to.
 - The same pass gives the skills that dispatch a subagent or name a built-in tool the
@@ -235,6 +239,7 @@ there.
 [ADR 041]: 041-hand-write-the-harness-adapters-and-validate-them.md
 [ADR 042]: 042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 043]: 043-extend-another-plugin-s-skill-without-requiring-it.md
+[ADR 046]: 046-keep-a-published-skill-md-short-enough-to-arrive-whole.md
 [`adr.sh`]: ../../skills/writing-adrs/adr.sh
 [`hook.py`]: ../../skills/writing-adrs/hook.py
 [neutral]: ../backlog/write-skill-text-that-reads-the-same-on-every-harness.md

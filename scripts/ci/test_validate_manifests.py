@@ -386,6 +386,50 @@ class CheckSkillTextTests(ManifestTestCase):
         self.assertEqual(self.errors_from(vm.check_skill_text, self.root), [])
 
 
+class CheckSkillSizeTests(ManifestTestCase):
+    """Unit tests for ``check_skill_size()``."""
+
+    def write_sized(self, path: Path, size: int, filler: str = "x") -> None:
+        """Write a valid SKILL.md of exactly `size` bytes, padded with `filler`."""
+        head = SKILL_FRONTMATTER.format(name=path.name)
+        room = size - len(head.encode())
+        count, rest = divmod(room, len(filler.encode()))
+        self.write_skill(path, body=head + filler * count + "x" * rest)
+        self.assertEqual((self.root / path / vm.SKILL_FILENAME).stat().st_size, size)
+
+    def check(self) -> list:
+        """Run the size check over the fixture."""
+        return self.errors_from(vm.check_skill_size, self.root)
+
+    def test_accepts_a_skill_at_the_limit(self):
+        """The limit itself is allowed."""
+        self.write_sized(vm.PUBLISHED_SKILL_ROOT / "full", vm.MAX_SKILL_BYTES)
+        self.assertEqual(self.check(), [])
+
+    def test_reports_each_skill_over_the_limit(self):
+        """One byte over fails, and every skill that is over is named with its size."""
+        for name in ("first", "second"):
+            self.write_sized(vm.PUBLISHED_SKILL_ROOT / name, vm.MAX_SKILL_BYTES + 1)
+        errors = self.check()
+        self.assertEqual(len(errors), 2)
+        for name, error in zip(("first", "second"), errors, strict=True):
+            path = vm.PUBLISHED_SKILL_ROOT / name / vm.SKILL_FILENAME
+            self.assertIn(f"{path} is {vm.MAX_SKILL_BYTES + 1} bytes", error)
+
+    def test_counts_bytes_rather_than_characters(self):
+        """Harnesses cap bytes, so text under the limit in characters can still be over."""
+        path = vm.PUBLISHED_SKILL_ROOT / "accented"
+        self.write_sized(path, vm.MAX_SKILL_BYTES + 1, filler="ā")
+        text = (self.root / path / vm.SKILL_FILENAME).read_text(encoding="utf-8")
+        self.assertLess(len(text), vm.MAX_SKILL_BYTES)
+        self.assertEqual(len(self.check()), 1)
+
+    def test_ignores_project_local_skills(self):
+        """A skill that ships nowhere reaches only maintainers, and is left alone."""
+        self.write_sized(vm.SKILL_ROOTS[1] / "local", vm.MAX_SKILL_BYTES + 1)
+        self.assertEqual(self.check(), [])
+
+
 class CheckSkillsTests(ManifestTestCase):
     """Unit tests for ``check_skills()``."""
 
@@ -650,6 +694,23 @@ class ValidateTests(ManifestTestCase):
         self.assertIn("is not releasable", err)
         self.assertIn("docs/adr/010", err)
         self.assertIn("does not match", err)
+
+    def test_reports_a_directory_with_no_skill_file_without_crashing(self):
+        """A directory left behind by another branch is reported, and stops no other check."""
+        leftover = vm.PUBLISHED_SKILL_ROOT / "leftover"
+        (self.root / leftover).mkdir()
+        code, _, err = self.run_validate()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{leftover / vm.SKILL_FILENAME} is missing", err)
+
+    def test_fails_on_a_published_skill_over_the_size_limit(self):
+        """The size check runs as part of the whole, and fails it."""
+        path = vm.PUBLISHED_SKILL_ROOT / "long"
+        body = SKILL_FRONTMATTER.format(name=path.name) + "x" * vm.MAX_SKILL_BYTES
+        self.write_skill(path, body=body)
+        code, _, err = self.run_validate()
+        self.assertEqual(code, 1)
+        self.assertIn(f"over the {vm.MAX_SKILL_BYTES} a published skill may hold", err)
 
 
 class RepoRootTests(unittest.TestCase):

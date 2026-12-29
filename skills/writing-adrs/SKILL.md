@@ -30,7 +30,7 @@ prefix, and by the part after the colon where they do not.
 | Validate without writing; exits 1 on any finding — what a CI job would run | `sh "${CLAUDE_SKILL_DIR}/adr.sh" check` |
 | Mark an ADR superseded | `sh "${CLAUDE_SKILL_DIR}/adr.sh" supersede OLD --by NEW` |
 | Record a discharged revisit trigger | `sh "${CLAUDE_SKILL_DIR}/adr.sh" discharge OLD --by NEW --leaving "Conditions still live."` — `--leaving` is for a trigger NEW spent only part of; omit it where NEW spent the whole |
-| Renumber an ADR to resolve a real collision | `sh "${CLAUDE_SKILL_DIR}/adr.sh" renumber OLD [NEW]` — omit `NEW` to let the tool pick |
+| Renumber an ADR to resolve a real collision | `sh "${CLAUDE_SKILL_DIR}/adr.sh" renumber OLD [NEW]`, after reading `${CLAUDE_SKILL_DIR}/renumbering.md` — omit `NEW` to let the tool pick |
 
 `new` writes the frontmatter complete and the body as the Format template below, for you
 to fill. The tool refuses a `scope` entry naming nothing on disk, so name paths that exist.
@@ -152,7 +152,7 @@ value already in quotes, the comment sits outside them: delete it or move it ins
 
 - **`status`** — `Accepted`, `Archived`, or `Superseded`. All three stay in the repo; the last two are excluded from `docs/adr/INDEX.md`, which is what an agent loads by default.
   - `Accepted` — in force, and worth carrying in context.
-  - `Archived` — in force, but defended by something other than being read, so it need not be carried in context. Archive only when you can **name a defence the breach path passes through while the work is still being planned**. Only four qualify, unless another meets that same timing test: a comment wherever a breach would be authored, met as an agent explores the code; a path-scoped rule reaching what the decision binds, met when an agent reads one of those files and qualifying only on the terms set out below; a project's ambient instructions (`AGENTS.md`, or the harness's equivalent) that forbid every option the ADR rejected, met before the session's first action and qualifying only on the terms set out in Defending a decision with ambient project instructions, below; and a breach so large it needs its own ADR, met when the archived-decisions check below runs. An automated check is not enough on its own — a failing hook or pull request arrives after the wrong work is built, protecting the branch rather than the effort. Judge a defence by whether a breacher meets it in time; how tempting the rejected option is decides nothing. Five ways one fails: a comment covers only the sites it sits in, so treat a set of files as growing unless you can call it closed; a comment in the files that *keep* a decision does not guard the new file that would break it; a rule reaches only the reader whose tools load it, so a breacher reading from a shell meets nothing at all, and one creating a file meets nothing unless something matching the rule's globs was read earlier in the same session; an ambient-instructions defence reaches only the agent types the harness loads it into, whatever tool a breacher reads with — see Defending a decision with ambient project instructions, below, for which types miss it; and where an ADR rejects several options, a defence covering one covers none. **Name the defence in `archived-because`**; archiving without one is a bet nobody recorded. Set the status whenever a defence that passes the timing test exists, including long after writing — unless the ADR's `revisit-when` is still live: archiving drops the decision from `docs/adr/INDEX.md`, taking its trigger out of the Revisit column too, the column this skill already sends a reader to for what is still worth watching. A trigger that is unfired, or close to firing, is a reason to stay `Accepted` even once a qualifying defence exists.
+  - `Archived` — in force, but defended by something other than being read, so it need not be carried in context. Archive only when you can **name a defence the breach path passes through while the work is still being planned**. Only four qualify, unless another meets that same timing test: a comment wherever a breach would be authored, met as an agent explores the code; a path-scoped rule reaching what the decision binds, met when an agent reads one of those files and qualifying only on the terms in `${CLAUDE_SKILL_DIR}/archiving.md`; a project's ambient instructions (`AGENTS.md`, or the harness's equivalent) that forbid every option the ADR rejected, met before the session's first action and qualifying only on the terms in the same file; and a breach so large it needs its own ADR, met when the archived-decisions check below runs. An automated check is not enough on its own — a failing hook or pull request arrives after the wrong work is built, protecting the branch rather than the effort. Judge a defence by whether a breacher meets it in time; how tempting the rejected option is decides nothing. Five ways one fails: a comment covers only the sites it sits in, so treat a set of files as growing unless you can call it closed; a comment in the files that *keep* a decision does not guard the new file that would break it; a rule reaches only the reader whose tools load it, so a breacher reading from a shell meets nothing at all, and one creating a file meets nothing unless something matching the rule's globs was read earlier in the same session; an ambient-instructions defence reaches only the agent types the harness loads it into, whatever tool a breacher reads with — `archiving.md` lists which types miss it; and where an ADR rejects several options, a defence covering one covers none. **Read `${CLAUDE_SKILL_DIR}/archiving.md` before archiving on a rule or on ambient instructions.** **Name the defence in `archived-because`**; archiving without one is a bet nobody recorded. Set the status whenever a defence that passes the timing test exists, including long after writing — unless the ADR's `revisit-when` is still live: archiving drops the decision from `docs/adr/INDEX.md`, taking its trigger out of the Revisit column too, the column this skill already sends a reader to for what is still worth watching. A trigger that is unfired, or close to firing, is a reason to stay `Accepted` even once a qualifying defence exists.
   - `Superseded` — replaced by a later ADR; set `superseded-by`.
 
   Status tracks only whether a decision is in force and how it is defended. A provisional decision, or one near its revisit trigger, stays `Accepted` — nearly reopenable makes it more worth carrying, not less.
@@ -162,7 +162,7 @@ value already in quotes, the comment sits outside them: delete it or move it ins
   - **Not globs.** Matching one means parsing a grammar most repos do not define, and a prefix survives a rename that a pattern naming files would not.
   - **Name the shallowest set that is true.** A wide entry is right where the decision is wide. Where a decision covers three of six sibling directories, name the three: the parent would be shallower and false, and a false entry is worse than a long list. Every entry is a path a later refactor can break, so depth you did not need is maintenance you did.
   - **A repo-wide convention has no root shorthand** — name the top-level directories it genuinely reaches. Being made to list them is the point: most "repo-wide" decisions turn out not to be.
-  - **An `Archived` ADR defended by a rule names that rule file too** — the files a comment defends are in `scope` already; the rule defending them is not. See Defending a decision with a path-scoped rule, below.
+  - **An `Archived` ADR defended by a rule names that rule file too** — the files a comment defends are in `scope` already; the rule defending them is not.
   - **`scope: []`** is a real answer, for a decision whose subject is not a file at all — a platform setting, a habit at review time. Say in Decision why there is no file home.
   - **The tool rejects** an entry naming nothing on disk, a glob, and a directory written without its trailing `/`. A `[` counts as a glob, so a directory such as `app/[id]/` cannot be scoped by name: scope its parent.
 - **`summary`** — one sentence: what was decided, not why. This appears verbatim in the index. Phrase it so a reader who sees _only_ the frontmatter won't breach the decision: name the binding choice, including the notable rejected alternative where one exists (e.g. "Use mypy, not ty"). Leave the revisit trigger to `revisit-when`: the index carries that in a column of its own, so naming it here spends the reader's sentence twice.
@@ -212,132 +212,6 @@ A comment naming an ADR reaches a reader the index cannot: someone editing the f
 - **A citation names the ADR number and what the decision forbids at that line — never the reasoning.** The reasoning has a home; a comment repeating it becomes a second source of truth, and the two drift. An error message is the exception, since its reader is already blocked and a clause of *why* is what makes it actionable. Fix one citation form per repo and record it where code authors meet it: two forms in one tree is what leaves a later check with nothing to match.
 - **A citation covers the file it sits in and nothing else.** Citing three of five call sites reads as a defended decision and is not one.
 - **Deletion is the failure to plan for, not staleness** — numbers are never reused, so an ageing citation still points into a chain. The one exception is a both-merged renumber (see **Renumbering an ADR**): the vacated number stays with the decision that kept it, so a citation missed there resolves to that other decision instead of dangling where you would notice — which is the silent failure the numbering rule exists to prevent. But refactor the code and the comment goes with it, and where it was an `Archived` ADR's defence, nothing reports the loss, because the ADR is invisible by design.
-
-## Defending a decision with a path-scoped rule
-
-A rule is a Markdown file whose frontmatter carries a `paths:` list of globs; the harness
-injects the whole file when its read tool touches a file one of them matches. Keep it in
-`.agents/rules/`, the home for agent metadata no single harness owns, and symlink
-`.claude/rules` to that directory: Claude Code scans the `.claude` path alone, so
-`.agents/rules/` without the symlink loads nothing and says nothing.
-
-A rule reaches files nobody has written yet, which a comment cannot — though never from
-their creation, only from a read that matched its globs. So where a decision binds a set
-you cannot call closed, and no breach of it would be large enough to need its own ADR, the
-rule is the defence left. It defends only what its harness reaches, where a comment sits
-in the bytes and so meets every reader by every route. Archive on a rule alone only where
-the breaches you are defending against would be authored by an agent that reaches the file
-through the tool its harness loads rules on — see what loads it, below, because the routes
-that miss are ordinary ones. Where a person in an editor would author a breach, the files
-they touch need a comment too.
-
-Written in the same change as the archival, naming the ADR's number and stating what the
-decision forbids while the reasoning stays in the ADR, and named in `archived-because` —
-as for a comment. Beyond that:
-
-- **Every path in `scope` needs a defence reaching it**, bar the rule's own entry, which
-  the next bullet puts there. Defences compose, so a rule for the growing part and
-  comments in the files that are fixed is a complete answer — but only where that second
-  part is closed, and a directory prefix rarely is, which usually leaves widening the
-  globs as the only way to cover one. A wider glob spends the rule's whole length on every
-  matching read; that is what the coverage costs. `scope` holds prefixes and never
-  globs, so the translation is yours to make: `test/` needs `test/**`, where a rule
-  matching only `**/test_*.py` leaves the rest of that prefix uncovered.
-- **Name the rule file in `scope` as well**, by the path the repository stores — with the
-  layout above, the `.agents/rules/` one, since that is what gets staged and what a lookup
-  matches. Deleting the rule removes the defence, and the ADR being out of the index by
-  design, nothing in the corpus says so. The tool does: the entry then names nothing on
-  disk, which it reports as dangling — in the session that deletes it where the hooks are
-  active, and at the next `check` otherwise. Which tool did the deleting does not matter:
-  the hooks run after a batch of any kind, so a shell `rm` reaches them as surely as an edit.
-  What none of that catches is the symlinked form of the entry, which resolves on
-  disk and quietly matches nothing.
-- **Never archive on a rule outside the repository** — one in `~/.claude/rules/` loads on
-  your machine and on nobody else's.
-- **Watch the rule arrive before archiving on it, and do it in a fresh session**, since a
-  rule already loaded never injects again and every later observation is then unreadable —
-  a widened glob and a broken one look identical. One session per file you check: read the
-  file your globs cover least obviously, the one at the edge of the prefix or the extension
-  you nearly forgot, because any matching file proves only that the harness loads rules at
-  all. To check the trigger rather than the coverage, read it from a shell first and see
-  nothing, then with the read tool and see the rule; the reverse order proves nothing, the
-  rule being loaded by the time the shell read runs.
-
-**A rule loads once, at the first read matching its globs, and covers the rest of that
-session** — later reads inject nothing, including of the same file, while a rule matched
-only later arrives then. So one read of a matching file covers the work that follows it,
-files written afterwards included. Each subagent counts as its own session: it loads for
-itself and inherits nothing from whoever dispatched it.
-
-What triggers that first load is the read tool alone. Not a shell read (`cat`, `sed`,
-`grep`), which is no edge case: a harness mode that steers reading to the shell makes it
-the common path. Not the `Write` that creates a matching file
-([anthropics/claude-code#23478](https://github.com/anthropics/claude-code/issues/23478),
-closed as not planned). So the question to settle before archiving is not whether a
-particular file gets read, but whether the work reaches the scope through the read tool at
-all: an agent that greps its way through, or is steered to the shell, meets the rule
-never, however many matching files it touches. Verified in Claude Code on 2026-08-29,
-within single sessions; whether a load survives a context compaction was not measured, so
-do not lean on it for one.
-
-## Defending a decision with ambient project instructions
-
-A project's ambient instructions — `AGENTS.md`, or the harness's equivalent, such as
-`CLAUDE.md` symlinked to it — load before a session's first action, ahead of a comment
-(met only once an agent explores the code) and a path-scoped rule (met only once a read
-matches its globs). That earlier load is what makes ambient project instructions a
-candidate fourth defence; it does not by itself make one qualify.
-
-It does not reach every agent. Measured in Claude Code on 2026-09-01, by asking one
-subagent of each type to report its own context with no tool use, against a control
-question — a Markdown line-length rule the corpus does not have — whose honest answer was
-"not present": every type answered the control correctly, so the split below is signal,
-not confabulation.
-
-| Agent type | Project `AGENTS.md` |
-|---|---|
-| `claude` | present |
-| `claude-code-guide` | present |
-| `Explore` | **absent** |
-| `general-purpose` | present |
-| `Plan` | **absent** |
-| `statusline-setup` | present |
-
-The two absent types are the two the harness describes as read-only — a weaker guarantee
-than it sounds, since both keep `Bash` and so can author a breach through a heredoc, and
-`Plan` is the type doing the planning the timing test is named after. **Re-measure before
-relying on this table.** Which agent types exist and what each is given is harness
-behaviour, not repository state, so nothing here fails a check when it changes; the method
-is one probe per type against one control question, so re-running it costs little.
-
-Two gates decide whether that load is enough to archive on, and a defence failing either
-stays merely a candidate:
-
-- **Does the text forbid every option the ADR rejected**, not merely state the rule it
-  chose? This is the rejected-options coverage test the `status` field entry already
-  states for every defence: prescriptive prose that only states a preference guards
-  nothing.
-- **Is `revisit-when` still live?** Same test as above for every defence — don't archive
-  while a trigger is unfired or close to firing.
-
-Both gates were worked out from real archivals attempted on this ground and reverted, not
-from theory, so treat a proposed one as no more settled than either of those was — check
-both explicitly rather than trusting that ambient instructions "obviously" cover the case.
-
-One argument for archiving anyway is worth naming so it is not re-derived and believed:
-that an agent lacking ambient project instructions also lacks any route to
-`docs/adr/INDEX.md`, since reading the index is itself an ambient-instructions rule — so
-the defence would cover a superset of what archiving removes. It does not: the plugin's
-`SessionStart`/`SubagentStart` hook (`hooks/hooks.json`, running
-`skills/writing-adrs/hook.py`) injects a note telling every session and subagent, wherever
-the hooks run and unconditionally there, to read `docs/adr/INDEX.md` before proposing an architectural change — an
-agent missing `AGENTS.md` reaches the index the same way one that has it does. That one
-counterexample is all the refutation needs. `README.md` is not a second: it describes what
-the hook regenerates without sending anyone to the index.
-
-Written in the same change as the archival, naming the ADR's number and stating what the
-decision forbids while the reasoning stays in the ADR, and named in `archived-because` —
-as for a comment or a rule.
 
 ## Linking references
 
@@ -434,7 +308,7 @@ Dispatch a subagent to review the draft as a senior engineer would. Give it the 
 - **Framing** — give it the load-bearing test from Conventions, and have it find the load-bearing premises itself rather than audit those the ADR lists: which statement in Context, or which thing every option keeps, would let a cheaper option win, or leave nothing to decide, if dropped? For each: is the place it was decided cited, and was its cost weighed there? Have it open that place, and look — prior ADRs, the request, a repository the project names — before calling an uncited premise undecided; quote in the brief whatever the request said of a premise, since the reviewer cannot see the conversation. Where its cost was weighed nowhere: did the draft check what the premise buys, by observation and not by repeating the premise's stated reason, and does an option or a Decision sub-question vary it? Material findings, each reported with the check to run or the question for the maintainer, never a redesign: a load-bearing premise whose cost was weighed nowhere and that no observation checks, whether or not an option varies it; one whose cost was weighed nowhere that neither an option nor a Decision sub-question varies; an alternative dismissed only in Consequences; an accepted option whose new invariants, special cases or guards for its own workaround go unpriced. Nothing is reported on a frame Context declares interim, with the state aimed for and what stops reaching it; on a premise decided with its cost weighed, or whose removal would not change the ranking — judged without the grounds the draft has left unverified, since a cheaper option rejected only on those is still open: "have you considered not doing this?" with no premise named is not a finding.
 - **Unsurfaced trade-offs** — are there notable costs, risks, or downsides of the accepted option the ADR does not mention?
 - **Implicit assumptions** — what does the decision take for granted that a reader would not know? Each should be stated explicitly.
-- **Archival** — if the ADR is `Archived`, does `archived-because` name a defence that exists and lands early enough to change the plan rather than only reject the result? Push back hard: a decision that merely feels settled is the tempting one to archive, and a wrongly archived one stays invisible until someone re-litigates it. Where the defence is a path-scoped rule, have it open the rule file: does it exist, does it live in the repository, did it go in with the archival, is every path in `scope` bar the rule's own entry reached by the rule's globs or by another named defence, does it state the constraint itself rather than only pointing at the ADR, and did the archiver watch it load in a session that had read nothing matching beforehand? Then the gate the rule stands or falls on: would the breaches it defends against be authored by an agent reading through the tool the rule loads on, and do comments cover the files a person editing by hand would author in? Where the defence is ambient project instructions, have it open the file: does the text forbid every option the ADR rejected rather than merely state the one it chose? Whatever the defence, does a live or near-fired `revisit-when` argue for staying `Accepted` regardless? If it is `Accepted`, ask whether a *qualifying* defence could be named — not whether anything defends it, since a real defence can still fail the timing test.
+- **Archival** — if the ADR is `Archived`, does `archived-because` name a defence that exists and lands early enough to change the plan rather than only reject the result? Give it `${CLAUDE_SKILL_DIR}/archiving.md`, with that path filled in, where the defence is a rule or ambient instructions. Push back hard: a decision that merely feels settled is the tempting one to archive, and a wrongly archived one stays invisible until someone re-litigates it. Where the defence is a path-scoped rule, have it open the rule file: does it exist, does it live in the repository, did it go in with the archival, is every path in `scope` bar the rule's own entry reached by the rule's globs or by another named defence, does it state the constraint itself rather than only pointing at the ADR, and did the archiver watch it load in a session that had read nothing matching beforehand? Then the gate the rule stands or falls on: would the breaches it defends against be authored by an agent reading through the tool the rule loads on, and do comments cover the files a person editing by hand would author in? Where the defence is ambient project instructions, have it open the file: does the text forbid every option the ADR rejected rather than merely state the one it chose? Whatever the defence, does a live or near-fired `revisit-when` argue for staying `Accepted` regardless? If it is `Accepted`, ask whether a *qualifying* defence could be named — not whether anything defends it, since a real defence can still fail the timing test.
 - **Revisit trigger** — does `revisit-when` state a condition whose arrival would change the choice, rather than one the decision already accommodates? Where it is unset, ask what would reopen the decision: nothing reopening it is a real answer, an unstated condition is one nobody will act on.
 - **Factual accuracy** — is every claim about tooling, workflow, or platform behaviour true of the actual configuration? Have it check config, workflow files, and live settings itself rather than review your notes, and report what each claim was verified against. A premise the ADR itself hedges — "unverified", "presumably", "should" — is a finding: verify it, or show the decision does not rest on it.
 - **Frontmatter sufficiency** — would an agent that reads _only_ the frontmatter (`summary`, `scope`, `status`, `revisit-when`) avoid breaching this decision? If the decision constrains future work, the `summary` must make that constraint discoverable and `scope` must name the paths where a breach would be authored — an ADR scoped narrower than it binds is unreachable from the files it governs. This holds for `Archived` ADRs too, even though nothing reads their frontmatter by default: archiving is reversible, and one restored later — perhaps because it was archived in error — carries whatever it was written with.
@@ -511,41 +385,8 @@ None of the edits these five workflows make to an older ADR — marking it super
 
 ## Renumbering an ADR
 
-Expect to need this. Numbers are allocated by reading the directory, so two branches open at
-once often take the same one. Nothing surfaces that while the branches are apart; the tool
-reports a collision once both land in one tree — after a rebase or a merge from the trunk
-brings a sibling's now-merged ADR in beside yours.
-
-**Do not renumber ahead of that moment to dodge a collision you have only heard about** — from
-a sibling PR's diff, a teammate, wherever. Skipping to a number nothing claims yet leaves the
-one you vacated unclaimed too, and `check` now refuses that (ADR 033) the same way it refuses
-two files sharing a number. Keep your own number until a real collision exists in your own
-tree; two branches landing on the same number is resolved once, by whichever merges second,
-not by one guessing ahead of the other.
-
-Once a real collision exists — your rebase brought a sibling's ADR in under the same number as
-your own — run `sh "${CLAUDE_SKILL_DIR}/adr.sh" renumber OLD` on your own file, `OLD` being
-the number you now share; leave `NEW` for the tool to pick (one past everything now in the
-tree). It picks whichever of the two `OLD`-numbered files sorts first by filename — check
-that this is the one you meant to move before trusting the result, since the tool has no
-other way to tell your file from the sibling's, and refuses outright rather than guess if a
-third file also claims `OLD`. It moves the file, the heading, and the index outright, and a
-peer's link target naming the moved file's own slug follows too, since that slug belongs to
-no other file. Everything else a peer says about `OLD` — a bare `ADR OLD` citation,
-`superseded-by: OLD`, `revisit-discharged-by: [OLD]` — is safe to rewrite the same way only
-while `OLD` names one file; the moment it names two, nothing left in that text says which one
-was meant, so every one of those is left naming `OLD` and reported for you to move by hand —
-alongside every citation outside `docs/adr/` (a code comment, `AGENTS.md`, a plan, a skill),
-which this never edits either. The search covers the `ADR NNN` and `NNN-<slug>` forms alone: a
-path form such as `docs/adr/NNN` matches neither, and the renumbered ADR's own `summary`,
-`revisit-when` or body naming its number is yours too. Searching by hand, anchor the number at both ends and allow any padding (`rg '\bADR 0*100\b'`): a bare `ADR 100` also matches `ADR 1000`. Miss one and it still resolves — to
-whichever decision kept the number — which is the silent failure the numbering rule exists to
-prevent. Say in its Context that it was renumbered and from what, so a citation you could not
-reach — a review comment, a link from outside the repository — still leads somewhere.
-
-Give `NEW` yourself only to land on a specific, already-gap-free number for a reason unrelated
-to the collision — grouping related decisions adjacently, say. The tool refuses either way, an
-omitted or a given `NEW` alike, if the move would leave a hole behind.
-
-A renumber is a mechanical edit, like the five workflow edits above, so it does not re-owe the
-Review passes: the decision itself is untouched.
+Two branches open at once often take the same number. Keep yours until the other ADR is in
+your own tree, after a rebase or a merge: never move ahead of that to dodge a collision you
+have only heard about. Once both are in your tree, read
+`${CLAUDE_SKILL_DIR}/renumbering.md` before running `renumber`. It covers which of the two
+files the tool moves, and which citations it leaves for you to move by hand.
