@@ -108,6 +108,22 @@ jobs:
       - name: Check the consumer recipe still resolves
         run: uvx --from ./skills/writing-adrs phx-adr check
 
+      # ADR 047: a finding on a retired shape prints its playbook's path, so the wheel
+      # that consumers' CI runs must ship the playbook at that path.
+      - name: Check the wheel ships the playbook a finding names
+        run: |
+          corpus=skills/writing-adrs/tests/fixtures/corpora/before-4.0.0
+          if out=$(uvx --from ./skills/writing-adrs phx-adr --repo-root "$corpus" check 2>&1); then
+            echo "❌ check passed a corpus that holds a retired shape"
+            exit 1
+          fi
+          playbook=$(printf '%s\n' "$out" | grep -o '(to migrate, follow [^)]*)' | head -n 1 | sed 's/^(to migrate, follow //; s/)$//')
+          if [ -z "$playbook" ] || [ ! -f "$playbook" ]; then
+            echo "❌ no playbook at the path the finding prints: '$playbook'"
+            exit 1
+          fi
+          echo "✅ the wheel ships $playbook"
+
   manifests:
     needs: changes
     if: needs.changes.outputs.manifests == 'true'

@@ -14,6 +14,9 @@ from frontmatter import parse_frontmatter
 
 ALLOWED_TOOLS_FIELD = "allowed-tools"
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+# Every Markdown file an agent is sent to read from disk: the ones beside the skill, and the
+# migration playbooks.
+LINKED_FILES = sorted({*SKILL.parent.glob("*.md"), *adr.MIGRATIONS_DIR.glob("*.md")} - {SKILL})
 RE_FORMAT_FENCE = re.compile(r"## Format\n\nFile: .*?\n\n```markdown\n(.*?)```", re.DOTALL)
 LAUNCHER = r'sh "\$\{CLAUDE_SKILL_DIR\}/adr\.sh"'
 RE_COMMAND_LINE = re.compile(rf"`{LAUNCHER} ([a-z]+)[^`]*`")
@@ -56,19 +59,22 @@ class LinkedFileTests(unittest.TestCase):
         commands = RE_COMMAND_LINE.findall(SKILL.read_text(encoding="utf-8"))
         self.assertIn("renumber", commands)
 
+    def test_the_linked_files_include_the_playbooks(self):
+        """The two checks below read the files beside the skill and every playbook."""
+        names = {path.name for path in LINKED_FILES}
+        self.assertLessEqual({"archiving.md", "renumbering.md", *adr.PLAYBOOKS}, names)
+
     def test_no_linked_file_names_the_launcher(self):
         """A launcher named without its directory would run from the user's repository."""
-        for path in sorted(SKILL.parent.glob("*.md")):
-            if path != SKILL:
-                with self.subTest(file=path.name):
-                    self.assertNotIn("adr.sh", path.read_text(encoding="utf-8"))
+        for path in LINKED_FILES:
+            with self.subTest(file=path.name):
+                self.assertNotIn("adr.sh", path.read_text(encoding="utf-8"))
 
     def test_no_linked_file_names_a_claude_variable(self):
         """An agent reads a linked file from disk, where no harness fills a variable in."""
-        for path in sorted(SKILL.parent.glob("*.md")):
-            if path != SKILL:
-                with self.subTest(file=path.name):
-                    self.assertNotIn("CLAUDE_", path.read_text(encoding="utf-8"))
+        for path in LINKED_FILES:
+            with self.subTest(file=path.name):
+                self.assertNotIn("CLAUDE_", path.read_text(encoding="utf-8"))
 
 
 class FieldNameTests(unittest.TestCase):
