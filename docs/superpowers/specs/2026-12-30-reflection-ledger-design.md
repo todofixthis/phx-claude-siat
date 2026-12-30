@@ -55,9 +55,11 @@ The design has failed, even if it works as specified, where any of these happens
 - A transcript quote, a secret, or another person's name reaches a ledger that is pushed
   to GitHub. The user's own host name and project names are accepted there (see "A session
   record holds context tags and observations").
-- The ledger tool runs a Git command in a checkout that the user works in. Writing ledger
-  files into a plain directory that the user chose, inside a work tree or not, is allowed.
-  The user commits those files.
+- The ledger tool runs a Git command that changes a checkout the user works in, or its
+  remote: an add, a commit, a checkout, a rebase, or a push. A command that only reads,
+  such as one that finds the repository root, is allowed. Writing ledger files into a
+  plain directory that the user chose, inside a work tree or not, is also allowed. The
+  user commits those files.
 - A reflection applies a change that the user declined.
 - A reflection adds a second rule beside a rule that already failed.
 - An older plugin on one machine corrupts or hides records that a newer plugin wrote on
@@ -81,12 +83,16 @@ The design has failed, even if it works as specified, where any of these happens
   resolver in `skills/writing-adrs/sync.sh`. No skill text names a data directory. The
   resolver gives a different directory on each harness: Claude Code's plugin data
   directory, `${XDG_DATA_HOME:-$HOME/.local/share}/phx` on OpenCode and Pi, and the
-  system's temporary directory anywhere else. "Open questions for Phoenix" covers what
-  that means for the default ledger.
+  system's temporary directory anywhere else. This design does not use the resolver, for
+  the reason given under "The ledger has one fixed home".
+- **ADR 046 and the 10.0.0 release.** `feature/10.0.0` is being released. This work starts
+  after that release reaches `develop`, and its branch is rebased on `develop` then. The
+  new ADR takes the next free number after 046.
 - **ADRs 003, 005, 006, 031, and 036** bind the tool's files, its workspace member, the
   manifest check, and its `pr.yml` job. The plan must read them.
-- **ADR 046** is accepted on `feature/10.0.0` and is not on `develop`. It records no format
-  version for the ADR corpus. This design differs, for reasons given under "Approaches".
+- **ADR 046** is accepted on `feature/10.0.0` and was not on `develop` on 2026-12-30. It
+  records no format version for the ADR corpus. This design differs, for reasons given
+  under "Approaches".
 - **Cloud sessions**, as tested on 2026-12-30 against `todofixthis/config-claude`:
   - A cloud session can push to a second repository that is attached to it, on any branch
     name and on `main`.
@@ -109,7 +115,7 @@ The design has failed, even if it works as specified, where any of these happens
 | C. A dedicated ledger repository | Counts across projects in cloud sessions. Every consumer must create one. |
 | D. A directory that the user configures, with optional Git sync | One code path covers A, B, and a directory in any existing repository. It costs a configuration rule. |
 
-Phoenix chose D, with B as the default. Work stays on the default. Personal use points at a
+Phoenix chose D, with a private directory in the user's home as the default. Work stays on the default. Personal use points at a
 directory in `todofixthis/config-claude`. The tool treats every location as a directory. A
 Git location adds a pull before a read and a commit and push after a write.
 
@@ -172,7 +178,8 @@ The context tags are:
 - the provider and the model identifier, each exactly as the harness reports it
 - the model variant or thinking level, where the harness shows it
 - whether the session is cloud or local
-- the project, as the repository's name
+- the project: the owner and name from the URL of the remote `origin`, or the name of the
+  main work tree's directory where the repository has no such remote
 - the host name, for a local session
 - the harness's session identifier, where it has one
 - the `phx` plugin version
@@ -191,21 +198,23 @@ A path is stored relative to the repository root or to the home directory, writt
 
 Where the agent cannot establish a tag, the record holds `unknown`. The agent never
 guesses. The tool fills in what it can find without the agent: the date, the host name,
-the plugin version, and the format version.
+the project, the plugin version, and the format version.
 
 Each observation holds:
 
 - a registered pattern key
 - the signal type, from the table in the skill's Phase 1
 - a one-line summary of the pattern, in general terms
-- its disposition:
-  - `discarded`: seen, and below every threshold
-  - `covered`: an instruction that already exists covers the pattern, and the session
-    broke it
-  - `asked`: put to the user, who gave no answer before the run ended
-  - `declined`: put to the user, who refused the change
-  - `fixed`: a change was made
-- for `covered`, the file and heading of the instruction that exists
+- the instruction that already covers the pattern, where one exists, as a file and a
+  heading. An observation with this field is called covered: the rule exists and the
+  session broke it.
+- its outcome:
+  - `recorded`: seen, and nothing was put to the user
+  - `asked`: a change was put to the user and not made. Either the user gave no answer
+    before the run ended, or the skill handed the change over as text (see "Promotion
+    counts sessions")
+  - `declined`: a change was put to the user, who refused it
+  - `fixed`: a change was made that outlives the session
 - for `fixed`, the file that the fix changed, one line that says what changed, and whether
   the fix is user-level or project-level
 - the skill or plugin that the observation implicates, with its version where known
@@ -245,40 +254,73 @@ patterns.
 
 The tool counts, for each pattern, the sessions that observed it. Two records with the
 same harness session identifier count as one session. Where a harness gives no session
-identifier, records with the same host name, project, and UTC date count as one session.
-That rule can count two real sessions as one. It never counts one session twice, and an
-under-count delays a promotion where an over-count would cause a wrong one.
+identifier, the tool groups records with the same host name and project: a record made
+within six hours of the record before it joins that record's session. The grouping can
+count two short sessions as one, which delays a promotion. It can count one session twice
+only where the session reflects twice more than six hours apart.
 
-The skill's three-stage filter changes in three ways:
+The skill's three-stage filter changes in these ways:
 
 - **Stage 1 records instead of dropping.** Every signal becomes an observation, including
   a one-off and a correction that existing instructions already cover.
 - **Counts across sessions promote.** A pattern seen in two sessions, the current one
   included, goes to Stage 2. A pattern seen in three goes to Stage 3. The existing
   thresholds for repeats inside one session stay, and the higher stage wins.
-- **A declined pattern is never applied automatically.** After a `declined` observation,
-  the pattern stays at Stage 2 at most, whatever its count. The skill asks again only when
-  three more sessions have seen it since the refusal, and it shows the refusal's date.
+- **A refusal quiets a pattern.** After a `declined` observation, the skill puts no
+  change for that pattern to the user until three more sessions have seen it. That holds
+  for every kind of proposal, a failed rule included. Until then the pattern's
+  observations are `recorded`, and the report lists the pattern in one line with the
+  refusal's date. When the skill does ask again, it asks: a declined pattern is never
+  applied automatically, whatever its count.
 - **A pattern that recurs after a fix is a failed rule.** The tool reports a pattern with
   an observation in a later session than a `fixed` one, where the fix applied to that
   later session. A project-level fix applies to later sessions in the same project. A
-  user-level fix applies to later sessions with the same cloud or local tag, because a
-  cloud session and a local session read different instruction files. A second
-  observation inside the session that made the fix never counts.
-- **A `covered` observation is a failed rule at once.** The rule exists and the session
+  user-level fix applies to later sessions with the same harness name and the same cloud
+  or local tag, because each harness reads its own instruction files, and a cloud session
+  reads different ones from a local session. A second observation inside the session that
+  made the fix never counts.
+- **A covered observation is a failed rule at once.** The rule exists and the session
   broke it, so no count is needed.
 - **A recurrence that the fix did not apply to is reported as "fixed elsewhere".** The
   skill proposes to move or copy the rule to where the later session reads it.
 
-For a failed rule, the skill proposes to rewrite the rule, move it, or replace it with a
-hook or a tool. It never adds a second rule. A failed rule outranks Stage 3: the pattern
-appears only in the failed-rules section, and the skill asks before it changes anything.
+Before the skill treats a pattern as a failed rule, it checks that the recorded file still
+holds the fix. A fix made on a branch that has not merged is absent from the next
+session's checkout. Where the fix is absent, the skill reports the pattern as "fixed
+elsewhere".
 
-The report gains three things: the session count beside each item, each newly registered
-pattern beside the existing patterns nearest to it, and a section for failed rules.
+For a failed rule, the skill proposes to rewrite the rule, move it, or replace it with a
+hook or a tool. It never adds a second rule. A failed rule and a "fixed elsewhere"
+pattern both outrank Stage 3: the pattern appears only in its own section of the report,
+and the skill asks before it changes anything.
+
+An outcome is `fixed` only where the change outlives the session. In a cloud session a
+user-level instruction file is deleted with the container. There the skill gives the user
+the text of the change to apply at its source, and the outcome is `asked`.
+
+The report gains four things: the session count beside each item, each newly registered
+pattern beside the existing patterns nearest to it, a section for failed rules, and a
+section for patterns fixed elsewhere.
 
 No time window limits the count in this version. The report shows the dates, and the user
 judges.
+
+### The ledger has one fixed home
+
+The tool keeps its state in `${XDG_DATA_HOME:-$HOME/.local/share}/phx/reflection`, on every
+harness. That directory holds the default ledger, the configuration file, and the tool's
+clone of a Git location.
+
+The tool does not use ADR 044's resolver. The resolver gives Claude Code and OpenCode
+different directories on one machine, so a user of both would get two ledgers that never
+count together. A ledger is also the user's data, and it should outlive a plugin version,
+a plugin uninstall, and a change of harness. The new ADR must record this departure from
+ADR 044's rule that per-user state goes through the resolver.
+
+Where neither `XDG_DATA_HOME` nor `HOME` is set, the tool resolves no location.
+
+The skill's text never names the fixed home, as ADR 044 requires of skill text. The tool
+prints any path that the agent or the user needs.
 
 ### The user configures the location
 
@@ -286,8 +328,8 @@ The tool resolves the location in this order:
 
 1. An environment variable. A cloud environment can set a variable once, and a fresh
    container has no configuration file.
-2. A configuration file in the per-user data directory.
-3. The default, a directory in the per-user data directory.
+2. The configuration file in the fixed home.
+3. The default, a directory in the fixed home.
 
 A location is either a directory, or a Git repository with a branch and a directory inside
 it. The branch defaults to the repository's default branch. A consumer whose default
@@ -295,7 +337,7 @@ branch requires pull requests names another branch.
 
 ### A Git location syncs from the tool's own clone
 
-The tool keeps its own clone in the per-user data directory and never uses a checkout that
+The tool keeps its own clone in the fixed home and never uses a checkout that
 the user works in. A push from the user's checkout would also publish any unrelated commit
 the user had not pushed.
 
@@ -347,8 +389,9 @@ current session as it does today. It tells the user that nothing was recorded an
 
 ## Who decided what
 
-Phoenix decided: the ledger comes first; the location is configurable with the per-user
-default; a Git repository is the only remote storage in this version; the ledger for
+Phoenix decided: the ledger comes first; the location is configurable with a private
+default; the tool's state has one fixed home on every harness; the work starts after the
+10.0.0 release reaches `develop`; a Git repository is the only remote storage in this version; the ledger for
 `todofixthis/config-claude` goes on `main`; a registry nudges reuse; tags carry version
 numbers, the `phx` version, and a format version.
 
@@ -360,10 +403,13 @@ The rest is Claude's call and open to correction:
 
 - JSON files and a standard-library tool
 - a session record for an empty reflection
-- the five dispositions, and what `declined` and `covered` do to promotion
+- the four outcomes, the covered field, and what a refusal and a covered observation do
+  to promotion
+- "fixed elsewhere", and the rule that a fix counts only where it outlives the session
+- the project name taken from the remote `origin`
 - the rule that decides whether a fix applied to a later session
 - host name and project name stored as they are, and paths stored relative
-- the fallback that groups records into sessions where a harness gives no identifier
+- the six-hour rule that groups records into sessions where a harness gives no identifier
 - the two-session and three-session thresholds, with no time window
 - the 300-pattern revisit size
 - the remote's file winning when two machines register one key
@@ -389,39 +435,15 @@ The rest is Claude's call and open to correction:
   2026-12-30. A local Claude Code session was not checked.
 - Whether a real push, not a dry run, succeeds from a clone that the tool makes in a cloud
   session.
-- Whether Claude Code deletes a plugin's data directory when the plugin is uninstalled.
 - Whether Omnigent, which Phoenix uses at work, presents itself as Claude Code. The tool
   runs anywhere Python does, so the question affects only how the skill's text loads
   there.
 
-## Open questions for Phoenix
-
-### Where the default ledger lives
-
-ADR 044's resolver gives Claude Code and OpenCode different directories on one machine.
-At work, Phoenix uses both. With the resolver, the default would make two ledgers that
-never count together, and each harness would need its own configuration file. That breaks
-the goal of one ledger.
-
-Claude's recommendation is one fixed home on every harness,
-`${XDG_DATA_HOME:-$HOME/.local/share}/phx/reflection`, for the default ledger, the
-configuration file, and the tool's clone. A ledger is the user's data and should outlive
-a plugin version, a plugin uninstall, and a change of harness. The cost is a departure
-from ADR 044's rule that per-user state goes through its resolver, which the new ADR must
-argue. The alternative keeps ADR 044 intact, accepts a ledger for each harness by
-default, and relies on the user to configure each harness to one shared directory.
-
-### Which branch this builds on
-
-ADR 046 exists only on `feature/10.0.0`. On `develop` the next free ADR number is 046, so
-a new ADR written there collides with it, and a link to ADR 046 points at nothing. Either
-this work waits until `feature/10.0.0` reaches `develop`, or it branches from
-`feature/10.0.0`.
-
 ## Records this work owes
 
-- A new ADR, written with `phx:writing-adrs`, for the ledger: its storage, its Git writes
-  measured against ADR 038, and its format version measured against ADR 046.
+- A new ADR, written with `phx:writing-adrs`, for the ledger: its storage, its fixed home
+  measured against ADR 044 and ADR 027, its Git writes measured against ADR 038, and its
+  format version measured against ADR 046.
 - A backlog item in `docs/backlog/` for each piece of later work below.
 
 ## Later work
