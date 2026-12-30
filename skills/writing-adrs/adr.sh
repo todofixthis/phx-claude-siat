@@ -3,7 +3,7 @@
 #
 #   sh adr.sh COMMAND [ARGS...]
 #
-# sync.sh works out where the environment lives, so no data directory is passed (ADR 044).
+# sync.sh works out where the environment lives, so no data directory is passed (ADR 049).
 # Exits 3 where the environment cannot be built, apart from argparse's 2 for a bad flag and
 # the tool's 1 for a refusal; otherwise exits with the tool's own code.
 set -u

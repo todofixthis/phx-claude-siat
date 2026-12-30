@@ -60,7 +60,7 @@ DISCOVERY_ROOT = SKILL_ROOTS[0]
 DISCOVERY_GLOB = f"{DISCOVERY_ROOT.as_posix()}/*/{PYPROJECT_FILENAME}"
 
 # What a published skill's text must carry so it reads the same on a harness that
-# substitutes nothing (ADR 044). The sentences are fixed word for word, and compared with
+# substitutes nothing (ADR 049). The sentences are fixed word for word, and compared with
 # whitespace collapsed, so a skill may wrap them to its own line length.
 PUBLISHED_SKILL_ROOT = Path("skills")
 SKILL_DIR_VARIABLE = "CLAUDE_SKILL_DIR"
@@ -303,7 +303,7 @@ def check_skills(repo_root: Path, errors: list) -> None:
 
 
 def check_skill_text(repo_root: Path, errors: list) -> None:
-    """A published skill's text must read the same where no harness rewrites it (ADR 044).
+    """A published skill's text must read the same where no harness rewrites it (ADR 049).
 
     OpenCode and Pi substitute no variable and resolve no plugin prefix, so a skill names
     its own directory and another skill each in one spelling, beside the sentence that

@@ -137,6 +137,81 @@ If either program is missing, the skill says so and stops.
 >   (`*.lock`, `CHANGELOG.md`) or deleted. Let the commit through.
 > - **2** and **3** keep their meanings: escalate a 2, fix a 3.
 
+#### reflection
+
+`reflection` keeps a ledger of what each reflection saw, so that a problem which turns up
+once in a session, in most of your sessions, gets counted across them. The skill records
+each observation as a general pattern, proposes a change once a pattern has been seen in
+two sessions, and makes it without asking once it has been seen in three.
+
+By default the ledger is private to you. It sits under
+`${XDG_DATA_HOME:-$HOME/.local/share}/phx/reflection`, in the same place on every harness,
+and nothing is committed to any project.
+
+The ledger tool needs **`python3` (3.12 or newer) and `git`** on your `PATH`. It uses only
+the standard library and builds no virtualenv.
+
+> [!IMPORTANT]
+> To keep the ledger somewhere else, ask your agent to run one of these. Have
+> `phx:reflection` loaded when you ask, so that `${CLAUDE_SKILL_DIR}` resolves to a real
+> path:
+>
+> ````sh
+> python3 "${CLAUDE_SKILL_DIR}/ledger.py" configure --directory <absolute path>
+> python3 "${CLAUDE_SKILL_DIR}/ledger.py" configure --repository <url> [--branch <branch>] [--path <directory>]
+> python3 "${CLAUDE_SKILL_DIR}/ledger.py" configure --default
+> ````
+>
+> A directory suits a folder that another program syncs for you. A repository shares one
+> ledger between machines and with cloud sessions. The setting belongs to one machine, so
+> run the command on each. Records already in another ledger stay there and are no longer
+> counted.
+
+Environment variables do the same job and win over that setting. A cloud session has no
+settings file when it starts, so a cloud environment must use the variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `PHX_REFLECTION_LEDGER_BRANCH` | The branch to use. The repository's default branch where unset. |
+| `PHX_REFLECTION_LEDGER_DIR` | An absolute directory to keep the ledger in. Set this or the repository, not both. |
+| `PHX_REFLECTION_LEDGER_PATH` | The ledger's directory inside the repository. `reflection-ledger` where unset. |
+| `PHX_REFLECTION_LEDGER_REPO` | The URL of a Git repository to keep the ledger in. |
+
+A Git ledger works like this:
+
+- The tool makes a shallow clone for each sync, commits only the ledger's own files,
+  pushes to the branch you named, and deletes the clone. It never touches the checkout you
+  are working in.
+- The repository needs at least one commit, and a branch the tool may push to directly.
+- If the repository's `.gitignore` covers the ledger's files, the tool stops and says
+  which rule, and that reflection's record is not kept. It never forces a file past a rule.
+  In a repository that ignores everything by default, allow both the directory and what is
+  under it: `!reflection-ledger/` and `!reflection-ledger/**`.
+- A cloud session reaches the repository only when it is attached to that session. A cloud
+  session with no Git ledger records nothing, and the skill says so, because any directory
+  in the container is deleted with it.
+- If a push fails in a local session, the record waits under the directory above and goes
+  up with the next sync. In a cloud session a record that cannot be pushed is lost with
+  the container, and the skill says so.
+- While the repository cannot be reached at all, that session is not recorded, and the
+  skill reflects on the current session alone.
+
+The ledger has no off switch: it is written only when the skill reflects. Uninstalling the
+plugin leaves the ledger where it is, and removing it is yours to do. Delete
+`${XDG_DATA_HOME:-$HOME/.local/share}/phx/reflection`, which holds the setting, the default
+ledger and any record waiting for a push, and then the directory or the repository path
+you configured, if you configured one.
+
+On
+OpenCode and Pi the same `phx` directory also holds the plugin's own environments under
+`venvs/`. To repair an environment there, delete `venvs/` and not the whole directory.
+
+A ledger holds the names of your machines and projects next to each observation. The skill
+writes observations in general terms and keeps transcript quotes, secrets and other
+people's names out of them, but the tool cannot check that. Read what a ledger holds
+before you point it at a repository other people can read: a pushed file stays in that
+repository's history.
+
 #### technical-writing
 
 This skill merges `technical-writing` and `unslop` from the `pstack` plugin by

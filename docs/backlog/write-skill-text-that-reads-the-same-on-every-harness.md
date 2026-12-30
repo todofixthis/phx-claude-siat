@@ -7,7 +7,7 @@
 ## What
 
 [`skills/writing-adrs/hook.py`][] names `phx:writing-adrs` in the note it injects at session
-start. [ADR 044][] has it use the bare name on a harness a shim reports. No shim exists
+start. [ADR 049][] has it use the bare name on a harness a shim reports. No shim exists
 yet, so the note has no harness to ask about.
 
 ## Why it is still worth doing
@@ -23,4 +23,5 @@ Pi and OpenCode load the skill as `writing-adrs`. An agent there told to use
 [ADR 042]: ../adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 043]: ../adr/043-extend-another-plugin-s-skill-without-requiring-it.md
 [ADR 044]: ../adr/044-spell-skill-text-one-way-for-every-harness.md
+[ADR 049]: ../adr/049-spell-skill-text-one-way-for-every-harness-and-keep-user-data-apart-from-plugin-state.md
 [`skills/writing-adrs/hook.py`]: ../../skills/writing-adrs/hook.py

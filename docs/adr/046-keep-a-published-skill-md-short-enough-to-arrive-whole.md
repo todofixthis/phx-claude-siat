@@ -22,7 +22,7 @@ harness:
 | OpenCode 2.6.4 and later | The middle of the text | The same notice |
 | Pi | The end of the text. Pi lists the skill's path separately | A notice says how to read on |
 
-The first row is the worst, because [ADR 044][] has an agent on OpenCode find the skill's
+The first row is the worst, because [ADR 049][] has an agent on OpenCode find the skill's
 tools from the directory line. Tested on 2026-12-30 with OpenCode 2.5.1, on a machine that
 also had Claude Code:
 
@@ -126,10 +126,11 @@ six more given a task that needed a moved file, all six opened it.
 - Project-local skills are exempt, because they reach only this repository's maintainers. The
   same harnesses load them and would cut a long one. The one there is, `releasing`, is about
   27,000 bytes.
-- ADR 044 stands. Its fallback relies on the harness reporting the directory, and this keeps
+- ADR 049, which restates ADR 044, stands. Its fallback relies on the harness reporting the directory, and this keeps
   that line from being cut.
 
 [ADR 044]: 044-spell-skill-text-one-way-for-every-harness.md
+[ADR 049]: 049-spell-skill-text-one-way-for-every-harness-and-keep-user-data-apart-from-plugin-state.md
 [`archiving.md`]: ../../skills/writing-adrs/archiving.md
 [`renumbering.md`]: ../../skills/writing-adrs/renumbering.md
 [`tool-output.ts`]: https://github.com/anomalyco/opencode/blob/dev/packages/core/src/tool-output.ts
