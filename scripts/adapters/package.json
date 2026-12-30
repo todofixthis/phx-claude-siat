@@ -1,0 +1,15 @@
+{
+  "name": "phx-adapters-dev",
+  "description": "Checks the OpenCode adapter. Never shipped to a harness: the root package.json lists no dependencies (ADR 041)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.5.1",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

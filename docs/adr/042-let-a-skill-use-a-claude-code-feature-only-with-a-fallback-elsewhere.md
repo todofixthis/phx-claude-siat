@@ -1,7 +1,7 @@
 ---
 status: Accepted
 date: 2026-12-07
-scope: [hooks/, skills/]
+scope: [.opencode/plugins/phx.js, hooks/, skills/]
 summary: A skill may use what only Claude Code provides only if its text says how the agent tells the feature is absent and what to do then, never stating an effect unconditionally. Where the feature is code the harness runs, such as a hook, its logic also exists once and OpenCode and Pi reach it through a thin shim in the adapter, never a second implementation; an instruction such as dispatching a subagent needs the fallback alone. How text reads where nothing substitutes `${CLAUDE_…}` variables or resolves plugin-prefixed skill names is not decided here; until it is, no skill adds a use of per-user state. The writing-adrs hooks are the first use, with each shim piping its native event to the one hook.py.
 revisit-when: A skill needs a Claude Code feature for which no fallback an agent can follow exists on a supported harness, or a supported harness runs Claude Code hooks natively, or the ADR tool is ported to a runtime the harnesses embed, or the hooks' cost on a supported harness exceeds the turn budget ADR 034 sets.
 ---

@@ -1,44 +1,49 @@
-# The harness adapters need their paths added to the decisions and checks that bind them
+# The adapters still owe the ADR hooks on OpenCode, and everything on Pi
 
-> Recorded 2026-12-07, from [ADR 041][] and [ADR 042][]. Neither ADR could name the
-> adapter files in its `scope`, because the tool refuses a path that does not exist yet.
+> Recorded 2026-12-07, from [ADR 041][] and [ADR 042][]. Narrowed 2026-12-31, once
+> [`.opencode/plugins/phx.js`][] registered the skills on OpenCode.
 
 ## What
 
-The change that adds each adapter file also does the following. The files are
-`package.json`, `.opencode/plugins/phx.js`, and `.pi/extensions/phx.ts`.
+Two pieces remain.
 
-- Add the file to ADR 041's `scope`. Add the OpenCode module to [ADR 046][]'s, which forbids
-  raising the harness's output limit. Add the two modules to ADR 042's `scope`, and
-  `package.json` to [ADR 001][]'s, so a session editing it is told the version lives in
-  `plugin.json` alone.
-- Add the files to the `manifests` path filter in [`pr.yml`][]. Without that, a pull
-  request touching only an adapter skips [`validate_manifests.py`][].
-- Extend `validate_manifests.py` as ADR 041's Consequences list: both modules exist,
-  `package.json` names the plugin as `plugin.json` does and carries no version, and the
-  install commands in [`README.md`][] name `main`.
+**The hook shim on OpenCode.** `phx.js` registers skills and runs no hook. ADR 042 describes
+the shim that passes each OpenCode event to `skills/writing-adrs/hook.py`. Until it exists,
+an agent on OpenCode looks up the decisions that bind a file only if its instructions say to.
 
-Keep `package.json` free of `dependencies`, and name Pi's own packages as peer
-dependencies: Pi installs a package's dependencies on every user's machine at each install
-and update.
+**The Pi module**, `.pi/extensions/phx.ts`, with the same shim. The change that adds it also:
 
-Settle the smoke test for each adapter at the same time. ADR 041 leaves two questions
-open: whether seeing a hook deliver needs a model turn, and so a key or a fake provider,
-and what schedule the test runs on besides pull requests.
+- adds the file to the `scope` of ADR 041 and ADR 042
+- adds a `pi` key to `package.json` that names the module and `skills/`, and lists Pi's own
+  packages as peer dependencies there
+- adds `.pi/*` to the `adapters` and `manifests` path filters in [`pr.yml`][]. Without that, a
+  pull request touching only the module skips both jobs
+- has `check_package()` in [`validate_manifests.py`][] require the module, as it does
+  `phx.js`
+- adds `.pi/extensions/*.ts` to `include` in `scripts/adapters/tsconfig.json`, and Pi's types
+  to the `package.json` beside it
+- adds a Pi smoke test to `pr.yml` and [`harness-smoke.yml`][]
+
+Settle one question with the first shim: whether seeing a hook deliver needs a model turn, and
+so a key or a fake provider. The smoke test for the skills needs neither.
+
+## Why it is still worth doing
+
+In a test on 2026-12-31, two agents on OpenCode were told in their instructions to look up the
+decisions for a file before changing it. One did. The hooks don't depend on the agent
+remembering.
 
 ## Acceptance
 
-- `adr.py for` on each adapter file lists ADR 041, and ADR 042 for the two modules.
-- A pull request that changes only an adapter file runs the `manifests` job.
-- `adr.py for package.json` lists ADR 001.
-- Each of these fixtures fails `validate_manifests.py`: a README install command with no
-  ref, a `package.json` with a `version`, and a `package.json` naming another plugin.
-- Each adapter has a smoke test against the real harness, and its schedule is recorded.
+- On OpenCode and Pi, a session that touches a file bound by a decision is given that decision
+  without asking for it.
+- `adr.py for .pi/extensions/phx.ts` lists ADR 041 and ADR 042.
+- A pull request that changes only an adapter file runs the `adapters` and `manifests` jobs.
+- Each adapter has a smoke test against the real harness, on pull requests and weekly.
 
-[ADR 001]: ../adr/001-co-locate-marketplace-and-plugin.md
 [ADR 041]: ../adr/041-hand-write-the-harness-adapters-and-validate-them.md
 [ADR 042]: ../adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
-[ADR 046]: ../adr/046-keep-a-published-skill-md-short-enough-to-arrive-whole.md
+[`harness-smoke.yml`]: ../../.github/workflows/harness-smoke.yml
+[`.opencode/plugins/phx.js`]: ../../.opencode/plugins/phx.js
 [`pr.yml`]: ../../.github/workflows/pr.yml
-[`README.md`]: ../../README.md
 [`validate_manifests.py`]: ../../scripts/ci/validate_manifests.py

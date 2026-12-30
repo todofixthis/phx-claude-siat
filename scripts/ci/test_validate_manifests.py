@@ -30,8 +30,15 @@ from scripts.ci import validate_manifests as vm
 
 HOOK_COMMAND = vm.HOOK_INVOCATION
 PLUGIN_NAME = "example"
+PLUGIN = {"name": PLUGIN_NAME, "description": "What it does"}
 SKILL_FRONTMATTER = "---\nname: {name}\ndescription: Does a thing.\n---\n\n# Skill\n"
 WORKFLOW = f"jobs:\n  python:\n    # finds {vm.DISCOVERY_GLOB} and runs black\n    steps: []\n"
+README = """\
+```bash
+opencode plugin add github:owner/repo#main
+pi install git:github.com/owner/repo@main
+```
+"""
 
 
 class ManifestTestCase(unittest.TestCase):
@@ -43,6 +50,9 @@ class ManifestTestCase(unittest.TestCase):
 
         self.write_plugin_manifest()
         self.write_marketplace()
+        self.write_package()
+        self.write(vm.OPENCODE_MODULE, "export default {};\n")
+        self.write(vm.README_FILE, README)
         self.write_hooks()
         for root in vm.SKILL_ROOTS:
             self.write_skill(root / "plain")
@@ -59,6 +69,11 @@ class ManifestTestCase(unittest.TestCase):
         """Write .claude-plugin/plugin.json, with any field overridden."""
         manifest = {"name": PLUGIN_NAME, "version": "1.2.3"} | overrides
         self.write(vm.PLUGIN_FILE, json.dumps(manifest))
+
+    def write_package(self, **overrides) -> None:
+        """Write package.json to match plugin.json, with any field overridden."""
+        package = {"name": PLUGIN_NAME, "exports": f"./{vm.OPENCODE_MODULE}"} | overrides
+        self.write(vm.PACKAGE_FILE, json.dumps(package))
 
     def write_marketplace(self, *entries) -> None:
         """Write .claude-plugin/marketplace.json, defaulting to one valid entry."""
@@ -250,6 +265,87 @@ class CheckMarketplaceTests(ManifestTestCase):
         """An empty catalogue is well-formed and advertises nothing."""
         self.write(vm.MARKETPLACE_FILE, json.dumps({"plugins": []}))
         self.assertEqual(self.check(), [f"{vm.MARKETPLACE_FILE} lists no plugins"])
+
+
+class CheckPackageTests(ManifestTestCase):
+    """Unit tests for ``check_package()``."""
+
+    def check(self, **overrides) -> list:
+        """Run the check over a package.json that matches PLUGIN but for `overrides`."""
+        self.write_package(**{"description": PLUGIN["description"]} | overrides)
+        return self.errors_from(vm.check_package, PLUGIN, self.root)
+
+    def test_accepts_a_package_that_matches_the_plugin(self):
+        """The fixture the other tests break is itself accepted."""
+        self.assertEqual(self.check(), [])
+
+    def test_reports_each_field_that_drifted(self):
+        """The name and the description are each held to plugin.json's."""
+        for field in ("name", "description"):
+            with self.subTest(field=field):
+                (error,) = self.check(**{field: "other"})
+                self.assertIn(f"has {field} 'other'", error)
+
+    def test_reports_a_version(self):
+        """A version here would be a second one to keep in step with plugin.json's."""
+        (error,) = self.check(version="1.2.3")
+        self.assertIn("carries a version", error)
+
+    def test_reports_each_field_that_would_reach_a_users_machine(self):
+        """Whatever these hold would be installed or run on every user's machine."""
+        for field in vm.UNWANTED_PACKAGE_FIELDS:
+            with self.subTest(field=field):
+                (error,) = self.check(**{field: {"prepare": "1.0.0"}})
+                self.assertIn(f"has {field},", error)
+
+    def test_reports_an_export_that_is_not_the_module(self):
+        """OpenCode loads what `exports` names, so another path loads no plugin."""
+        (error,) = self.check(exports="./index.js")
+        self.assertIn("exports './index.js'", error)
+
+    def test_reports_a_missing_module(self):
+        """A renamed or deleted module leaves OpenCode nothing to load."""
+        (self.root / vm.OPENCODE_MODULE).unlink()
+        (error,) = self.check()
+        self.assertIn(f"{vm.OPENCODE_MODULE} is missing", error)
+
+
+class CheckInstallCommandsTests(ManifestTestCase):
+    """Unit tests for ``check_install_commands()``."""
+
+    def check(self, readme: str) -> list:
+        """Run the check over a README with this text."""
+        self.write(vm.README_FILE, readme)
+        return self.errors_from(vm.check_install_commands, self.root)
+
+    def test_accepts_commands_that_name_main(self):
+        """Each harness spells the ref its own way."""
+        self.assertEqual(self.check(README), [])
+
+    def test_reports_each_command_that_names_another_ref_or_none(self):
+        """Every command is checked, against the spelling its own harness uses."""
+        bad = (
+            "opencode plugin add github:a/b",
+            "opencode plugin add github:a/b@main",
+            "pi install git:github.com/a/b@develop",
+        )
+        errors = self.check(README + "\n".join(bad) + "\n")
+        self.assertEqual(len(errors), len(bad))
+        for command, error in zip(bad, errors, strict=True):
+            self.assertIn(f"`{command}`", error)
+
+    def test_reports_each_harness_with_no_command(self):
+        """A reworded README must not leave the check with nothing to look at."""
+        errors = self.check("Install it.\n")
+        self.assertEqual(len(errors), len(vm.INSTALL_REFS))
+        for command, error in zip(vm.INSTALL_REFS, errors, strict=True):
+            self.assertIn(f"has no `{command}` command", error)
+
+    def test_reports_a_missing_readme(self):
+        """A missing file is reported instead of ending the run in a traceback."""
+        (self.root / vm.README_FILE).unlink()
+        (error,) = self.errors_from(vm.check_install_commands, self.root)
+        self.assertIn("is missing", error)
 
 
 class CheckHooksTests(ManifestTestCase):
@@ -689,11 +785,15 @@ class ValidateTests(ManifestTestCase):
         self.write_plugin_manifest(version="nope")
         self.write_marketplace({"name": PLUGIN_NAME, "source": "./"})
         self.write_skill("skills/mismatched", name="other")
+        self.write_package(version="1.2.3")
+        self.write(vm.README_FILE, "")
         code, _, err = self.run_validate()
         self.assertEqual(code, 1)
         self.assertIn("is not releasable", err)
         self.assertIn("docs/adr/010", err)
         self.assertIn("does not match", err)
+        self.assertIn("carries a version", err)
+        self.assertIn("has no `pi install` command", err)
 
     def test_reports_a_directory_with_no_skill_file_without_crashing(self):
         """A directory left behind by another branch is reported, and stops no other check."""

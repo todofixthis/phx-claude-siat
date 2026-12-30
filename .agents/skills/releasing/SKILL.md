@@ -417,17 +417,23 @@ Then restart Claude Code. `claude plugin list` should show `X.Y.Z-LABELN`.
 pi install git:github.com/todofixthis/phx-claude-siat@X.Y.Z-LABELN
 ```
 
-**OpenCode** (V2). Clone the tag, then add the clone's `skills` directory, as an absolute
-path, to the `skills` list in `~/.config/opencode/opencode.json` (or `opencode.jsonc`):
+**OpenCode** (V2, 2.5.1 or later). First take out any copy of phx you have, or OpenCode keeps
+using it. Look in `~/.config/opencode/opencode.json` (or `opencode.jsonc`). For each phx entry
+in `plugins`, run `opencode plugin remove <entry>`. Delete the path of any phx clone from
+`skills`. Then install:
 
 ```bash
-git clone --branch X.Y.Z-LABELN https://github.com/todofixthis/phx-claude-siat.git ~/phx-X.Y.Z-LABELN
+opencode plugin add github:todofixthis/phx-claude-siat#X.Y.Z-LABELN
 ```
+
+To check, start OpenCode outside any copy of this repository. Ask your agent to load
+`nz-english`, then to read `.claude-plugin/plugin.json` two directories above the skill's base
+directory. Its `version` should be `X.Y.Z-LABELN`. If it isn't, an older copy is still
+installed.
 
 You stay on this pre-release until you change it: later versions don't arrive by
 themselves. For the released version on Claude Code, run the same three commands without
-`#X.Y.Z-LABELN`, then restart. To remove the pre-release from Pi, run `pi remove git:github.com/todofixthis/phx-claude-siat`. To remove it from OpenCode, take the path
-out of the list and delete the clone. Neither deletes `~/.local/share/phx`, which holds
+`#X.Y.Z-LABELN`, then restart. To remove the pre-release from Pi, run `pi remove git:github.com/todofixthis/phx-claude-siat`. To remove it from OpenCode, run `opencode plugin remove github:todofixthis/phx-claude-siat#X.Y.Z-LABELN`, then for the released version follow the README's OpenCode steps. Neither deletes `~/.local/share/phx`, which holds
 only the plugin's Python environments.
 ````
 

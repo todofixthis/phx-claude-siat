@@ -90,6 +90,16 @@ preceding the code they document, not as trailing comments.
 - Test conventions live in `.agents/rules/testing.md`; read it before writing or
   changing tests.
 
+## Harness adapters
+
+`package.json` and `.opencode/plugins/phx.js` install the plugin on OpenCode (ADR 041).
+OpenCode copies the whole repository to every user's machine, so the root `package.json` takes
+no version and no dependency, and `phx.js` imports only `node:` modules. Development tools go
+in `scripts/adapters/package.json`, and need Node.js 26. After changing an adapter, run from `scripts/adapters/`
+`npm ci --ignore-scripts`, `npm run typecheck` and `npm test`, then commit and run
+`uv run python -m scripts.ci.smoke_opencode` from the root: it installs the last commit, never
+the working tree.
+
 ## Skill layout
 
 Published skills live in `skills/<name>/` and ship with the plugin and marketplace,
@@ -110,6 +120,11 @@ user may relaunch with `--plugin-dir ./` (then `/reload-plugins` after edits). O
 note it and carry on — a cached plugin serves the released skill, which is what you want
 when merely consuming one. Skills under `.agents/skills/` load from the working tree
 either way.
+
+OpenCode always serves the working tree here, through `.opencode/plugins/phx.js`, unless the
+user's own `skills` config names another copy, which wins. The base directory shows which.
+`/reload-plugins` is Claude Code's alone: on OpenCode, run `touch .opencode/plugins/phx.js`
+after editing a skill, then confirm the loaded text carries the edit.
 
 A live base directory means the plugin is served from the working tree — not that the
 skill text is current. Skills register at session start, so one you edit keeps serving

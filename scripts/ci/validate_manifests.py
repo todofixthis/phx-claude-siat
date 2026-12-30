@@ -49,6 +49,19 @@ HOOK_SCRIPT = "skills/writing-adrs/hook.py"
 HOOK_INVOCATION = f'"$p" "${{CLAUDE_PLUGIN_ROOT}}/{HOOK_SCRIPT}"'
 HOOK_TYPE = "command"
 PYPROJECT_FILENAME = "pyproject.toml"
+
+# What OpenCode reads to install the plugin (ADR 041): the package manifest, and the
+# module its `exports` names. A new harness gets the same treatment.
+PACKAGE_FILE = Path("package.json")
+OPENCODE_MODULE = Path(".opencode/plugins/phx.js")
+README_FILE = Path("README.md")
+
+# The commands the README gives for installing from Git, with how each spells the ref. With
+# none, a harness installs the repository's default branch, which is `develop` (ADR 010).
+INSTALL_REFS = {"opencode plugin add": "#main", "pi install": "@main"}
+
+# The fields of package.json that would have a user's machine install or run more.
+UNWANTED_PACKAGE_FIELDS = ("dependencies", "optionalDependencies", "scripts")
 SKILL_FILENAME = "SKILL.md"
 SKILL_ROOTS = (Path("skills"), Path(".agents/skills"))
 WORKFLOW_FILE = Path(".github/workflows/pr.yml")
@@ -203,6 +216,63 @@ def check_marketplace(plugin_manifest: dict | None, repo_root: Path, errors: lis
             f"{MARKETPLACE_FILE} lists no entry named {plugin_name!r}, which is what "
             f"{PLUGIN_FILE} calls the plugin; installs resolve by name. Entries: {names!r}"
         )
+
+
+def check_package(plugin_manifest: dict | None, repo_root: Path, errors: list) -> None:
+    """package.json must describe the plugin plugin.json does, and nothing more (ADR 041).
+
+    It is written by hand, so its name and description can drift from the manifest's. It
+    carries no version, which lives in plugin.json alone (ADR 001), and no dependencies:
+    a harness installs those on every user's machine at each install and update.
+    """
+    package = load_json(PACKAGE_FILE, repo_root, errors)
+    if not (repo_root / OPENCODE_MODULE).is_file():
+        errors.append(f"{OPENCODE_MODULE} is missing; OpenCode loads the plugin from it")
+    if package is None:
+        return
+
+    for field in ("name", "description") if plugin_manifest else ():
+        if package.get(field) != plugin_manifest.get(field):
+            errors.append(
+                f"{PACKAGE_FILE} has {field} {package.get(field)!r}, but {PLUGIN_FILE} has "
+                f"{plugin_manifest.get(field)!r}; they must match (see docs/adr/041)"
+            )
+    if "version" in package:
+        errors.append(
+            f"{PACKAGE_FILE} carries a version; the version belongs only in {PLUGIN_FILE} "
+            "(see docs/adr/001)"
+        )
+    for field in UNWANTED_PACKAGE_FIELDS:
+        if field in package:
+            errors.append(
+                f"{PACKAGE_FILE} has {field}, which every user's machine would install or run; "
+                "put development tools in scripts/adapters/package.json (see docs/adr/041)"
+            )
+    expected = f"./{OPENCODE_MODULE.as_posix()}"
+    if package.get("exports") != expected:
+        errors.append(
+            f"{PACKAGE_FILE} exports {package.get('exports')!r}; it must export {expected!r}, "
+            "which is how OpenCode finds the plugin (see docs/adr/041)"
+        )
+
+
+def check_install_commands(repo_root: Path, errors: list) -> None:
+    """Every Git install command in the README must name `main` (ADR 010, ADR 041)."""
+    readme = repo_root / README_FILE
+    if not readme.is_file():
+        errors.append(f"{README_FILE} is missing")
+        return
+    text = readme.read_text(encoding="utf-8")
+    for command, ref in INSTALL_REFS.items():
+        sources = re.findall(rf"^\s*{re.escape(command)}\s+(\S+)", text, re.MULTILINE)
+        if not sources:
+            errors.append(f"{README_FILE} has no `{command}` command (see docs/adr/041)")
+        for source in sources:
+            if not source.endswith(ref):
+                errors.append(
+                    f"{README_FILE} runs `{command} {source}`, which does not end in {ref}, so "
+                    "users would get the unreleased develop branch (see docs/adr/041)"
+                )
 
 
 def check_hooks(repo_root: Path, errors: list) -> None:
@@ -517,6 +587,8 @@ def validate(repo_root: Path) -> int:
     plugin = load_json(PLUGIN_FILE, repo_root, errors)
     check_plugin(plugin, errors)
     check_marketplace(plugin, repo_root, errors)
+    check_package(plugin, repo_root, errors)
+    check_install_commands(repo_root, errors)
     check_hooks(repo_root, errors)
     check_skills(repo_root, errors)
     check_skill_text(repo_root, errors)
