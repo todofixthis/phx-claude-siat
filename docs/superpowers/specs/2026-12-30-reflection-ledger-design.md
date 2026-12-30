@@ -85,13 +85,14 @@ The design has failed, even if it works as specified, where any of these happens
   directory, `${XDG_DATA_HOME:-$HOME/.local/share}/phx` on OpenCode and Pi, and the
   system's temporary directory anywhere else. This design does not use the resolver, for
   the reason given under "The ledger has one fixed home".
-- **ADR 046 and the 10.0.0 release.** `feature/10.0.0` is being released. This work starts
-  after that release reaches `develop`, and its branch is rebased on `develop` then. The
-  new ADR takes the next free number after 046.
+- **ADR 046.** A published `SKILL.md` holds at most 48,000 bytes. Material that only some
+  tasks need moves to a Markdown file beside it, which `SKILL.md` names by path.
+- **The 10.0.0 release** reached `develop` on 2026-12-31, and this branch is rebased on
+  it. The release numbered the format decision ADR 047, where earlier drafts of this
+  document called it ADR 046. The new ADR for this work is ADR 048.
 - **ADRs 003, 005, 006, 031, and 036** bind the tool's files, its workspace member, the
   manifest check, and its `pr.yml` job. The plan must read them.
-- **ADR 046** is accepted on `feature/10.0.0` and was not on `develop` on 2026-12-30. It
-  records no format version for the ADR corpus. This design differs, for reasons given
+- **ADR 047** records no format version for the ADR corpus. This design differs, for reasons given
   under "Approaches".
 - **Cloud sessions**, as tested on 2026-12-30 against `todofixthis/config-claude`:
   - A cloud session can push to a second repository that is attached to it, on any branch
@@ -136,14 +137,14 @@ has to be prevented when the key is chosen.
 
 | Approach | Trade-off |
 |----------|-----------|
-| No version, as ADR 046 decided for ADRs | A retired format is detected by its shape, and a playbook migrates the corpus. |
+| No version, as ADR 047 decided for ADRs | A retired format is detected by its shape, and a playbook migrates the corpus. |
 | A version on every record | The tool reads every version it knows and never migrates a record. |
 
 Phoenix chose a version on every record. Three facts separate the ledger from the ADR
 corpus:
 
 - Several plugin versions write one ledger at the same time: two computers, and a cloud
-  session with a cached plugin. ADR 046 names "which tool is stale" as a condition for
+  session with a cached plugin. ADR 047 names "which tool is stale" as a condition for
   revisiting it. For the ledger that condition is normal.
 - A record is never rewritten after its session, so a migration of the whole ledger works
   against the design. An older plugin would also keep adding old records afterwards.
@@ -406,7 +407,7 @@ it meets a newer version, it does four things:
   fix or a refusal that the older tool cannot see.
 
 A test holds a fixture ledger at each earlier format version and fails when the current
-tool cannot read it, as ADR 046's test does for the ADR corpus. No file is ever migrated,
+tool cannot read it, as ADR 047's test does for the ADR corpus. No file is ever migrated,
 because no file is rewritten after it is created.
 
 ### The skill says what the ledger must not hold
@@ -424,7 +425,7 @@ current session as it does today. It tells the user that nothing was recorded an
 
 Phoenix decided: the ledger comes first; the location is configurable with a private
 default; the tool's state has one fixed home on every harness; the work starts after the
-10.0.0 release reaches `develop`; a Git repository is the only remote storage in this version; the ledger for
+10.0.0 release reaches `develop`, which it has; a Git repository is the only remote storage in this version; the ledger for
 `todofixthis/config-claude` goes on `main`; a registry nudges reuse; tags carry version
 numbers, the `phx` version, and a format version.
 
@@ -471,7 +472,7 @@ The rest is Claude's call and open to correction:
 
 - A new ADR, written with `phx:writing-adrs`, for the ledger: its storage, its fixed home
   measured against ADR 044 and ADR 027, its Git writes measured against ADR 038, and its
-  format version measured against ADR 046.
+  format version measured against ADR 047.
 - A backlog item in `docs/backlog/` for each piece of later work below.
 - A note in `docs/backlog/give-the-plugin-an-init-command.md`. At user level, the init
   command should offer to set the ledger's location, and it should write that choice
