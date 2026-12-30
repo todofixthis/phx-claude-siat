@@ -117,7 +117,7 @@ six more given a task that needed a moved file, all six opened it.
 - Those sessions loaded the skill from a branch. The pre-release that carries this change
   repeats them from an install on OpenCode 2.5.1, with 10.0.0-beta1 as the control: on 2.6.4 or
   later the control would probably pass too, and prove nothing. 10.0.0 waits on that result.
-- `writing-adrs` drops from 54,950 bytes to about 44,000, so it has about 4,000 to grow.
+- `writing-adrs` drops from 54,950 bytes to about 45,000, so it has about 3,000 to grow.
 - A moved file refers to a command by its name in `SKILL.md`. Tests in `writing-adrs` fail where
   one names a `CLAUDE_` variable or the launcher. A second skill that splits needs the same
   tests, or the checks move to `validate_manifests`.

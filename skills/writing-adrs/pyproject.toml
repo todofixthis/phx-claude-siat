@@ -28,7 +28,7 @@ path = "../../.claude-plugin/plugin.json"
 pattern = '"version":\s*"(?P<version>[^"]+)"'
 
 [tool.hatch.build.targets.wheel]
-only-include = ["adr.py", "frontmatter.py", "hook.py"]
+only-include = ["adr.py", "frontmatter.py", "hook.py", "migrations"]
 
 [tool.autohooks]
 mode = "pythonpath"

@@ -30,6 +30,10 @@ from adr import (
     HIDDEN_STATUSES,
     INDEX_FILENAME,
     INDEX_HEADER,
+    PLAYBOOK_3_0_0,
+    PLAYBOOK_4_0_0,
+    PLAYBOOK_6_0_0,
+    RENUMBERING_SECTION,
     REVISIT_DISCHARGED_BY_FIELD,
     REVISIT_WHEN_FIELD,
     SCOPE_FIELD,
@@ -42,6 +46,7 @@ from adr import (
     inspect,
     is_managed,
     main,
+    migrate_by,
     parse_adr,
     reconcile,
     relative_to_root,
@@ -177,7 +182,8 @@ class ParseAdrTests(unittest.TestCase):
             "---\n\n# 1: Title\n\nBody.\n"
         )
         self.assertIn(
-            "continued onto another line; wrap it onto one: 'and its remainder'",
+            "continued onto another line; wrap it onto one: 'and its remainder'"
+            + migrate_by(PLAYBOOK_3_0_0),
             self.problems(content),
         )
 
@@ -253,7 +259,8 @@ class ParseAdrTests(unittest.TestCase):
         """The pre-list form is refused rather than read, so one shape exists in a corpus."""
         self.assertIn(
             f"declares `{REVISIT_DISCHARGED_BY_FIELD}` as a scalar; write it as an inline "
-            f"list of the ADRs that spent a condition, e.g. `{REVISIT_DISCHARGED_BY_FIELD}: [12]`",
+            f"list of the ADRs that spent a condition, e.g. `{REVISIT_DISCHARGED_BY_FIELD}: [12]`"
+            + migrate_by(PLAYBOOK_6_0_0),
             self.problems(adr_text(**{REVISIT_DISCHARGED_BY_FIELD: "12"})),
         )
 
@@ -298,7 +305,8 @@ class ParseAdrTests(unittest.TestCase):
     def test_rejects_a_missing_scope(self):
         """Required, so that an absent field cannot pass for a decision binding no path."""
         self.assertIn(
-            f"declares no `{SCOPE_FIELD}`; list the paths it binds, or `[]` where it binds none",
+            f"declares no `{SCOPE_FIELD}`; list the paths it binds, or `[]` where it binds none"
+            + migrate_by(PLAYBOOK_4_0_0),
             self.problems(adr_text(**{SCOPE_FIELD: None})),
         )
 
@@ -325,7 +333,11 @@ class ParseAdrTests(unittest.TestCase):
         """A block-scalar scope is reported as one, never also as absent."""
         problems = self.problems(adr_text(**{SCOPE_FIELD: ">"}))
         self.assertEqual(
-            problems, [f"field {SCOPE_FIELD} uses a block scalar; put it on one line"]
+            problems,
+            [
+                f"field {SCOPE_FIELD} uses a block scalar; put it on one line"
+                + migrate_by(PLAYBOOK_3_0_0)
+            ],
         )
 
     def test_reports_a_quoted_scope_key_once(self):
@@ -850,7 +862,7 @@ class InspectFailureTests(RepoTestCase):
         self.write("001-second.md", adr_text(title="1: Do another thing"))
         self.assertIn(
             "001-second.md shares its number with 001-first.md; renumber whichever number "
-            "nothing cites yet, since a number already cited cannot move",
+            f"nothing cites yet, since a number already cited cannot move (see {RENUMBERING_SECTION})",
             self.findings(),
         )
 
