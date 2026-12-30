@@ -132,8 +132,8 @@ committed OpenCode module is V1 only.
   - [`smoke_opencode.py`][] installs the plugin in a real OpenCode, and compares each skill
     with what OpenCode's own loader reads. It needs no model. Pull requests run it on the
     oldest OpenCode the plugin supports, and [`harness-smoke.yml`][] on the newest each week.
-  - The `pi` key waits for the Pi module. Pi's documentation says that without one it finds
-    `skills/` by itself. That was not run.
+  - The `pi` key waits for the Pi module. Without one, Pi 1.12.0 finds all 12 skills in
+    `skills/` by itself, on a new install and on an update from 10.0.0.
   - `phx.js` was written from OpenCode's documentation and not from everyharness's template,
     so it carries no attribution. A later module that starts from the template still owes it.
 

@@ -266,9 +266,9 @@ opencode plugin add github:todofixthis/phx-claude-siat#main
 OpenCode checks for a new version when it starts and once a day, and installs it for you.
 To remove the plugin, run the same command with `remove` in place of `add`.
 
-If you installed an earlier version from a clone, then once 10.1.0 is out, take its path out of the `skills` list in
-`~/.config/opencode/opencode.json` (or `opencode.jsonc`) and delete the clone. Otherwise
-OpenCode keeps using the clone.
+If you installed an earlier version from a clone, then once 10.1.0 is out, take its path out
+of the `skills` list in `~/.config/opencode/opencode.json` (or `opencode.jsonc`) and delete
+the clone. Otherwise OpenCode keeps using the clone.
 
 ### Pi
 
