@@ -35,6 +35,8 @@ supersession. The ADR settles these questions, which this item leaves open:
 - Whether `renumber OLD` with no `NEW` picks the lowest missing number in such a corpus.
   Today it picks one past the highest, which never closes a gap.
 - What happens where a gap and a collision on `OLD` both stand.
+  `renumber-can-move-the-other-branchs-adr.md`, in this directory, asks which of the two
+  files then moves.
 
 The work binds `renumber()` and its docstring in `adr.py`, [`renumbering.md`] and the
 Renumbering an ADR section of [`SKILL.md`] that names it, the tests under [`tests/`], and `8.0.0.md`.

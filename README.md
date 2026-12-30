@@ -7,7 +7,7 @@
 A [Claude Code plugin](https://docs.anthropic.com/en/docs/claude-code/plugins) of
 reusable skills for coding agents. The skills are general enough to drop into any
 project. They encode conventions for areas such as architecture decisions,
-accessibility, and documentation.
+accessibility, and documentation. They also work on [OpenCode](#opencode) and [Pi](#pi).
 
 ## Skills
 
@@ -208,6 +208,10 @@ load `superpowers:receiving-code-review`, also load `phx:receiving-code-review-c
 
 ## Installation
 
+The first two sections are for Claude Code. For the other supported agents, follow
+[OpenCode](#opencode) or [Pi](#pi), then read [what differs
+there](#using-the-skills-on-opencode-and-pi).
+
 ### User-level (recommended)
 
 Install once, and the skills are available in every project.
@@ -248,6 +252,52 @@ To activate the plugin for one project only, add the following to the project's
 
 When someone opens the project in Claude Code and trusts the folder, they are prompted
 to install the marketplace and the plugin automatically.
+
+### OpenCode
+
+You need OpenCode V2.
+
+1. Clone the repository:
+
+   ```bash
+   git clone --branch main https://github.com/todofixthis/phx-claude-siat.git ~/phx-claude-siat
+   ```
+
+2. Add the clone's `skills` directory to the `skills` list in
+   `~/.config/opencode/opencode.json` (or `opencode.jsonc`):
+
+   ```json
+   {
+     "$schema": "https://opencode.ai/config.json",
+     "skills": ["~/phx-claude-siat/skills"]
+   }
+   ```
+
+To update, run `git pull` in the clone.
+
+### Pi
+
+```bash
+pi install git:github.com/todofixthis/phx-claude-siat@main
+```
+
+Pi doesn't tell you about new versions. To update, run `pi update --extensions`.
+
+### Using the skills on OpenCode and Pi
+
+This README is written for Claude Code. On OpenCode and Pi, keep these in mind:
+
+- **Skill names have no plugin prefix.** `phx:writing-adrs` is `writing-adrs`. Leave out the
+  `phx:` and `superpowers:` prefixes when you copy an instruction from this README.
+- **Your own instructions may live in another file.** On OpenCode, use
+  `~/.config/opencode/AGENTS.md` if you have one, because OpenCode then ignores
+  `~/.claude/CLAUDE.md`. On Pi, use `~/.pi/agent/AGENTS.md`. A project's `AGENTS.md` works on
+  both.
+- **The `writing-adrs` hooks don't run.** The skill tells your agent how to do the same checks
+  by hand.
+- **Some skills need a program on your `PATH`**, as on Claude Code. `creative-commits` and
+  `writing-adrs` need `uv`, and other skills need `python3`. See the [notes on
+  specific skills](#notes-on-specific-skills).
 
 ### Local development
 
