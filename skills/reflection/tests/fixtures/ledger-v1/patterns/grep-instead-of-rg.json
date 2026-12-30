@@ -1,0 +1,8 @@
+{
+  "definition": "The agent searched with grep where the instructions name rg",
+  "format": 1,
+  "is_not": "A search tool that is not installed",
+  "key": "grep-instead-of-rg",
+  "registered_at": "2026-12-30T22:32:05Z",
+  "why_new": "The registry was empty"
+}

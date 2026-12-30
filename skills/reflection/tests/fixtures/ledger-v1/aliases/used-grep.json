@@ -1,0 +1,6 @@
+{
+  "created_at": "2026-12-31T08:00:00Z",
+  "format": 1,
+  "replacement": "grep-instead-of-rg",
+  "retired": "used-grep"
+}
