@@ -11,6 +11,9 @@ is the notes text and the recommended level** — writing them to a `CHANGELOG.m
 publishing a GitHub Release, choosing the version number, and tagging are the caller's
 job, not yours.
 
+A skill named `plugin:skill` here is loaded by that name where skills carry a plugin
+prefix, and by the part after the colon where they do not.
+
 **Announce at start:** "I'm using the writing-release-notes skill to draft the release notes."
 
 ## Arguments
@@ -39,7 +42,9 @@ range before continuing.
 
 ### 2. Gather (parallel subagents on the cheap `model`)
 
-Dispatch three subagents, each returning a structured summary. The three gathers are
+Dispatch three subagents, each returning a structured summary, if you have a tool that
+starts one. With none, run the three gathers yourself, one after another: `model` then does
+nothing, and all that is lost is the context the gathers would have kept out of this session. The three gathers are
 independent, which is what earns the fan-out; the cheap `model` only chooses what runs
 it, and keeps the context each gather reads out of this session:
 
@@ -163,7 +168,8 @@ out of the notes.
 
 ### 5. Audience-surrogate review
 
-Dispatch one subagent **on the main model** (a reasoning task, not a cheap one) per
+This step needs a tool that starts a subagent; with none, run it yourself as its last
+paragraph says. Dispatch one subagent **on the main model** (a reasoning task, not a cheap one) per
 **non-empty** audience block from step 4, each reading only that block and critiquing
 it for clarity, gaps, and jargon from that audience's perspective:
 
@@ -200,6 +206,11 @@ Where a reviewer's budget runs out, verification outranks the rest: an unclear e
 a reader a minute, a false one sends them the wrong way.
 
 Address the feedback from both reviewers before continuing.
+
+**With no tool that starts a subagent**, run each review yourself: re-read one block at a
+time from that audience's side, and make every check above against the repository. The
+verification survives; the fresh reading does not, since you drafted the block and know
+what each entry was meant to say. Tell the caller the notes were self-reviewed.
 
 ### 6. Quality pass
 

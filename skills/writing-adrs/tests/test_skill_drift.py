@@ -1,7 +1,8 @@
 """Drift tests: what SKILL.md and adr.py both encode must be one thing.
 
 The Format template, the frontmatter field names, and the command lines the skill tells
-the agent to run against the subcommands the tool offers.
+the agent to run against the subcommands the tool offers. The files it sends the agent to
+read are covered too.
 """
 
 import re
@@ -13,10 +14,14 @@ from frontmatter import parse_frontmatter
 
 ALLOWED_TOOLS_FIELD = "allowed-tools"
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+# Every Markdown file an agent is sent to read from disk: the ones beside the skill, and the
+# migration playbooks.
+LINKED_FILES = sorted({*SKILL.parent.glob("*.md"), *adr.MIGRATIONS_DIR.glob("*.md")} - {SKILL})
 RE_FORMAT_FENCE = re.compile(r"## Format\n\nFile: .*?\n\n```markdown\n(.*?)```", re.DOTALL)
-LAUNCHER = r'sh "\$\{CLAUDE_SKILL_DIR\}/adr\.sh" "\$\{CLAUDE_PLUGIN_DATA\}"'
+LAUNCHER = r'sh "\$\{CLAUDE_SKILL_DIR\}/adr\.sh"'
 RE_COMMAND_LINE = re.compile(rf"`{LAUNCHER} ([a-z]+)[^`]*`")
 RE_FLAG = re.compile(r"--[a-z-]+")
+RE_LINKED_FILE = re.compile(r"`\$\{CLAUDE_SKILL_DIR\}/([a-z-]+\.md)`")
 
 
 def skill_frontmatter() -> dict:
@@ -37,6 +42,39 @@ class FormatTemplateTests(unittest.TestCase):
         match = RE_FORMAT_FENCE.search(text)
         self.assertIsNotNone(match, "SKILL.md has no fenced Format block")
         self.assertEqual(match.group(1), adr.FORMAT_TEMPLATE)
+
+
+class LinkedFileTests(unittest.TestCase):
+    """The files the skill sends an agent to read, beside `SKILL.md`."""
+
+    def test_every_shipped_markdown_file_is_named_by_its_path(self):
+        """The skill names each file beside it, and names none that is missing."""
+        named = set(RE_LINKED_FILE.findall(SKILL.read_text(encoding="utf-8")))
+        shipped = {path.name for path in SKILL.parent.glob("*.md")} - {SKILL.name}
+        self.assertTrue(shipped, "the skill ships no linked file")
+        self.assertEqual(named, shipped)
+
+    def test_the_skill_gives_the_command_a_linked_file_sends_the_agent_to(self):
+        """A linked file names `renumber` alone, so the full command must be in the skill."""
+        commands = RE_COMMAND_LINE.findall(SKILL.read_text(encoding="utf-8"))
+        self.assertIn("renumber", commands)
+
+    def test_the_linked_files_include_the_playbooks(self):
+        """The two checks below read the files beside the skill and every playbook."""
+        names = {path.name for path in LINKED_FILES}
+        self.assertLessEqual({"archiving.md", "renumbering.md", *adr.PLAYBOOKS}, names)
+
+    def test_no_linked_file_names_the_launcher(self):
+        """A launcher named without its directory would run from the user's repository."""
+        for path in LINKED_FILES:
+            with self.subTest(file=path.name):
+                self.assertNotIn("adr.sh", path.read_text(encoding="utf-8"))
+
+    def test_no_linked_file_names_a_claude_variable(self):
+        """An agent reads a linked file from disk, where no harness fills a variable in."""
+        for path in LINKED_FILES:
+            with self.subTest(file=path.name):
+                self.assertNotIn("CLAUDE_", path.read_text(encoding="utf-8"))
 
 
 class FieldNameTests(unittest.TestCase):

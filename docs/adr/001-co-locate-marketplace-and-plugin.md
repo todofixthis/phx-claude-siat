@@ -3,7 +3,7 @@ status: Accepted
 date: 2026-06-27
 scope: [.claude-plugin/]
 summary: Keep the marketplace and plugin in one repository; the plugin version lives only in plugin.json, never duplicated in the marketplace entry.
-revisit-when: A second plugin joins the marketplace, or stable-vs-latest channels are needed.
+revisit-when: A second plugin joins the marketplace, or stable-vs-latest channels are needed, or a supported harness cannot install or update the plugin without its version in a file of its own.
 ---
 
 # 001: Co-locate the marketplace and plugin in one repository
@@ -91,6 +91,11 @@ marketplace, or when stable and latest channels are needed.
 > from the default branch, including the ambiguity between version and commit, on that
 > point only. The decision above stands.
 
+> **Amended by [ADR 041][]:** OpenCode and Pi load the plugin through a `package.json`,
+> which carries no version, so `plugin.json` stays the only home for it. Pi's changelog
+> notice, which needs one there, is given up. A harness that cannot install or update
+> the plugin without one reopens this decision, and `revisit-when` says so.
+
 - The marketplace plugin entry loses `version`, which leaves `plugin.json` authoritative.
   Existing installs are safe. `plugin.json` already outranks the entry, so no resolved
   version changes and no false update fires. A release is now: bump `plugin.json` and
@@ -108,9 +113,14 @@ marketplace, or when stable and latest channels are needed.
 - A check enforces the revisit trigger above, so nobody has to remember it. [ADR 012][]
   fails the manifest check on a second catalogue entry, so a second plugin can't join
   until this decision is reopened.
+- 2026-12-27: [ADR 045][] met the channel condition, for occasional pre-releases, and found
+  co-location still right. A tag carries its own copy of the catalogue, so a pre-release needs no
+  second repository.
 - The split trigger is on record, so the bet is reversible and a later migration is
   bounded. Create the new repository, move the marketplace manifest, update the install
   docs, and users re-add the marketplace once.
 
 [ADR 010]: 010-pin-the-marketplace-entry-to-main.md
 [ADR 012]: 012-advertise-one-plugin-per-catalogue.md
+[ADR 041]: 041-hand-write-the-harness-adapters-and-validate-them.md
+[ADR 045]: 045-release-x-y-z-from-main-and-pre-releases-only-from-an-opt-in-tag.md

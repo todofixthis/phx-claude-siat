@@ -1,5 +1,177 @@
 # Changelog
 
+## 10.0.0 - 2026-12-31
+
+### For phx plugin users
+
+**If you installed a beta of 9.5.0 or 10.0.0,** you stay on it until you switch back. On Claude
+Code, run these commands, then restart it:
+
+```bash
+claude plugin marketplace remove todofixthis
+claude plugin marketplace add todofixthis/phx-claude-siat
+claude plugin install phx@todofixthis
+```
+
+On Pi, run `pi remove git:github.com/todofixthis/phx-claude-siat`. On OpenCode, take the beta's
+path out of the `skills` list and delete its clone. Then install as described under **Added**.
+
+#### Breaking changes
+
+- **Two skills have new names**, so that neither shares a name with the superpowers skill it
+  adds to:
+
+  | Was | Now |
+  |---|---|
+  | `phx:receiving-code-review` | `phx:receiving-code-review-conventions` |
+  | `phx:writing-plans` | `phx:writing-plans-conventions` |
+
+  On OpenCode and Pi, the names have no `phx:` prefix.
+
+  - Use the new names wherever your own instructions, commands, prompts or permission rules
+    name either skill. A rule such as `Skill(phx:writing-plans)` no longer matches, so a deny
+    rule stops blocking.
+  - If you use superpowers, [add the line the README
+    gives](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/README.md#conventions-skills)
+    to your `CLAUDE.md` or `AGENTS.md`. It has your agent load each pair together. Without it,
+    your agent may load only the superpowers skill and skip these conventions. On OpenCode
+    and Pi, take the `phx:` and `superpowers:` prefixes out of the line.
+  - Remove the line it replaces, if you have it: "Where `phx` wraps a `superpowers` skill of
+    the same name, always invoke the `phx:` one". It no longer does anything.
+  - Check that each skill still loads when you expect. `receiving-code-review-conventions` is
+    now for GitHub pull requests only, and `writing-plans-conventions` is for when your agent
+    is about to write a plan, where the old skill needed only a spec or requirements.
+- **`adr.sh` and `sync.sh`, the scripts behind `writing-adrs`, no longer take the plugin's
+  data directory as their first argument.** Your agent uses the new form by itself, but a
+  permission rule that includes the directory no longer matches. If a script or instruction of
+  your own calls either one, remove that argument: `adr.sh <data directory> check` becomes
+  `adr.sh check`. The old form fails. To choose the directory yourself, set
+  `CLAUDE_PLUGIN_DATA`.
+
+#### Added
+
+- **The skills' instructions and commands now work on OpenCode and Pi.** Each skill that
+  ships a tool tells your agent how to find it, and each skill that names another says how to
+  load it where names carry no `phx:` prefix. On both, `writing-adrs` keeps its Python
+  environment in `~/.local/share/phx`, or under `$XDG_DATA_HOME` where you set it. See [ADR
+  044](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/044-spell-skill-text-one-way-for-every-harness.md).
+
+  `creative-commits` and `writing-adrs` need `uv` on your `PATH`.
+
+  To install on Pi, run this command. Pi doesn't tell you about new versions, so run
+  `pi update --extensions` when you want to update:
+
+  ```bash
+  pi install git:github.com/todofixthis/phx-claude-siat@main
+  ```
+
+  To install on OpenCode V2, clone the repository, then add the clone's `skills` directory, as
+  an absolute path, to the `skills` list in `~/.config/opencode/opencode.json` (or
+  `opencode.jsonc`). To update later, run `git pull` in the clone:
+
+  ```bash
+  git clone --branch main https://github.com/todofixthis/phx-claude-siat.git ~/phx-claude-siat
+  ```
+
+  The `writing-adrs` hooks still run only on Claude Code. Elsewhere, the skill has your agent
+  run the same checks by hand.
+
+  OpenCode and Pi leave out part of any skill longer than about 50 KB, so `writing-adrs` now
+  keeps some of its details on archiving and renumbering in two files beside it. Your agent
+  opens each one when a task needs it. See [ADR
+  046](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/046-keep-a-published-skill-md-short-enough-to-arrive-whole.md).
+- **`writing-adrs` now shows your agent how to update ADRs written for an older release.**
+  Where `check` rejects a shape that an earlier release accepted, such as `tags` or `status:
+  Deprecated`, the message ends with the path of a playbook that has the steps. There is one
+  for each of 3.0.0, 4.0.0, 6.0.0, 8.0.0 and 9.0.0. For two ADRs that share a number, the
+  message names the skill's renumbering section instead. `check` accepts and rejects the same ADRs
+  as in 9.4.0.
+
+  To update an old set of ADRs, ask your agent to run the `writing-adrs` check and fix what it
+  reports. It decides some values itself, such as the paths an ADR binds, and lists them for
+  you to look over. If your CI runs `phx-adr` pinned to an older release, your agent also
+  raises that pin. Anyone else who works on the repository must update the plugin before
+  they write their next ADR. See [ADR
+  047](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/047-detect-a-retired-adr-format-by-its-shape-and-ship-a-playbook-for-each-break.md).
+- **Skills now say what to do where your coding agent lacks a feature they use.** Without
+  subagents, as on Pi, your agent reviews its own ADR, plan or release notes and tells you
+  that it did, since that review is not independent. See [ADR
+  042](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md).
+
+#### Changed
+
+- **You no longer need the superpowers plugin.** The two renamed skills use the matching
+  superpowers skill where you have it, and work without it where you don't.
+- **On Claude Code, `writing-adrs` warns you if its commands and its hooks would use
+  different data directories.** You should never see this. If you do, please report it.
+
+#### Fixed
+
+- **`creative-commits` now recognises every emoji that recent commits used**, so your agent
+  can avoid it. It missed emoji built from several characters, such as flags and skin tones,
+  and emoji that can be written in more than one way, such as `🗺️`. A text symbol that doubles
+  as an emoji, such as `©`, now also counts as used.
+
+### For contributors
+
+#### Breaking changes
+
+- **The manifest check now rejects skill text that only Claude Code can read.** A published
+  skill's `SKILL.md` fails in two cases:
+  - It names `${CLAUDE_SKILL_DIR}`, or a `phx:` or `superpowers:` skill, without the fixed
+    sentence that explains it to other harnesses. The error quotes the sentence. Add it word
+    for word.
+  - It names any other `${CLAUDE_…}` variable. Remove the variable.
+
+  An open pull request that adds or edits a skill can fail on its next push, even before you
+  rebase it. To check first, rebase and run `uv run python -m scripts.ci.validate_manifests`.
+  See [ADR
+  044](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/044-spell-skill-text-one-way-for-every-harness.md).
+- **Two new rules bind every published skill, and no check enforces them.** A skill that uses
+  a Claude Code feature, such as a subagent, must say what to do without it ([ADR
+  042](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md)).
+  A skill that extends another plugin's skill takes a `-conventions` suffix and must work
+  without that plugin ([ADR
+  043](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/043-extend-another-plugin-s-skill-without-requiring-it.md)).
+- **The manifest check now fails a published `SKILL.md` over 48,000 bytes**, because OpenCode
+  and Pi would leave part of it out. Move a section that only some tasks need into a file
+  beside it, and say in `SKILL.md` when to read that file. See [ADR
+  046](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/046-keep-a-published-skill-md-short-enough-to-arrive-whole.md).
+- **Three sections of `writing-adrs` moved out of its `SKILL.md`.** If your branch edits one,
+  make the edit in its new file:
+  - Renumbering an ADR is in `renumbering.md`. `SKILL.md` keeps a short form of the rule on
+    when to renumber, so change both if you change that rule.
+  - Defending a decision with a path-scoped rule, or with ambient project instructions, is in
+    `archiving.md`. The rest of the archiving text is still in `SKILL.md`.
+
+  In both new files, and in the playbooks under `migrations/`, name a command by its
+  subcommand alone, such as `renumber OLD`. A test rejects `adr.sh` and any `CLAUDE_`
+  variable there.
+- **`skills/receiving-code-review/` and `skills/writing-plans/` moved** to the same names with
+  `-conventions` on the end. About half of the `writing-plans` text changed too, so if your
+  branch edits it, read the new text and make your edit again there.
+- **A change that makes `adr.py check` reject an ADR it used to accept now has to ship a
+  playbook.** It also needs a validator rule that names the playbook, and a test corpus from
+  the release before. The tests catch a missing playbook only where the `current` test corpus
+  already holds the form you retire. So if you make `check` accept a new form, add an example
+  to that corpus in `skills/writing-adrs/tests/fixtures/corpora/current/`. See [ADR
+  047](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/047-detect-a-retired-adr-format-by-its-shape-and-ship-a-playbook-for-each-break.md).
+- **`sync.sh` and `adr.sh` no longer take a data directory**, and the old form exits 2.
+  `sync.sh` works the directory out, or reads `CLAUDE_PLUGIN_DATA` where it is set. If your
+  branch changes either script or its tests, update every call after you rebase, because a
+  clean merge can still leave the old form behind.
+
+#### Added
+
+- **A pre-release can now go to testers who opt in.** It is a tag on a commit that no branch
+  holds, such as `10.0.0-beta2`, and `main` still takes only `X.Y.Z`. The project's
+  `releasing` skill has the steps, and [ADR
+  045](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/045-release-x-y-z-from-main-and-pre-releases-only-from-an-opt-in-tag.md)
+  supersedes ADR 008.
+- **[ADR
+  041](https://github.com/todofixthis/phx-claude-siat/blob/91260d01de24f93d3417796387d9e97f39708c59/docs/adr/041-hand-write-the-harness-adapters-and-validate-them.md)
+  decides how OpenCode and Pi adapters will be written.** None is written yet.
+
 ## 9.4.0 - 2026-12-28
 
 ### For phx plugin users

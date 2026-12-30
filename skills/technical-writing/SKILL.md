@@ -7,6 +7,8 @@ description: "Use when writing or reviewing prose a person reads: docs, RFCs, AD
 
 Write so a tired engineer understands on the first read. Apply all four layers, then cut the AI tells.
 
+A skill named `plugin:skill` here is loaded by that name where skills carry a plugin prefix, and by the part after the colon where they do not.
+
 Four rules sit above the layers and the AI tells, and win where they disagree:
 
 - **Cut every word that does no work.** If the sentence survives without a word, the word goes. "In order to" is "to". "Due to the fact that" is "because". "It is important to note that" is nothing.

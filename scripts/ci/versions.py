@@ -5,7 +5,7 @@ package, so either resolves this import when run as
 `uv run python -m scripts.ci.<name>` from the repo root (ADR 035).
 
 Deliberately narrower than the semver grammar: no pre-release suffix and no build
-metadata, because neither can be released here (ADR 008). One definition rather
+metadata, because neither can be released from `main` (ADR 045). One definition rather
 than one per script — two regexes drifting apart is how a version passes the
 pull-request gate and then fails the release.
 """
