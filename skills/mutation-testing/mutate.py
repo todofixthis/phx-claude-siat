@@ -59,6 +59,7 @@ import math
 import os
 import re
 import resource
+import select
 import selectors
 import shlex
 import signal
@@ -1060,16 +1061,40 @@ def stop_group(process: subprocess.Popen) -> None:
 
 
 def child_has_exited(process: subprocess.Popen) -> bool:
-    """Return whether the child has exited, leaving it unreaped where the platform can.
+    """Return whether the child has exited, leaving it unreaped.
 
     Unreaped, the child still holds its process group ID, so `stop_group` can then stop
-    what the child left in its group. Python 3.12 on macOS has no `os.waitid`; there the
-    child is reaped here, and `stop_group` then leaves its group alone.
+    what the child left in its group. Python 3.12 on macOS has no `os.waitid`; there a
+    kqueue watches for the child's exit instead, which leaves the child unreaped too.
+
+    macOS refuses to watch a process that has already exited, so registering for a child
+    that exited before this call returns an `EV_ERROR` event whose error is `ESRCH`, not a
+    `NOTE_EXIT` event. That error is read as the exit. Any other error is raised: a child
+    the kqueue cannot watch has not shown that it exited, and reading it as exited would
+    stop a suite that is still running. A child already reaped elsewhere, as where the
+    tool itself ignores `SIGCHLD`, also gives `ESRCH`, so it too reads as exited.
     """
     waitid = getattr(os, "waitid", None)
-    if waitid is None:
-        return process.poll() is not None
-    return waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    if waitid is not None:
+        return waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    # Never `Popen.poll()`, which reaps the child and so leaves its group unstoppable. Every
+    # supported platform has one or the other (ADR 039): Linux `os.waitid`, macOS kqueue.
+    watch = select.kevent(
+        process.pid,
+        select.KQ_FILTER_PROC,
+        select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+        select.KQ_NOTE_EXIT,
+    )
+    queue = select.kqueue()
+    try:
+        events = queue.control([watch], 1, 0)
+    finally:
+        queue.close()
+    if not events:
+        return False
+    if events[0].flags & select.KQ_EV_ERROR and events[0].data != errno.ESRCH:
+        raise OSError(events[0].data, os.strerror(events[0].data))
+    return True
 
 
 class OutputTail:
