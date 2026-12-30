@@ -79,17 +79,16 @@ The design has failed, even if it works as specified, where any of these happens
   a fourth. It starts one of the others, as "What each harness gives the tool" describes.
 - **ADR 042.** The skill may rely on a feature only if its text says how the agent detects
   that the feature is absent and what to do then.
-- **ADR 044.** Code that needs per-user state finds the per-user data directory through the
-  resolver in `skills/writing-adrs/sync.sh`. No skill text names a data directory. The
-  resolver gives a different directory on each harness: Claude Code's plugin data
-  directory, `${XDG_DATA_HOME:-$HOME/.local/share}/phx` on OpenCode and Pi, and the
-  system's temporary directory anywhere else. This design does not use the resolver, for
-  the reason given under "The ledger has one fixed home".
+- **ADR 049**, which restates ADR 044. Plugin state sits under the data directory that
+  `skills/writing-adrs/sync.sh` works out, which differs by harness. User data sits in a
+  directory named for its skill under `${XDG_DATA_HOME:-$HOME/.local/share}/phx` on every
+  harness, and the code that keeps it works that home out itself. No skill text names
+  either directory.
 - **ADR 046.** A published `SKILL.md` holds at most 48,000 bytes. Material that only some
   tasks need moves to a Markdown file beside it, which `SKILL.md` names by path.
-- **The 10.0.0 release** reached `develop` on 2026-12-31, and this branch is rebased on
-  it. The release numbered the format decision ADR 047, where earlier drafts of this
-  document called it ADR 046. The new ADR for this work is ADR 048.
+- **The 10.0.0 release** reached `develop` on 2026-12-30, and this branch is rebased on
+  it. ADR 047 is the format decision, ADR 048 records the ledger, and ADR 049 restates
+  ADR 044.
 - **ADRs 003, 005, 006, 031, and 036** bind the tool's files, its workspace member, the
   manifest check, and its `pr.yml` job. The plan must read them.
 - **ADR 047** records no format version for the ADR corpus. This design differs, for reasons given
@@ -342,18 +341,28 @@ judges.
 ### The ledger has one fixed home
 
 The tool keeps its state in `${XDG_DATA_HOME:-$HOME/.local/share}/phx/reflection`, on every
-harness. That directory holds the default ledger, the configuration file, and the tool's
-clone of a Git location.
+harness. That directory holds the default ledger, the configuration file, and any record whose
+push failed.
 
-The tool does not use ADR 044's resolver. The resolver gives Claude Code and OpenCode
-different directories on one machine, so a user of both would get two ledgers that never
-count together. A ledger is also the user's data, and it should outlive a plugin version,
-a plugin uninstall, and a change of harness. The new ADR must record this departure from
-ADR 044's rule that per-user state goes through the resolver.
+ADR 044's four rules give Claude Code and OpenCode different directories on one machine,
+so a user of both would get two ledgers that never count together. A ledger is also the
+user's data, and it should outlive a plugin version, a plugin uninstall, and a change of
+harness. ADR 049 therefore restates ADR 044 and supersedes it: plugin state stays under
+the four-rule directory, and user data goes under this home. The ledger tool works the
+home out itself, in Python, and ignores a relative `XDG_DATA_HOME`. The same path is
+spelled in `sync.sh` for OpenCode and Pi, and a test fails when the two differ.
+
+On OpenCode and Pi this home is also the plugin's data directory, so `reflection/` sits
+beside `venvs/` and `sessions/`. The maintainer chose that on 2026-12-30 over a separate
+root, to have one directory to keep track of. No clean-up or uninstall step may remove a
+name it did not create.
+
+Only the tool's entry point works out the location. Every other function takes it as a
+required argument, so a test cannot reach the developer's own ledger.
 
 Where neither `XDG_DATA_HOME` nor `HOME` is set, the tool resolves no location.
 
-The skill's text never names the fixed home, as ADR 044 requires of skill text. The tool
+The skill's text never names the fixed home, as ADR 049 requires of skill text. The tool
 prints any path that the agent or the user needs.
 
 ### The user configures the location
@@ -369,28 +378,44 @@ A location is either a directory, or a Git repository with a branch and a direct
 it. The branch defaults to the repository's default branch. A consumer whose default
 branch requires pull requests names another branch.
 
-### A Git location syncs from the tool's own clone
+### A Git location syncs through a clone made for that sync
 
-The tool keeps its own clone in the fixed home and never uses a checkout that
-the user works in. A push from the user's checkout would also publish any unrelated commit
-the user had not pushed.
+The tool never uses a checkout that the user works in. A push from the user's checkout
+would also publish any unrelated commit the user had not pushed. It also keeps no clone
+between runs, which the maintainer chose on 2026-12-30: a kept clone needs a lock, a
+rebase of unpushed commits, and recovery from an interrupted run. A shallow clone of
+`todofixthis/config-claude` took 0.7 seconds in a cloud session.
 
-- Before a read, the tool fetches and rebases any commit it has not pushed onto the remote
-  branch.
-- After a write, the tool commits only the ledger directory, with a fixed commit message,
-  and pushes.
-- When the remote rejects a push, the tool fetches, rebases, and pushes again, up to three
+- Each sync makes a shallow clone of the configured branch in a temporary directory, and
+  deletes it when the sync ends.
+- A read syncs first, then reads the registry and the records from the clone.
+- A write adds its files to the clone, commits only the ledger directory with a fixed
+  commit message, and pushes.
+- When the remote rejects a push, the tool makes a new clone and tries again, up to three
   times. Session records never conflict, because each run writes its own file.
 - When `git add` refuses a ledger file because a `.gitignore` ignores it, the tool stops
   and names the ignore rule. It never forces the add.
-- When the tool cannot reach or push to the repository, it keeps the records in its clone
-  and tells the agent they are not pushed. A later run on the same machine pushes them.
-  In a cloud session the skill tells the user that the records will be lost with the
-  container.
+- A record that still cannot be pushed is written as a file under `pending/` in the fixed
+  home, and the tool tells the agent it is not pushed. The next sync on that machine
+  pushes every pending file and removes each one the repository then holds. A pending
+  file is complete when written and never changes, so two sessions need no lock. In a
+  cloud session the skill tells the user that the record will be lost with the container.
+- A read counts pending files with the records from the clone.
 
-A cloud session can sync only when the ledger repository is attached to the session.
-Where the tool cannot make its first clone, it has no registry to read, so it records
-nothing. The skill reflects as it does today and tells the user to attach the repository.
+A cloud session can sync only when the ledger repository is attached to the session. In a
+cloud session with no Git location configured, the tool records nothing and says why: the
+default directory would be deleted with the container. An older tool that cannot read
+some pattern or alias file lists it by key and registers no new pattern.
+
+A pattern is registered by a sync of its own, before any record cites it. A registration
+that cannot be pushed fails, so no pending record cites a key the repository lacks. Where
+the key is already taken, the tool refuses and shows the definition that holds it. This
+replaces "the remote's file wins" elsewhere in this document. The tool also reports when
+a revisit condition of ADR 048 arrives: 300 patterns, one pattern in five an alias, or a
+sync over ten seconds.
+Where the tool cannot make the clone, it has no registry to read, so it records
+nothing. The skill reflects as it does today and says why: in a cloud session, that the
+repository is not attached, and otherwise that the repository could not be reached.
 
 ### An older tool reads what it can
 
@@ -448,7 +473,9 @@ The rest is Claude's call and open to correction:
 - the 300-pattern revisit size
 - the remote's file winning when two machines register one key
 - an older tool holding every proposal at Stage 2
-- three push attempts, and the behaviour when a push or a first clone fails
+- three push attempts, and the behaviour when a push or a clone fails
+- the configuration file carrying a format version, and the three things about a ledger
+  file that never change: JSON, the version field's name and place, and the layout
 
 ## Left to the builder
 
@@ -467,14 +494,20 @@ The rest is Claude's call and open to correction:
   harness. A local Claude Code session was not checked for `CLAUDE_CODE_VERSION`.
 - Whether a session that Omnigent starts has `CLAUDE_CODE_SESSION_ID` in the environment
   of a command.
+- Whether a command an agent runs can write under `~/.local/share/phx` in a local Claude
+  Code or OpenCode session without a sandbox refusal or a permission prompt.
+- Whether two fresh sessions, given one fault and a seeded registry, choose the same
+  pattern key. ADR 048 names this as the build's test of the registry.
 
 ## Records this work owes
 
-- A new ADR, written with `phx:writing-adrs`, for the ledger: its storage, its fixed home
-  measured against ADR 044 and ADR 027, its Git writes measured against ADR 038, and its
-  format version measured against ADR 047.
-- A backlog item in `docs/backlog/` for each piece of later work below.
-- A note in `docs/backlog/give-the-plugin-an-init-command.md`. At user level, the init
+- ADR 048 for the ledger and ADR 049 restating ADR 044. Both are written, with the entries
+  they add to ADRs 017, 027, and 038.
+- The citations of ADR 044 in `skills/writing-adrs/` and `scripts/ci/` move to ADR 049.
+- The README says where the user-data home is and that an uninstall leaves it.
+- A backlog item for the later work below. It is written, as
+  `docs/backlog/let-reflection-see-what-the-context-window-lost.md`.
+- A note in `docs/backlog/give-the-plugin-an-init-command.md`, which is written. At user level, the init
   command should offer to set the ledger's location, and it should write that choice
   through the ledger tool so that only one program knows the configuration file's format.
   In a cloud session the choice is an environment variable on the cloud environment, which

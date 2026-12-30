@@ -21,6 +21,12 @@ At user level it offers the opt-in preferences, written to the harness's global
 instructions file: always commit with `creative-commits`, and chain each superpowers
 skill to its `-conventions` skill (ADR 043).
 
+At user level it also offers to set where the `reflection` ledger lives ([ADR 048][]). It
+writes that choice through the ledger tool in [`skills/reflection/`][], so that only one
+program knows the configuration file's format. In a cloud session the choice is an
+environment variable of the cloud environment, which the command cannot set, so there it
+tells the user what to set.
+
 Three things shape the design:
 
 - [ADR 023][] lets a shipped tool write a fixed template of its own, and nothing an
@@ -47,4 +53,6 @@ The command would live under `commands/`, with its deterministic half beside
 [ADR 042]: ../adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 043]: ../adr/043-extend-another-plugin-s-skill-without-requiring-it.md
 [ADR 047]: ../adr/047-detect-a-retired-adr-format-by-its-shape-and-ship-a-playbook-for-each-break.md
+[ADR 048]: ../adr/048-keep-reflection-s-cross-session-evidence-in-a-ledger-the-user-owns.md
+[`skills/reflection/`]: ../../skills/reflection/
 [`skills/writing-adrs/`]: ../../skills/writing-adrs/

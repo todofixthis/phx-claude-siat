@@ -229,14 +229,20 @@ the matrix satisfies it.
   reading `SKILL.md` from beside the module, which is one line. The condition stays live
   for the next skill.
 
+- 2026-12-30: [ADR 048][] decided that `reflection` will ship tooling, a ledger tool. The
+  condition is met when that tool ships, and the decision stands. What its drift test
+  couples is not known until then: the branch that builds it adds that finding here. The
+  condition stays live for the next skill.
+
+[#1125]: https://github.com/vale-cli/vale/issues/1125
 [#769]: https://github.com/vale-cli/vale/issues/769
 [#884]: https://github.com/vale-cli/vale/issues/884
-[#1125]: https://github.com/vale-cli/vale/issues/1125
 [ADR 005]: 005-mirror-declared-tooling-as-pr-checks.md
 [ADR 006]: 006-validate-the-declaration-to-catch-mirror-drift.md
 [ADR 022]: 022-ship-the-adr-tooling-and-hooks-with-the-skill.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [ADR 038]: 038-let-a-shipped-tool-write-what-it-owns-or-reverses.md
+[ADR 048]: 048-keep-reflection-s-cross-session-evidence-in-a-ledger-the-user-owns.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [`nz-english`]: ../../skills/nz-english/SKILL.md
 [`pr.yml`]: ../../.github/workflows/pr.yml

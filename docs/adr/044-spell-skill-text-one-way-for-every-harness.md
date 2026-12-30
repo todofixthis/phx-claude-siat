@@ -1,9 +1,10 @@
 ---
-status: Accepted
+status: Superseded
 date: 2026-12-08
 scope: [README.md, hooks/, skills/]
 summary: Skill text has one spelling on every harness — `${CLAUDE_SKILL_DIR}` for the skill's own directory, beside a fixed sentence telling an agent that still sees the name to use the directory its harness reported; `plugin:skill` for another skill, beside a fixed sentence for harnesses with bare names; and no data directory in any command or text, because one resolver in the writing-adrs launcher works it out and any skill's code needing per-user state uses that resolver — never a neutral placeholder, a per-harness copy of a skill, or text an adapter rewrites.
 revisit-when: A supported harness stops telling the agent a loaded skill's directory, or Claude Code moves a plugin's data directory away from the path its cache path implies, or OpenCode or Pi stops setting the variable the resolver knows it by.
+superseded-by: 49
 ---
 
 # 044: Spell skill text one way for every harness

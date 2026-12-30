@@ -258,11 +258,19 @@ name exist.
   [the backlog item on not editing the file in place][]. The decision stands until that
   work records another.
 
+- 2026-12-30: [ADR 048][] met the first condition. Its ledger tool leaves text outside
+  the kinds listed here: files it creates and wholly owns in a directory the user named,
+  which may be inside a consumer's work tree. ADR 048 admits that kind for that tool, and
+  admits a commit and a push from a clone the tool made itself. Neither is
+  an edit to a file that a consumer wrote, so the rule here on such edits is unchanged.
+  The condition stays live for the next tool.
+
+[`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
 [ADR 011]: 011-make-scripts-a-package.md
 [ADR 017]: 017-move-a-skills-deterministic-steps-into-shipped-code.md
 [ADR 023]: 023-let-a-shipped-tool-write-what-it-wholly-owns.md
 [ADR 039]: 039-apply-a-resource-cap-only-where-the-system-accepts-it.md
-[`.agents/rules/testing.md`]: ../../.agents/rules/testing.md
+[ADR 048]: 048-keep-reflection-s-cross-session-evidence-in-a-ledger-the-user-owns.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [the backlog item on generalising the tool]: ../backlog/generalise-the-mutation-tool.md
 [the backlog item on not editing the file in place]: ../backlog/investigate-not-editing-the-file-in-place.md

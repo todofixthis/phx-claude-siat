@@ -111,10 +111,20 @@ contradicts a claim in the older ADR is then recognised as a partial supersessio
 - A new script's author answers the question for each default path. The testing rule
   tells a test author which stance the module under test took, and the two must agree.
 
+## Revisit watch
+
+- 2026-12-30: [ADR 048][] met the condition. Its ledger tool needs a default path into
+  the user's home, which is neither the tree the tool ships in nor the caller's. [ADR 049][]
+  gives that one case an anchor, the user-data home, and this decision stands for every
+  other path. A ledger the user places elsewhere is named by an environment variable or a
+  configuration file, never by a default. The condition stays live for the next tree.
+
 [#53]: https://github.com/todofixthis/phx-claude-siat/pull/53
 [ADR 003]: 003-locate-skill-assets-relative-to-skill-directory.md
 [ADR 016]: 016-anchor-every-default-path-to-the-module.md
 [ADR 024]: 024-resolve-the-repository-root-from-the-path-in-hand.md
+[ADR 048]: 048-keep-reflection-s-cross-session-evidence-in-a-ledger-the-user-owns.md
+[ADR 049]: 049-spell-skill-text-one-way-for-every-harness-and-keep-user-data-apart-from-plugin-state.md
 [`mutate.py`]: ../../skills/mutation-testing/mutate.py
 [`scan.py`]: ../../skills/nz-english/scan.py
 [`writing-adrs`]: ../../skills/writing-adrs/SKILL.md

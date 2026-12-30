@@ -11,7 +11,8 @@ The change that adds each adapter file also does the following. The files are
 - Add the file to ADR 041's `scope`. Add the OpenCode module to [ADR 046][]'s, which forbids
   raising the harness's output limit. Add the two modules to ADR 042's `scope`, and
   `package.json` to [ADR 001][]'s, so a session editing it is told the version lives in
-  `plugin.json` alone.
+  `plugin.json` alone. Add the two modules to [ADR 049][]'s, which forbids a per-user path
+  written by hand in a shim.
 - Add the files to the `manifests` path filter in [`pr.yml`][]. Without that, a pull
   request touching only an adapter skips [`validate_manifests.py`][].
 - Extend `validate_manifests.py` as ADR 041's Consequences list: both modules exist,
@@ -39,6 +40,7 @@ and what schedule the test runs on besides pull requests.
 [ADR 041]: ../adr/041-hand-write-the-harness-adapters-and-validate-them.md
 [ADR 042]: ../adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
 [ADR 046]: ../adr/046-keep-a-published-skill-md-short-enough-to-arrive-whole.md
+[ADR 049]: ../adr/049-spell-skill-text-one-way-for-every-harness-and-keep-user-data-apart-from-plugin-state.md
 [`pr.yml`]: ../../.github/workflows/pr.yml
 [`README.md`]: ../../README.md
 [`validate_manifests.py`]: ../../scripts/ci/validate_manifests.py
