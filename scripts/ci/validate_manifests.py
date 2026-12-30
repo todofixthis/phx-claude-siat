@@ -80,6 +80,10 @@ RE_CLAUDE_VARIABLE = re.compile(r"\$\{?(CLAUDE_[A-Z_]+)")
 RE_PREFIXED_SKILL = re.compile(rf"\b(?:{'|'.join(SKILL_PLUGINS)}):[a-z][a-z0-9-]*")
 RE_WHITESPACE = re.compile(r"\s+")
 
+# The most a published SKILL.md may hold (ADR 046). OpenCode and Pi show 51,200 bytes of
+# a longer one, and OpenCode counts the header, directory and file list it adds around the skill.
+MAX_SKILL_BYTES = 48_000
+
 # Files whose presence means a skill ships tooling something has to run.
 TOOLING_MARKERS = ("package.json", PYPROJECT_FILENAME)
 
@@ -332,6 +336,25 @@ def check_skill_text(repo_root: Path, errors: list) -> None:
             )
 
 
+def check_skill_size(repo_root: Path, errors: list) -> None:
+    """A published SKILL.md must fit in what every harness shows an agent (ADR 046)."""
+    root = PUBLISHED_SKILL_ROOT
+    if not (repo_root / root).is_dir():
+        return
+    for skill_dir in skill_dirs(root, repo_root):
+        path = skill_dir / SKILL_FILENAME
+        if not (repo_root / path).exists():
+            continue
+        size = (repo_root / path).stat().st_size
+        if size > MAX_SKILL_BYTES:
+            errors.append(
+                f"{path} is {size} bytes, over the {MAX_SKILL_BYTES} a published skill may "
+                "hold: OpenCode and Pi drop part of a longer one. Move a section only "
+                "some tasks need into a file beside it, and say when to read that file "
+                "(see docs/adr/046)"
+            )
+
+
 def declared_tools(skill_dir: Path, repo_root: Path, errors: list) -> list:
     """Return the tool names a skill declares in [tool.autohooks], if any.
 
@@ -497,6 +520,7 @@ def validate(repo_root: Path) -> int:
     check_hooks(repo_root, errors)
     check_skills(repo_root, errors)
     check_skill_text(repo_root, errors)
+    check_skill_size(repo_root, errors)
     check_skill_tooling(repo_root, errors)
 
     for error in errors:

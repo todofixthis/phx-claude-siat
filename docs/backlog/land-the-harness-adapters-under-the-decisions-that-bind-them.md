@@ -8,7 +8,8 @@
 The change that adds each adapter file also does the following. The files are
 `package.json`, `.opencode/plugins/phx.js`, and `.pi/extensions/phx.ts`.
 
-- Add the file to ADR 041's `scope`. Add the two modules to ADR 042's `scope`, and
+- Add the file to ADR 041's `scope`. Add the OpenCode module to [ADR 046][]'s, which forbids
+  raising the harness's output limit. Add the two modules to ADR 042's `scope`, and
   `package.json` to [ADR 001][]'s, so a session editing it is told the version lives in
   `plugin.json` alone.
 - Add the files to the `manifests` path filter in [`pr.yml`][]. Without that, a pull
@@ -37,6 +38,7 @@ and what schedule the test runs on besides pull requests.
 [ADR 001]: ../adr/001-co-locate-marketplace-and-plugin.md
 [ADR 041]: ../adr/041-hand-write-the-harness-adapters-and-validate-them.md
 [ADR 042]: ../adr/042-let-a-skill-use-a-claude-code-feature-only-with-a-fallback-elsewhere.md
+[ADR 046]: ../adr/046-keep-a-published-skill-md-short-enough-to-arrive-whole.md
 [`pr.yml`]: ../../.github/workflows/pr.yml
 [`README.md`]: ../../README.md
 [`validate_manifests.py`]: ../../scripts/ci/validate_manifests.py
