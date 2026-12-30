@@ -76,7 +76,7 @@ The design has failed, even if it works as specified, where any of these happens
   it ships in nor the caller's". A ledger in the user's home is such a path, so the new ADR
   must answer it.
 - **ADR 041.** The supported harnesses are Claude Code, OpenCode, and Pi. Omnigent is not
-  one of them, and this design does not add it.
+  a fourth. It starts one of the others, as "What each harness gives the tool" describes.
 - **ADR 042.** The skill may rely on a feature only if its text says how the agent detects
   that the feature is absent and what to do then.
 - **ADR 044.** Code that needs per-user state finds the per-user data directory through the
@@ -96,8 +96,8 @@ The design has failed, even if it works as specified, where any of these happens
 - **Cloud sessions**, as tested on 2026-12-30 against `todofixthis/config-claude`:
   - A cloud session can push to a second repository that is attached to it, on any branch
     name and on `main`.
-  - A clone that a tool makes at a path of its own choosing can fetch and can reach the
-    remote for a push. Only a dry-run push was tested from such a clone.
+  - A clone that a tool makes at a path of its own choosing can fetch, and can push to
+    `main`.
   - A cloud session cannot delete a remote branch.
   - GitHub offers no rulesets on a private repository on a free account, so nothing can
     protect a ledger branch from deletion there.
@@ -198,7 +198,40 @@ A path is stored relative to the repository root or to the home directory, writt
 
 Where the agent cannot establish a tag, the record holds `unknown`. The agent never
 guesses. The tool fills in what it can find without the agent: the date, the host name,
-the project, the plugin version, and the format version.
+the project, the plugin version, the format version, and whatever the harness sets in the
+environment: its name, the session identifier, and on Pi the provider, the model, and the
+thinking level. Where the environment gives a tag and the agent supplies the same tag,
+the tool keeps the environment's value.
+
+### What each harness gives the tool
+
+Each supported harness sets a session identifier in the environment of a command that the
+agent runs, so the tool reads the harness name and the session identifier itself:
+
+| Harness | Session identifier | Model, as the agent is told it | Harness version |
+|---------|--------------------|--------------------------------|-----------------|
+| Claude Code | `CLAUDE_CODE_SESSION_ID` | In the system prompt | `CLAUDE_CODE_VERSION`, seen in a cloud session only |
+| OpenCode | `OPENCODE_SESSION_ID` | Provider ID and model ID, in the system prompt | Not in the environment |
+| Pi | `PI_SESSION_ID` | `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` in the environment, and in the system prompt without the thinking level | Not in the environment |
+
+The OpenCode and Pi rows come from reading each project's source on 2026-12-30, in
+`packages/core/src/tool/plugin/shell.ts` and `packages/core/src/plugin/identity.ts` for
+OpenCode, and in `packages/coding-agent/src/core/tools/bash.ts` and
+`packages/coding-agent/src/core/system-prompt.ts` for Pi. Neither was run. The plan must
+confirm each row in a real session.
+
+Pi gives the thinking level in the environment. OpenCode's system prompt was not found to
+state the model variant, so that tag is usually `unknown` there. OpenCode leaves its model
+section out of the system prompt when the provider is the Claude agent, because Claude
+Code states the model itself. A Pi tool can be configured not to set its variables, and
+then the fallbacks in this design apply. Where the environment gives no harness version, the agent supplies it if its harness states one, and otherwise the tag is
+`unknown`.
+
+Omnigent is not a harness in this sense. It starts the real `claude` program, or the
+Claude Agent SDK, with the user's own Claude Code settings and plugins unless its agent
+specification turns host skills off. A session that Omnigent starts is therefore a Claude
+Code session to the skill and to the tool. Whether Omnigent passes Claude Code's
+environment variables through unchanged was not tested.
 
 Each observation holds:
 
@@ -253,8 +286,8 @@ patterns.
 ### Promotion counts sessions
 
 The tool counts, for each pattern, the sessions that observed it. Two records with the
-same harness session identifier count as one session. Where a harness gives no session
-identifier, the tool groups records with the same host name and project: a record made
+same harness session identifier count as one session. Where the environment
+gives no session identifier, the tool groups records with the same host name and project: a record made
 within six hours of the record before it joins that record's session. The grouping can
 count two short sessions as one, which delays a promotion. It can count one session twice
 only where the session reflects twice more than six hours apart.
@@ -429,15 +462,10 @@ The rest is Claude's call and open to correction:
 
 ## Still to verify
 
-- Whether OpenCode and Pi give the agent, or a tool the agent runs, a harness version, a
-  session identifier, and the model variant. Claude Code sets `CLAUDE_CODE_VERSION`,
-  `CLAUDE_CODE_SESSION_ID`, and `CLAUDE_CODE_REMOTE` in a cloud session, as seen on
-  2026-12-30. A local Claude Code session was not checked.
-- Whether a real push, not a dry run, succeeds from a clone that the tool makes in a cloud
-  session.
-- Whether Omnigent, which Phoenix uses at work, presents itself as Claude Code. The tool
-  runs anywhere Python does, so the question affects only how the skill's text loads
-  there.
+- Each row of the table in "What each harness gives the tool", in a real session on that
+  harness. A local Claude Code session was not checked for `CLAUDE_CODE_VERSION`.
+- Whether a session that Omnigent starts has `CLAUDE_CODE_SESSION_ID` in the environment
+  of a command.
 
 ## Records this work owes
 
@@ -445,6 +473,12 @@ The rest is Claude's call and open to correction:
   measured against ADR 044 and ADR 027, its Git writes measured against ADR 038, and its
   format version measured against ADR 046.
 - A backlog item in `docs/backlog/` for each piece of later work below.
+- A note in `docs/backlog/give-the-plugin-an-init-command.md`. At user level, the init
+  command should offer to set the ledger's location, and it should write that choice
+  through the ledger tool so that only one program knows the configuration file's format.
+  In a cloud session the choice is an environment variable on the cloud environment, which
+  the command cannot set, so there it tells the user what to set. The note links
+  `skills/reflection/` so that the item is found from that path.
 
 ## Later work
 
