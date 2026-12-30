@@ -18,6 +18,7 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
+      adapters: ${{ steps.filter.outputs.adapters }}
       manifests: ${{ steps.filter.outputs.manifests }}
       python: ${{ steps.filter.outputs.python }}
       scripts: ${{ steps.filter.outputs.scripts }}
@@ -31,6 +32,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          adapters=false
           manifests=false
           python=false
           scripts=false
@@ -57,11 +59,19 @@ jobs:
                   hooks/*|pyproject.toml|uv.lock|scripts/pyproject.toml|skills/*)
                       python=true ;;
               esac
+              # The smoke test installs the plugin and runs a skill's tool from there, so
+              # what the adapter reads and what that tool reads both gate it.
+              case "$path" in
+                  .claude-plugin/*|.opencode/*|package.json|pyproject.toml|uv.lock|\
+                  scripts/adapters/*|scripts/ci/smoke_opencode.py|\
+                  scripts/ci/validate_manifests.py|scripts/pyproject.toml|skills/*)
+                      adapters=true ;;
+              esac
               # The scripts/ suite runs here and imports what the lock pins, so the root
               # workspace files gate it too: a lock-only bump must re-run it.
               case "$path" in
-                  CHANGELOG.md|.claude-plugin/*|hooks/*|pyproject.toml|uv.lock|scripts/*|\
-                  skills/*|.agents/skills/*)
+                  CHANGELOG.md|README.md|.claude-plugin/*|.opencode/*|hooks/*|package.json|\
+                  pyproject.toml|uv.lock|scripts/*|skills/*|.agents/skills/*)
                       manifests=true ;;
               esac
               # The root workspace files carry the ruff/black settings and pins.
@@ -73,14 +83,15 @@ jobs:
               # job runs unconditionally (ADR 021), so it needs no arm here.
               case "$path" in
                   .github/workflows/*)
-                      manifests=true; python=true; scripts=true ;;
+                      adapters=true; manifests=true; python=true; scripts=true ;;
               esac
           done
 
+          echo "adapters=$adapters" >> "$GITHUB_OUTPUT"
           echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "scripts=$scripts" >> "$GITHUB_OUTPUT"
-          echo "Selected checks: manifests=$manifests python=$python scripts=$scripts"
+          echo "Selected checks: adapters=$adapters manifests=$manifests python=$python scripts=$scripts"
 
   # The pre-commit hook runs these checks, but hooks are not installed on clone —
   # this is the backstop for a contributor who never set core.hooksPath. The tool now
@@ -255,11 +266,55 @@ jobs:
       - name: Check formatting
         run: uv run --directory scripts black --check .
 
+  # The harness adapters (ADR 041). They belong to no skill, so the `python` job's mirror
+  # (ADR 005) never reaches them.
+  adapters:
+    needs: changes
+    if: needs.changes.outputs.adapters == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The oldest OpenCode the plugin supports (ADR 046), so an adapter can't come to
+      # need a newer one unnoticed. Raise it with @opencode/plugin's version in
+      # scripts/adapters/package.json. harness-smoke.yml covers the newest
+      OPENCODE_VERSION: 2.5.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The smoke test pushes this checkout to a local repository, which refuses a
+          # shallow one
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install the development tools
+        run: npm ci --ignore-scripts
+        working-directory: scripts/adapters
+
+      - name: Type-check
+        run: npm run typecheck
+        working-directory: scripts/adapters
+
+      - name: Test
+        run: npm test
+        working-directory: scripts/adapters
+
+      # Its install script puts the binary in place, so npm has to be told to run it
+      - name: Install OpenCode
+        run: npm install --global --allow-scripts=@opencode/cli "@opencode/cli@$OPENCODE_VERSION"
+
+      - name: Install the plugin in OpenCode
+        run: uv run python -m scripts.ci.smoke_opencode
+
   # The single required status check. Path-filtered jobs report as "skipped"
   # rather than "success", which would deadlock branch protection if each were
   # required directly; depending on them here collapses that into one result.
   gate:
-    needs: [adr, changes, manifests, python, scripts]
+    needs: [adapters, adr, changes, manifests, python, scripts]
     if: always()
     runs-on: ubuntu-latest
     steps:

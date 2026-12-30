@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "enabledManagers": ["github-actions", "pep621", "terraform"],
+  "enabledManagers": ["github-actions", "npm", "pep621", "terraform"],
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "security:minimumReleaseAgePypi"],
   "lockFileMaintenance": {
     "enabled": true
@@ -29,6 +29,11 @@
       "enabled": false,
       "matchPackageNames": ["integrations/github"],
       "matchUpdateTypes": ["major"]
+    },
+    {
+      "description": "Hold OpenCode's plugin types at the oldest OpenCode the plugin supports, so the adapter is checked against that API (ADR 041, ADR 046). Raise the version by hand, with OPENCODE_VERSION in pr.yml.",
+      "enabled": false,
+      "matchPackageNames": ["@opencode/plugin"]
     }
   ],
   "rebaseWhen": "behind-base-branch"

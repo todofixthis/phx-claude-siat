@@ -255,25 +255,20 @@ to install the marketplace and the plugin automatically.
 
 ### OpenCode
 
-You need OpenCode V2.
+You need OpenCode V2, at least 2.5.1, and version 10.1.0 or later of this plugin. For 10.0.0,
+[install from a
+clone](https://github.com/todofixthis/phx-claude-siat/blob/b4a7c25/README.md#opencode).
 
-1. Clone the repository:
+```bash
+opencode plugin add github:todofixthis/phx-claude-siat#main
+```
 
-   ```bash
-   git clone --branch main https://github.com/todofixthis/phx-claude-siat.git ~/phx-claude-siat
-   ```
+OpenCode checks for a new version when it starts and once a day, and installs it for you.
+To remove the plugin, run the same command with `remove` in place of `add`.
 
-2. Add the clone's `skills` directory to the `skills` list in
-   `~/.config/opencode/opencode.json` (or `opencode.jsonc`):
-
-   ```json
-   {
-     "$schema": "https://opencode.ai/config.json",
-     "skills": ["~/phx-claude-siat/skills"]
-   }
-   ```
-
-To update, run `git pull` in the clone.
+If you installed an earlier version from a clone, then once 10.1.0 is out, take its path out
+of the `skills` list in `~/.config/opencode/opencode.json` (or `opencode.jsonc`) and delete
+the clone. Otherwise OpenCode keeps using the clone.
 
 ### Pi
 
@@ -336,6 +331,23 @@ by reading the base directory.
 > When you run Claude Code inside a container, for example with
 > [paddock](https://pypi.org/project/phx-paddock/), mount the plugin directory in the
 > container at the same path as on the host.
+
+To test on OpenCode, open this directory in it. OpenCode loads
+`.opencode/plugins/phx.js` from the working tree, ahead of an installed copy, which it then
+reports as a duplicate. A path in your own `skills` config still wins over both. OpenCode
+reads each skill once, so after you edit one, run `touch .opencode/plugins/phx.js` to reload
+them. The adapter's type check and tests need Node.js 26:
+
+```bash
+cd scripts/adapters
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+```
+
+To install your last commit in OpenCode as a user would, run
+`uv run python -m scripts.ci.smoke_opencode`. It uses a temporary home directory, so your own
+configuration is untouched.
 
 ### Git hooks
 

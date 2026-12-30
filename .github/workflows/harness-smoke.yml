@@ -1,0 +1,36 @@
+name: Harness smoke test
+
+# A harness release can break an adapter with no change here (ADR 041), so this runs the
+# newest OpenCode weekly. pr.yml runs the oldest supported one on pull requests.
+on:
+  schedule:
+    - cron: "0 18 * * 0"
+  workflow_dispatch: {}
+
+# Least privilege: nothing here writes to the repo.
+permissions:
+  contents: read
+
+jobs:
+  opencode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The smoke test pushes this checkout to a local repository, which refuses a
+          # shallow one
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Its install script puts the binary in place, so npm has to be told to run it
+      - name: Install the newest OpenCode
+        run: npm install --global --allow-scripts=@opencode/cli @opencode/cli@latest
+
+      - name: Install the plugin in it
+        run: uv run python -m scripts.ci.smoke_opencode

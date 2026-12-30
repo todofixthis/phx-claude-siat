@@ -1,7 +1,7 @@
 ---
 status: Accepted
 date: 2026-12-30
-scope: [.agents/skills/releasing/SKILL.md, README.md, scripts/ci/validate_manifests.py, skills/]
+scope: [.agents/skills/releasing/SKILL.md, .opencode/plugins/phx.js, README.md, scripts/ci/validate_manifests.py, skills/]
 summary: A published skill's SKILL.md holds at most 48,000 bytes, checked by validate_manifests; a section only some tasks need moves to a Markdown file beside it that SKILL.md names by path and says when to read — never a longer SKILL.md, never install steps that raise a harness's output limit, and never a minimum harness version in place of the limit.
 revisit-when: A supported harness shows an agent less than 51,200 bytes of a loaded skill, or every supported harness delivers a loaded skill whole whatever its length.
 ---

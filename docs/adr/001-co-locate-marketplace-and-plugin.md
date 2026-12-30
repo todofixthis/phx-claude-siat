@@ -1,7 +1,7 @@
 ---
 status: Accepted
 date: 2026-06-27
-scope: [.claude-plugin/]
+scope: [.claude-plugin/, package.json]
 summary: Keep the marketplace and plugin in one repository; the plugin version lives only in plugin.json, never duplicated in the marketplace entry.
 revisit-when: A second plugin joins the marketplace, or stable-vs-latest channels are needed, or a supported harness cannot install or update the plugin without its version in a file of its own.
 ---

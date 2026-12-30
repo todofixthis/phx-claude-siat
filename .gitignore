@@ -12,6 +12,9 @@ terraform.tfstate*
 # Test cache
 .pytest_cache/
 
+# The adapters' development tools
+node_modules/
+
 # Virtual environments
 .venv/
 .venv.leash/

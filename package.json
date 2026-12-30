@@ -1,0 +1,8 @@
+{
+  "name": "phx",
+  "description": "PHX+Claude sittin' in a tree",
+  "exports": "./.opencode/plugins/phx.js",
+  "license": "MIT",
+  "private": true,
+  "type": "module"
+}
